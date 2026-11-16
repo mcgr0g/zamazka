@@ -13,6 +13,9 @@
 
 ### Requirement 1: {{REQUIREMENT_AREA_1}}
 <!-- Requirement headings MUST include a leading numeric ID only (for example: "Requirement 1: ...", "1. Overview", "2 Feature: ..."). Alphabetic IDs like "Requirement A" are not allowed. -->
+<!-- Укажите исходные ID SCN-xxx.Rn через запятую; для нового требования без источника в SCN укажите «новое». -->
+**Происхождение:** {{SOURCE_IDS_OR_NEW}}
+
 **Objective:** As a {{ROLE}}, I want {{CAPABILITY}}, so that {{BENEFIT}}
 
 #### Acceptance Criteria
@@ -23,6 +26,8 @@
 5. The [system] shall [response/action]
 
 ### Requirement 2: {{REQUIREMENT_AREA_2}}
+**Происхождение:** {{SOURCE_IDS_OR_NEW}}
+
 **Objective:** As a {{ROLE}}, I want {{CAPABILITY}}, so that {{BENEFIT}}
 
 #### Acceptance Criteria
