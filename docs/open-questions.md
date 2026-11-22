@@ -10,7 +10,7 @@
 
 **Ближайшие связанные спецификации:**
 
-- [settings-view](specs/settings-view/brief.md)
+- [welcome](specs/welcome/brief.md)
 - [download-list](specs/download-list/brief.md)
 - [analyze-download](specs/analyze-download/brief.md)
 - [apply-processing](specs/apply-processing/brief.md)
