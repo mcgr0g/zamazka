@@ -1,0 +1,22 @@
+{
+  "feature_name": "download-list",
+  "created_at": "2026-11-23T11:43:06Z",
+  "updated_at": "2026-11-23T15:47:17Z",
+  "language": "ru",
+  "phase": "requirements-generated",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": false,
+      "approved": false
+    },
+    "tasks": {
+      "generated": false,
+      "approved": false
+    }
+  },
+  "ready_for_implementation": false
+}
