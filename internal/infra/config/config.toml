@@ -1,0 +1,94 @@
+[data]
+dir = "./data"
+orphan_scan_min = 10
+
+[log]
+level = "debug"        # опционально, но полезно
+
+[qbittorrent]
+address = "http://localhost:8080"
+ssl_ignore = true
+username = "admin"
+password = "adminadmin"
+
+category_series_pending = "sonarr"
+category_series_enriched = "series"
+category_movie_pending = "radarr"
+category_movie_enriched = "movie"
+category_anime_pending = "ani-raw"
+category_anime_enriched = "ani-ready"
+
+timeout = "800ms"        # таймаут одного запроса
+max_retries = 2       # попытки для критичных операций (UI-запросы)
+retry_delay = "1s"    # задержка между попытками
+
+api_version = "v3" # дефолтное значение
+
+[web]
+port = 20260
+base_path = "/zamazka"
+
+[name_parser]
+
+# Строгое разделение расширений по бизнес-ролям
+[name_parser.extensions]
+video = ["mkv", "mp4", "avi", "mov"]
+audio = ["mka", "mp3", "aac", "flac", "m4a"]
+subtitles = ["ass", "srt", "vtt"]
+
+
+# ==============================================================================
+# СТРАТЕГИИ ДЛЯ СЕРИАЛОВ
+# ==============================================================================
+[[serial_parser.strategies]]
+name = "Серия онгоинга без корневой папки"
+has_root_folder = false
+file_pattern = "%t.S%sE%e.%*"
+# Пример совпадения: Stranger Things / Stranger.Things.S05E05.1080p.mkv
+
+[[serial_parser.strategies]]
+name = "Стандартный сизон пак для аниме последних лет"
+has_root_folder = true
+folder_pattern = "%t s%s"
+file_pattern = "%t TV-%s %e.%*"
+# Пример совпадения: Tate no Yuusha no Nariagari TV-4 01.mkv (Выделяет Сезон 4, Серию 01)
+
+[[serial_parser.strategies]]
+name = "Сизон пак с альтернативным разделителем"
+has_root_folder = true
+folder_pattern = "%t TV-%s"
+file_pattern = "%* %e.%*"
+# Пример совпадения: Kusuriya no Hitorigoto TV-2 / Kusuriya no Hitorigoto TV-2 01.mkv
+
+# ==============================================================================
+# СТРАТЕГИИ ДЛЯ КИНО
+# ==============================================================================
+[[kino_parser.strategies]]
+name = "Стандартный фильм с годом в скобках"
+has_root_folder = false
+file_pattern = "%t (%y)"
+# Ищет название контента, а за ним год в скобках. Расширение отсечется или проигнорируется регуляркой автоматически.
+# Пример совпадения: Алеша Попович и Тугарин Змей (2004).BDRip.mkv"
+
+[[kino_parser.strategies]]
+name = "Стандартный фильм с годом среди точек"
+has_root_folder = false
+file_pattern = "%t.%y.%v.%*"
+
+# ==============================================================================
+# СТРАТЕГИИ ДЛЯ АНИМЕ (СЛОЖНЫЙ КОНВЕЙЕР)
+# ==============================================================================
+[[anime_parser.strategies]]
+name = "Многопапочный релиз с внешними дорожками"
+has_root_folder = true
+folder_pattern = "%t TV-%s"
+file_pattern = "%* S%s ep.%e%*"
+# Пример совпадения папки: One Punch Man TV-2 
+# Пример файлов: One Punch Man S2 ep.01.mkv, RUS Sound/[SHIZA Project]/...ep.01.mka
+
+[[anime_parser.strategies]]
+name = "Сизон пак с альтернативным разделителем"
+has_root_folder = true
+folder_pattern = "%t TV-%s"
+file_pattern = "%* %e.%*"
+# Пример совпадения: Kusuriya no Hitorigoto TV-2 / Kusuriya no Hitorigoto TV-2 01.mkv
