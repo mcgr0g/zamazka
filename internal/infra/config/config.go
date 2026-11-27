@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/viper"
@@ -26,6 +27,14 @@ type Config struct {
 	Serial      ParserConfig      `mapstructure:"serial_parser"` // Секция [[serial_parser.strategies]]
 	Kino        ParserConfig      `mapstructure:"kino_parser"`   // Секция [[kino_parser.strategies]]
 	Anime       ParserConfig      `mapstructure:"anime_parser"`  // Секция [[anime_parser.strategies]]
+	Logging     LoggingConfig     `mapstructure:"-"`
+}
+
+// LoggingConfig содержит параметры логирования из выбранного TOML.
+type LoggingConfig struct {
+	Level        string
+	File         string
+	ModuleLevels map[string]string
 }
 
 type DataConfig struct {
@@ -80,8 +89,9 @@ type QBittorrentConfig struct {
 
 // Load загружает конфигурацию из доступных источников с каскадным приоритетом.
 func Load() (*Config, error) {
-	viper.SetConfigName("config")
-	viper.SetConfigType("toml")
+	v := viper.New()
+	v.SetConfigName("config")
+	v.SetConfigType("toml")
 
 	// Приоритет конфигураций:
 	// 1. ENV
@@ -89,18 +99,18 @@ func Load() (*Config, error) {
 	// 3. ./config/config.toml дефолт из репозитория
 
 	if configDir := os.Getenv("CONFIG_DIR"); configDir != "" {
-		viper.AddConfigPath(configDir) // Приоритет 1 (Пользовательский volume в Docker)
+		v.AddConfigPath(configDir) // Приоритет 1 (Пользовательский volume в Docker)
 	}
-	viper.AddConfigPath("./config") // Приоритет 2 (Локальный запуск при разработке)
-	viper.AddConfigPath("/config")  // Приоритет 3 (Стандартный путь в Docker)
+	v.AddConfigPath("./config") // Приоритет 2 (Локальный запуск при разработке)
+	v.AddConfigPath("/config")  // Приоритет 3 (Стандартный путь в Docker)
 
 	// Читаем файл с диска
-	err := viper.ReadInConfig()
+	err := v.ReadInConfig()
 	if err != nil {
 		// Если файла на диске нет, Viper читает дефолт из памяти бинарника
 		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
 			// Читаем встроенный в бинарник TOML как фолбек-базу
-			if errEmbed := viper.ReadConfig(bytes.NewBuffer(defaultConfigFile)); errEmbed != nil {
+			if errEmbed := v.ReadConfig(bytes.NewBuffer(defaultConfigFile)); errEmbed != nil {
 				return nil, fmt.Errorf("failed to read embedded default config: %w", errEmbed)
 			}
 		} else {
@@ -108,16 +118,29 @@ func Load() (*Config, error) {
 		}
 	}
 
+	// Читаем только файловые ключи до подключения переопределений окружения.
+	var cfg Config
+	cfg.Logging = LoggingConfig{
+		Level:        v.GetString("LOG_LEVEL_GLOBAL"),
+		File:         v.GetString("LOG_FILE"),
+		ModuleLevels: make(map[string]string),
+	}
+	for _, key := range v.AllKeys() {
+		if module, ok := strings.CutPrefix(key, "log_level_"); ok && module != "global" {
+			cfg.Logging.ModuleLevels[module] = v.GetString(key)
+		}
+	}
+
 	//  Переменных окружения, перекрывают значения из файлов
-	viper.AutomaticEnv()
-	viper.SetEnvPrefix("ZAMAZKA")
+	v.AutomaticEnv()
+	v.SetEnvPrefix("ZAMAZKA")
 
 	// Биндинг переменных окружения
-	_ = viper.BindEnv("data.dir", "DATA_DIR") // DATA_DIR → [data].dir
-	_ = viper.BindEnv("web.port", "WEB_PORT")
-	_ = viper.BindEnv("qbittorrent.address", "QBIT_ADDRESS")
-	_ = viper.BindEnv("qbittorrent.username", "QBIT_USERNAME")
-	_ = viper.BindEnv("qbittorrent.password", "QBIT_PASSWORD")
+	_ = v.BindEnv("data.dir", "DATA_DIR") // DATA_DIR → [data].dir
+	_ = v.BindEnv("web.port", "WEB_PORT")
+	_ = v.BindEnv("qbittorrent.address", "QBIT_ADDRESS")
+	_ = v.BindEnv("qbittorrent.username", "QBIT_USERNAME")
+	_ = v.BindEnv("qbittorrent.password", "QBIT_PASSWORD")
 
 	// Дефолтные значения с учётом вложенности. Можно удалить после теста embedded toml
 	// viper.SetDefault("LOG_LEVEL_GLOBAL", "INFO")
@@ -131,20 +154,19 @@ func Load() (*Config, error) {
 	// viper.SetDefault("qbittorrent.api_version", "v3") // дефолт для версии API в 5.0
 
 	// Парсинг таймаутов до unmarshal
-	timeoutStr := viper.GetString("qbittorrent.timeout")
+	timeoutStr := v.GetString("qbittorrent.timeout")
 	timeout, err := time.ParseDuration(timeoutStr)
 	if err != nil {
 		return nil, fmt.Errorf("неверный формат qbittorrent.timeout: %w", err)
 	}
 
-	retryDelayStr := viper.GetString("qbittorrent.retry_delay")
+	retryDelayStr := v.GetString("qbittorrent.retry_delay")
 	retryDelay, err := time.ParseDuration(retryDelayStr)
 	if err != nil {
 		return nil, fmt.Errorf("неверный формат qbittorrent.retry_delay: %w", err)
 	}
 
-	var cfg Config
-	if err := viper.Unmarshal(&cfg); err != nil {
+	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
 

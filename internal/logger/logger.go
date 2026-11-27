@@ -7,8 +7,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-
-	"github.com/spf13/viper"
 )
 
 const targetDirPerms = 0600
@@ -24,21 +22,25 @@ var (
 
 	// Единый писатель для всех логгеров приложения
 	sharedWriter io.Writer
+	moduleLevels map[string]string
 )
 
 // Инициализирует систему логирования.
-func Init() (io.Closer, error) {
-	lvl := parseLevel(viper.GetString("LOG_LEVEL_GLOBAL"))
-	globalLevel.Set(lvl)
+func Init(level, file string, levels map[string]string) (io.Closer, error) {
+	globalLevel.Set(parseLevel(level))
+	mu.Lock()
+	levelVars = make(map[string]*slog.LevelVar)
+	moduleLevels = levels
+	mu.Unlock()
 
 	var writer io.Writer = os.Stdout
 	var closer io.Closer = nopCloser{}
 
-	if logFile := viper.GetString("LOG_FILE"); logFile != "" {
+	if file != "" {
 		// #nosec G304
-		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, targetDirPerms)
+		f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, targetDirPerms)
 		if err != nil {
-			return nil, fmt.Errorf("failed to open log file %q: %w", logFile, err)
+			return nil, fmt.Errorf("failed to open log file %q: %w", file, err)
 		}
 		writer = f
 		closer = f
@@ -61,7 +63,6 @@ func New(module string) *slog.Logger {
 		// AddSource: true, // показывать файл и строку
 	}
 
-	// Можно переопределить формат через конфиг: viper.GetString("LOG_FORMAT")
 	handler := slog.NewJSONHandler(sharedWriter, opts)
 
 	return slog.New(handler).With("module", module)
@@ -102,13 +103,9 @@ func getLevelVar(module string) *slog.LevelVar {
 
 	lvlVar = new(slog.LevelVar)
 
-	// Приоритет: специфичный уровень модуля > глобальный
-	// Ключ конфига: LOG_LEVEL_<MODULE_IN_UPPERCASE>
-	// Пример: модуль "qbittorrent" → ключ "LOG_LEVEL_QBIT" (если задано вручную)
-	// Или автоматически: "LOG_LEVEL_QBITTORRENT"
-	configKey := "LOG_LEVEL_" + strings.ToUpper(module)
-	if viper.IsSet(configKey) {
-		lvlVar.Set(parseLevel(viper.GetString(configKey)))
+	// Приоритет: специфичный уровень модуля > глобальный.
+	if level, ok := moduleLevels[strings.ToLower(module)]; ok {
+		lvlVar.Set(parseLevel(level))
 	} else {
 		// По умолчанию следуем за глобальным уровнем
 		// (но это независимая переменная, чтобы в будущем можно было изменить её отдельно)
