@@ -1,0 +1,64 @@
+CREATE TABLE kino (
+    id TEXT PRIMARY KEY,
+    torrent_hash TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    year TEXT,
+    detected_base TEXT,                  -- Общая часть имени файла/каталога фильма
+    detected_parts TEXT,                 -- Плоский JSON-массив исходных переменных частиц: '["2024.1080p"]'
+    poster_url TEXT,
+    mode TEXT NOT NULL CHECK(mode IN ('auto', 'manual')),
+    applied BOOLEAN NOT NULL DEFAULT 0,
+    orphaned BOOLEAN NOT NULL DEFAULT 0, -- признак потеряшки
+    save_path TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_kino_applied_title ON kino(applied, title);
+CREATE INDEX idx_kino_torrent_hash ON kino(torrent_hash);
+CREATE INDEX idx_kino_orphaned ON kino(orphaned) WHERE orphaned = 1; -- сушим индекс потеряшек
+CREATE INDEX idx_kino_orphaned_path ON kino(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог для переиспользования старой стратегии
+
+CREATE TABLE serial (
+    id TEXT PRIMARY KEY,                -- UUID v7 (генерируется при первой записи)
+    torrent_hash TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    detected_base TEXT,                  -- Общая неизменяемая часть имени ("Stranger Things S01E")
+    detected_parts TEXT,                 -- Плоский JSON-массив исходных переменных частиц серий ('["01 Chapter One...", "02..."]')
+    custom_pattern TEXT,                 -- Шаблон регулярного выражения для извлечения номеров
+    poster_url TEXT,
+    mode TEXT NOT NULL CHECK(mode IN ('auto', 'manual')),
+    applied BOOLEAN NOT NULL DEFAULT 0,
+    orphaned BOOLEAN NOT NULL DEFAULT 0, -- признак потеряшки
+    save_path TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_serial_applied_title ON serial(applied, title);
+CREATE INDEX idx_serial_torrent_hash ON serial(torrent_hash);
+CREATE INDEX idx_serial_orphaned ON serial(orphaned) WHERE orphaned = 1; -- ужимаем индекс потеряшек
+CREATE INDEX idx_serial_orphaned_path ON serial(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог
+
+CREATE TABLE anime (
+    id TEXT PRIMARY KEY,
+    torrent_hash TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    season INTEGER NOT NULL DEFAULT 1, -- к удалению
+    detected_base TEXT,                  -- Общая часть имени видеофайлов аниме
+    detected_parts TEXT,                 -- Плоский JSON-массив исходных переменных частиц серий
+    strategy TEXT NOT NULL CHECK(strategy IN ('remux', 'flat_rename')),
+    mode TEXT NOT NULL CHECK(mode IN ('auto', 'manual')),
+    processing_status TEXT NOT NULL DEFAULT 'idle' CHECK(processing_status IN ('idle', 'processing', 'completed', 'failed')),
+    applied BOOLEAN NOT NULL DEFAULT 0,
+    orphaned BOOLEAN NOT NULL DEFAULT 0,
+    save_path TEXT NOT NULL,             -- Исходный каталог загрузки в qBit
+    target_path TEXT,                    -- Каталог готовой аниме-медиатеки для remux
+    voice_preference TEXT, -- к удалению
+    subs_preference TEXT, -- к удалению
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_anime_hash ON anime(torrent_hash);
+CREATE INDEX idx_anime_orphaned_path ON anime(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог для переиспользования старой стратегии

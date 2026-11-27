@@ -23,9 +23,10 @@ func TestLoadLoggingFromSelectedTOML(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			logFile := filepath.Join(dir, "selected.log")
+			history := filepath.Join(t.TempDir(), "history")
+			logFile := filepath.Join(history, "selected.log")
 			t.Setenv("CONFIG_DIR", dir)
-			t.Setenv("DATA_DIR", filepath.Join(dir, "history"))
+			t.Setenv("DATA_DIR", history)
 			t.Setenv("ZAMAZKA_LOG_LEVEL_GLOBAL", "ERROR")
 			t.Setenv("ZAMAZKA_LOG_FILE", "ignored.log")
 			t.Setenv("ZAMAZKA_LOG_LEVEL_WORKER", "ERROR")
@@ -68,5 +69,25 @@ func TestLoadLoggingFromSelectedTOML(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLoadLeavesHistoryDirectoryAbsent(t *testing.T) {
+	dir := t.TempDir()
+	history := filepath.Join(t.TempDir(), "history")
+	t.Setenv("CONFIG_DIR", dir)
+	t.Setenv("DATA_DIR", history)
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), defaultConfigFile, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Data.Dir != history {
+		t.Fatalf("history directory = %q, want %q", cfg.Data.Dir, history)
+	}
+	if _, err := os.Stat(history); !os.IsNotExist(err) {
+		t.Fatalf("history directory must remain absent after Load: stat error = %v", err)
 	}
 }

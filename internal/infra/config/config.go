@@ -14,10 +14,7 @@ import (
 //go:embed config.toml
 var defaultConfigFile []byte // Встраиваем дефолтный конфиг репозитория
 
-const (
-	defaultWebPort = 20260
-	dataDirPerm    = 0750
-)
+const defaultWebPort = 20260
 
 type Config struct {
 	Data        DataConfig        `mapstructure:"data"` // вложенная структура для [data]
@@ -174,13 +171,8 @@ func Load() (*Config, error) {
 	cfg.QBittorrent.Timeout = timeout
 	cfg.QBittorrent.RetryDelay = retryDelay
 
-	// работа с персистентными данными
 	if cfg.Data.Dir == "" {
 		return nil, fmt.Errorf("data.dir не задан (проверьте .env DATA_DIR или [data].dir в config.toml)")
-	}
-
-	if err := os.MkdirAll(cfg.Data.Dir, dataDirPerm); err != nil {
-		return nil, fmt.Errorf("failed to create on FS %s: %w", cfg.Data.Dir, err)
 	}
 
 	return &cfg, nil

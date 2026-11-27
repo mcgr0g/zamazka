@@ -5,11 +5,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
 
-const targetDirPerms = 0600
+const (
+	logFilePerm = 0600
+	logDirPerm  = 0750
+)
 
 var (
 	// уровень логирования по умолчанию
@@ -37,8 +41,11 @@ func Init(level, file string, levels map[string]string) (io.Closer, error) {
 	var closer io.Closer = nopCloser{}
 
 	if file != "" {
+		if err := os.MkdirAll(filepath.Dir(file), logDirPerm); err != nil {
+			return nil, fmt.Errorf("prepare log directory: %w", err)
+		}
 		// #nosec G304
-		f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, targetDirPerms)
+		f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, logFilePerm)
 		if err != nil {
 			return nil, fmt.Errorf("failed to open log file %q: %w", file, err)
 		}
