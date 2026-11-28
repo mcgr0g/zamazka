@@ -1,0 +1,27 @@
+package types
+
+// Download представляет одну загрузку (торрент) в qBittorrent
+type Download struct {
+	Hash     string  `json:"hash"`
+	Name     string  `json:"name"`
+	Category string  `json:"category"`
+	SavePath string  `json:"save_path"`
+	Size     int64   `json:"size"`
+	NumFiles int     `json:"num_files"`
+	State    string  `json:"state"`
+	Progress float64 `json:"progress"`
+}
+
+// File представляет файл внутри загрузки
+type File struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
+
+// Properties содержит дополнительные свойства загрузки
+type Properties struct {
+	SavePath     string `json:"save_path"`
+	CreationDate int64  `json:"creation_date"`
+	PieceSize    int64  `json:"piece_size"`
+	Comment      string `json:"comment"`
+}
