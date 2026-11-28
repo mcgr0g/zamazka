@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,7 +19,7 @@ import (
 	"github.com/spf13/viper"
 
 	"zamazka/internal/infra/config"
-	qbtypes "zamazka/internal/infra/qbittorrent/types"
+	"zamazka/internal/infra/db"
 )
 
 const (
@@ -38,7 +40,7 @@ func TestRunCommandExampleAndInvalidFile(t *testing.T) {
 	t.Run("example bypasses unusable file and environment", func(t *testing.T) {
 		t.Setenv("WEB_PORT", "private-invalid-port-for-example")
 		var stdout bytes.Buffer
-		err := runCommand([]string{"--example-config"}, &stdout)
+		err := runCommand(t.Context(), []string{"--example-config"}, &stdout)
 		assertCLINoSecrets(t, stdout.String(), err, fixture.embeddedPassword, cliFilePassword, cliEnvPassword, os.Getenv("WEB_PORT"))
 		if err != nil {
 			t.Fatal("example command must succeed despite the unusable file and environment")
@@ -62,7 +64,7 @@ func TestRunCommandExampleAndInvalidFile(t *testing.T) {
 
 	t.Run("ordinary launch explains manual update", func(t *testing.T) {
 		var stdout bytes.Buffer
-		err := runCommand(nil, &stdout)
+		err := runCommand(t.Context(), nil, &stdout)
 		assertCLINoSecrets(t, stdout.String(), err, fixture.embeddedPassword, cliFilePassword, cliEnvPassword)
 		assertCLILoadError(t, err, config.StageValidate, fixture.path, "anime_processing.target_dir")
 		assertCLIContains(t, err.Error(), "required", "update", "zamazka --example-config")
@@ -125,7 +127,7 @@ func TestRunCommandConfigAccessError(t *testing.T) {
 			setCLIEnvironment(t, dir, history, server.URL)
 
 			var stdout bytes.Buffer
-			err = runCommand(nil, &stdout)
+			err = runCommand(t.Context(), nil, &stdout)
 			assertCLINoSecrets(t, stdout.String(), err, cliEnvPassword)
 			assertCLILoadError(t, err, config.StageRead, path, "")
 			assertCLIContains(t, err.Error(), "check", "path", "permissions")
@@ -166,7 +168,7 @@ func TestRunCommandInvalidWebPort(t *testing.T) {
 	t.Setenv("WEB_PORT", invalidPort)
 
 	var stdout bytes.Buffer
-	err := runCommand(nil, &stdout)
+	err := runCommand(t.Context(), nil, &stdout)
 	assertCLINoSecrets(t, stdout.String(), err, fixture.embeddedPassword, cliFilePassword, cliEnvPassword, invalidPort)
 	assertCLILoadError(t, err, config.StageDecode, "WEB_PORT", "web.port")
 	assertCLIContains(t, err.Error(), "WEB_PORT", "integer", "correct or unset")
@@ -183,17 +185,17 @@ func TestRunCommandInvalidWebPort(t *testing.T) {
 
 func TestRunCommandValidFileDoesNotRequireUpdate(t *testing.T) {
 	var requests atomic.Int32
-	var historyReady atomic.Bool
+	historyCheck := make(chan error, 1)
 	history := filepath.Join(t.TempDir(), "history")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v2/auth/login" {
-			requests.Add(1)
-			if info, err := os.Stat(filepath.Join(history, "zamazka.db")); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-				historyReady.Store(true)
-			}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/auth/login" {
+			t.Errorf("unexpected startup request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
 		}
-		// A normal authentication refusal ends startup without entering its
-		// signal-wait loop or depending on an external qBittorrent instance.
+		if requests.Add(1) == 1 {
+			historyCheck <- checkStartupHistory(r.Context(), history)
+		}
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer server.Close()
@@ -201,23 +203,32 @@ func TestRunCommandValidFileDoesNotRequireUpdate(t *testing.T) {
 	t.Setenv("DATA_DIR", history)
 
 	var stdout bytes.Buffer
-	err := runCommand(nil, &stdout)
-	assertCLINoSecrets(t, stdout.String(), err, fixture.embeddedPassword, cliFilePassword, cliEnvPassword)
-	var authErr *qbtypes.AuthError
-	if !errors.As(err, &authErr) {
-		t.Fatal("valid configuration must reach the normal qBittorrent authentication refusal")
+	err, logs := observeRunLog(t, fixture.log, "application ready", func(ctx context.Context) error {
+		return runCommand(ctx, nil, &stdout)
+	})
+	assertCLINoSecrets(t, stdout.String()+logs, err, fixture.embeddedPassword, cliFilePassword, cliEnvPassword)
+	if err != nil {
+		t.Fatalf("valid configuration must remain usable after authentication refusal and stop cleanly: %v", err)
 	}
-	if requests.Load() == 0 {
-		t.Fatal("valid configuration must produce an observable qBittorrent login request")
+	if requests.Load() != 1 {
+		t.Fatalf("ordinary startup must attempt login exactly once, got %d", requests.Load())
 	}
-	if !historyReady.Load() {
-		t.Fatal("history must be prepared before the qBittorrent login request")
+	if err := <-historyCheck; err != nil {
+		t.Fatalf("history must support reading and writing before login: %v", err)
 	}
-	assertCLINoUpdate(t, err.Error()+stdout.String())
+	assertCLIContains(t, logs, "qBittorrent authentication failed", "application ready", "shutting down gracefully")
+	assertCLINoUpdate(t, logs+stdout.String())
 	if stdout.Len() != 0 {
 		t.Fatal("ordinary launch must not print a configuration example")
 	}
 	fixture.assertUnchanged(t)
+	store, err := db.New(history, startupTestLogger(io.Discard))
+	if err != nil {
+		t.Fatalf("history must remain available after shutdown: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type cliConfigFixture struct {

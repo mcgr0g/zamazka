@@ -30,7 +30,7 @@ func TestRunReturnsLogDirectoryError(t *testing.T) {
 	}
 	t.Setenv("CONFIG_DIR", dir)
 	t.Setenv("DATA_DIR", history)
-	err = run()
+	err = run(t.Context())
 	var cause *os.PathError
 	if !errors.As(err, &cause) || cause.Path != history {
 		t.Fatalf("expected filesystem error for %q, got %v", history, err)
@@ -69,7 +69,7 @@ func TestRunStopsOnInvalidConfigBeforeOpeningHistoryOrConnecting(t *testing.T) {
 	}
 
 	var loadErr *config.LoadError
-	if err := run(); !errors.As(err, &loadErr) || loadErr.Stage != config.StageValidate || loadErr.Key != "anime_processing.target_dir" || loadErr.Source != path {
+	if err := run(t.Context()); !errors.As(err, &loadErr) || loadErr.Stage != config.StageValidate || loadErr.Key != "anime_processing.target_dir" || loadErr.Source != path {
 		t.Fatal("startup must report the invalid target directory in the selected config")
 	}
 	if _, err := os.Lstat(history); !errors.Is(err, os.ErrNotExist) {

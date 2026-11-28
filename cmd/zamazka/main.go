@@ -87,26 +87,19 @@ func startupConnectionFailure(err error) string {
 }
 
 func main() {
-	if err := runCommand(os.Args[1:], os.Stdout); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runCommand(ctx, os.Args[1:], os.Stdout); err != nil {
 		log.Printf("Application failed: %v", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(ctx context.Context) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return startupConfigError(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	log.Printf("runnig zamazka version: %s", appVersion)
-
-	log.Printf("DATA_DIR: %s", cfg.Data.Dir)
-	log.Printf("WEB_PORT: %d", cfg.Web.Port)
-	log.Printf("QBIT_ADDRESS: %s", cfg.QBittorrent.Address)
-
 	logCloser, err := logger.Init(cfg.Logging.Level, cfg.Logging.File, cfg.Logging.ModuleLevels)
 	if err != nil {
 		return fmt.Errorf("failed to init logger: %w", err)
@@ -121,7 +114,7 @@ func run() error {
 
 	appLogger.Info("application starting", "version", appVersion)
 
-	// Инициализация БД
+	// History must be ready before any network attempt or dependent service.
 	store, err := db.New(cfg.Data.Dir, logger.New("db"))
 	if err != nil {
 		return fmt.Errorf("failed to initialize database: %w", err)
@@ -134,17 +127,19 @@ func run() error {
 		}
 	}()
 
-	// Инициализация qBittorrent
-	qbClient, err := qbittorrent.New(&cfg.QBittorrent, logger.New("qbittorrent"))
-	if err != nil {
-		return fmt.Errorf("warning: qBittorrent client not initialized: %w", err)
+	// Retain the single startup result here for welcome and future consumers;
+	// an overview must not perform another login to discover this state.
+	connection := connectQBittorrent(ctx, &cfg.QBittorrent, logger.New("qbittorrent"))
+	if ctx.Err() == nil {
+		if connection.Failure != "" {
+			appLogger.Error("qBittorrent unavailable; continuing without connection", "reason", connection.Failure)
+		} else if connection.Client != nil {
+			appLogger.Info("qBittorrent authentication successful")
+		}
+		// No client-dependent services are currently assembled here. Future
+		// consumers must receive connection.Client only when it is non-nil.
+		appLogger.Info("application ready")
 	}
-	if err := qbClient.Login(ctx); err != nil {
-		return fmt.Errorf("warning: qBittorrent authentication failed: %w", err)
-	}
-	appLogger.Info("qBittorrent authentication successful")
-
-	appLogger.Info("application ready")
 
 	// Ожидание завершения контекста
 	<-ctx.Done()
@@ -153,11 +148,11 @@ func run() error {
 	return nil
 }
 
-func runCommand(args []string, stdout io.Writer) error {
+func runCommand(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 1 && args[0] == "--example-config" {
 		return config.WriteExample(stdout)
 	}
-	return run()
+	return run(ctx)
 }
 
 func startupConfigError(err error) error {
