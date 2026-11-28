@@ -1,0 +1,56 @@
+package domain
+
+import "time"
+
+type Serial struct {
+	ID            string // UUID v7
+	TorrentHash   string
+	Title         string
+	DetectedBase  string   // Общая неизменяемая часть имени ("Stranger Things S01E")
+	DetectedParts []string // Исходные грязные переменные частицы, распарсенные из JSON бд
+	CustomPattern string   // Пресет регулярки для ручного режима
+	PosterURL     string
+	Mode          string // "auto" | "manual"
+	Applied       bool
+	Orphaned      bool
+	SavePath      string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// Kino отображает доменную модель фильма (Кейсы 3, 4, 11.2)
+type Kino struct {
+	ID            string // UUID v7
+	TorrentHash   string
+	Title         string
+	Year          string
+	DetectedBase  string // Общая часть имени файла/каталога
+	DetectedParts []string
+	PosterURL     string
+	Mode          string // "auto" | "manual"
+	Applied       bool
+	Orphaned      bool
+	SavePath      string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type Anime struct {
+	ID               string // UUID v7
+	TorrentHash      string
+	Title            string
+	Season           int
+	DetectedBase     string // Общая часть имени видеофайлов
+	DetectedParts    []string
+	Strategy         string // "remux" | "flat_rename"
+	Mode             string // "auto" | "manual"
+	ProcessingStatus string // "idle" | "processing" | "completed" | "failed"
+	Applied          bool
+	Orphaned         bool
+	SavePath         string
+	TargetPath       string // Путь к готовой медиатеке
+	VoicePreference  string // Пресет любимой озвучки
+	SubsPreference   string // Пресет любимых субтитров
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
