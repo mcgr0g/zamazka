@@ -157,6 +157,17 @@ username = "file-user"
 password = "file-password"
 timeout = "1s"
 retry_delay = "1s"
+[name_parser.extensions]
+video = ["mkv"]
+[[serial_parser.strategies]]
+name = "series"
+[[kino_parser.strategies]]
+name = "movies"
+[[anime_parser.strategies]]
+name = "anime"
+[anime_processing]
+strategy = "flat_rename"
+target_dir = "./media/anime"
 `)
 			wantDir, wantPort := "./file-history", 12345
 			wantAddress, wantUser, wantPassword := "https://file.invalid", "file-user", "file-password"

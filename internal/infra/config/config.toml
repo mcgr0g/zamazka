@@ -28,6 +28,10 @@ api_version = "v3" # дефолтное значение
 port = 20260
 base_path = "/zamazka"
 
+[anime_processing]
+strategy = "flat_rename"
+target_dir = "./media/anime"
+
 [name_parser]
 
 # Строгое разделение расширений по бизнес-ролям

@@ -4,13 +4,16 @@ import (
 	"bytes"
 	_ "embed"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
 
+	"zamazka/internal/domain"
+
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 )
 
@@ -18,14 +21,15 @@ import (
 var defaultConfigFile []byte // Встраиваем дефолтный конфиг репозитория
 
 type Config struct {
-	Data        DataConfig        `mapstructure:"data"` // вложенная структура для [data]
-	Web         WebConfig         `mapstructure:"web"`
-	QBittorrent QBittorrentConfig `mapstructure:"qbittorrent"`
-	Extensions  ExtensionConfig   `mapstructure:"name_parser"`   // Секция [name_parser.extensions]
-	Serial      ParserConfig      `mapstructure:"serial_parser"` // Секция [[serial_parser.strategies]]
-	Kino        ParserConfig      `mapstructure:"kino_parser"`   // Секция [[kino_parser.strategies]]
-	Anime       ParserConfig      `mapstructure:"anime_parser"`  // Секция [[anime_parser.strategies]]
-	Logging     LoggingConfig     `mapstructure:"-"`
+	Data            DataConfig           `mapstructure:"data"` // вложенная структура для [data]
+	Web             WebConfig            `mapstructure:"web"`
+	QBittorrent     QBittorrentConfig    `mapstructure:"qbittorrent"`
+	Extensions      ExtensionConfig      `mapstructure:"name_parser"`   // Секция [name_parser.extensions]
+	Serial          ParserConfig         `mapstructure:"serial_parser"` // Секция [[serial_parser.strategies]]
+	Kino            ParserConfig         `mapstructure:"kino_parser"`   // Секция [[kino_parser.strategies]]
+	Anime           ParserConfig         `mapstructure:"anime_parser"`  // Секция [[anime_parser.strategies]]
+	Logging         LoggingConfig
+	AnimeProcessing AnimeProcessingConfig
 }
 
 // LoggingConfig содержит параметры логирования из выбранного TOML.
@@ -33,6 +37,11 @@ type LoggingConfig struct {
 	Level        string
 	File         string
 	ModuleLevels map[string]string
+}
+
+type AnimeProcessingConfig struct {
+	Strategy  domain.AnimeStrategy
+	TargetDir string
 }
 
 type DataConfig struct {
@@ -73,8 +82,10 @@ type QBittorrentConfig struct {
 	SSLIgnore              bool   `mapstructure:"ssl_ignore"`
 	Username               string `mapstructure:"username"`
 	Password               string `mapstructure:"password"`
-	Timeout                time.Duration
-	RetryDelay             time.Duration
+
+	Timeout    time.Duration
+	RetryDelay time.Duration
+
 	MaxRetries             int    `mapstructure:"max_retries"`
 	CategorySeriesPending  string `mapstructure:"category_series_pending"`
 	CategorySeriesEnriched string `mapstructure:"category_series_enriched"`
@@ -92,13 +103,18 @@ func Load() (*Config, error) {
 
 func load(configDir, localDir, systemDir string) (*Config, error) {
 	contents, source, err := readSource(configDir, localDir, systemDir)
+	if source != EmbeddedSource {
+		if absolute, pathErr := filepath.Abs(source); pathErr == nil {
+			source = absolute
+		}
+	}
 	if err != nil {
-		return nil, err
+		return nil, &LoadError{Stage: StageRead, Source: source, Err: err}
 	}
 	v := viper.New()
 	v.SetConfigType("toml")
 	if err := v.ReadConfig(bytes.NewReader(contents)); err != nil {
-		return nil, fmt.Errorf("parse config %q: %w", source, err)
+		return nil, &LoadError{Stage: StageParse, Source: source, Err: err}
 	}
 
 	var cfg Config
@@ -117,32 +133,67 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		return nil, err
 	}
 
-	// Парсинг таймаутов до unmarshal
-	timeoutStr := v.GetString("qbittorrent.timeout")
-	timeout, err := time.ParseDuration(timeoutStr)
+	if err := v.Unmarshal(&cfg, func(decoder *mapstructure.DecoderConfig) {
+		decoder.IgnoreUntaggedFields = true
+	}); err != nil {
+		var field *mapstructure.DecodeError
+		key := ""
+		if errors.As(err, &field) {
+			key = knownDecodeKey(field.Name())
+		}
+		return nil, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: err}
+	}
+	if cfg.QBittorrent.Timeout, err = decodeDuration(v, source, "qbittorrent.timeout"); err != nil {
+		return nil, err
+	}
+	if cfg.QBittorrent.RetryDelay, err = decodeDuration(v, source, "qbittorrent.retry_delay"); err != nil {
+		return nil, err
+	}
+	strategy, err := decodeString(v, source, "anime_processing.strategy")
 	if err != nil {
-		return nil, fmt.Errorf("неверный формат qbittorrent.timeout: %w", err)
+		return nil, err
 	}
-
-	retryDelayStr := v.GetString("qbittorrent.retry_delay")
-	retryDelay, err := time.ParseDuration(retryDelayStr)
-	if err != nil {
-		return nil, fmt.Errorf("неверный формат qbittorrent.retry_delay: %w", err)
+	cfg.AnimeProcessing.Strategy = domain.AnimeStrategy(strategy)
+	if cfg.AnimeProcessing.TargetDir, err = decodeString(v, source, "anime_processing.target_dir"); err != nil {
+		return nil, err
 	}
-
-	if err := v.Unmarshal(&cfg); err != nil {
-		return nil, fmt.Errorf("failed to load config: %w", err)
-	}
-
-	// подкладываем маршалленые данные
-	cfg.QBittorrent.Timeout = timeout
-	cfg.QBittorrent.RetryDelay = retryDelay
-
-	if cfg.Data.Dir == "" {
-		return nil, errors.New("data.dir is required (set DATA_DIR or [data].dir in config.toml)")
+	if err := cfg.validate(source); err != nil {
+		return nil, err
 	}
 
 	return &cfg, nil
+}
+
+// A decoder path can include names from input maps. Only report paths of
+// explicitly tagged fields, with numeric indexes for slices.
+func knownDecodeKey(path string) string {
+	typ := reflect.TypeFor[Config]()
+	for segment := range strings.SplitSeq(path, ".") {
+		if typ.Kind() != reflect.Struct {
+			return ""
+		}
+		name, index, indexed := strings.Cut(segment, "[")
+		var next reflect.Type
+		for i := range typ.NumField() {
+			field := typ.Field(i)
+			if tag := field.Tag.Get("mapstructure"); tag != "" && tag == name {
+				next = field.Type
+				break
+			}
+		}
+		if next == nil {
+			return ""
+		}
+		if indexed {
+			number, closed := strings.CutSuffix(index, "]")
+			if _, err := strconv.ParseUint(number, 10, 64); !closed || err != nil || next.Kind() != reflect.Slice {
+				return ""
+			}
+			next = next.Elem()
+		}
+		typ = next
+	}
+	return path
 }
 
 func readSource(configDir, localDir, systemDir string) ([]byte, string, error) {
@@ -156,24 +207,24 @@ func readSource(configDir, localDir, systemDir string) ([]byte, string, error) {
 			continue
 		}
 		if err != nil {
-			return nil, path, fmt.Errorf("inspect config: %w", err)
+			return nil, path, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			info, err = os.Stat(path)
 			if err != nil {
-				return nil, path, fmt.Errorf("resolve config link: %w", err)
+				return nil, path, err
 			}
 		}
 		if !info.Mode().IsRegular() {
-			return nil, path, fmt.Errorf("read config %q: not a regular file", path)
+			return nil, path, errNotRegular
 		}
 		contents, err := os.ReadFile(path)
 		if err != nil {
-			return nil, path, fmt.Errorf("read config: %w", err)
+			return nil, path, err
 		}
 		return contents, path, nil
 	}
-	return defaultConfigFile, "embedded config.toml", nil
+	return defaultConfigFile, EmbeddedSource, nil
 }
 
 func applyEnvironment(v *viper.Viper) error {
@@ -190,27 +241,67 @@ func applyEnvironment(v *viper.Viper) error {
 	if value := os.Getenv("WEB_PORT"); value != "" {
 		port, err := strconv.Atoi(value)
 		if err != nil {
-			// NumError includes the input; expose only its underlying reason.
-			return fmt.Errorf("WEB_PORT: %w", err.(*strconv.NumError).Err)
+			return &LoadError{Stage: StageDecode, Source: "WEB_PORT", Key: "web.port", Err: err}
 		}
 		v.Set("web.port", port)
 	}
 	return nil
 }
 
+func decodeString(v *viper.Viper, source, key string) (string, error) {
+	value := v.Get(key)
+	if value == nil {
+		return "", nil
+	}
+	if text, ok := value.(string); ok {
+		return text, nil
+	}
+	return "", &LoadError{Stage: StageDecode, Source: source, Key: key, Err: errExpectedText}
+}
+
+func decodeDuration(v *viper.Viper, source, key string) (time.Duration, error) {
+	text, err := decodeString(v, source, key)
+	if err != nil {
+		return 0, err
+	}
+	if text == "" {
+		return 0, &LoadError{Stage: StageValidate, Source: source, Key: key, Err: errRequiredValue}
+	}
+	duration, err := time.ParseDuration(text)
+	if err != nil {
+		return 0, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: err}
+	}
+	return duration, nil
+}
+
 func (c *Config) Validate() error {
-	if c.QBittorrent.Address == "" {
-		return fmt.Errorf("qbit.address is required")
+	return c.validate("")
+}
+
+func (c *Config) validate(source string) error {
+	for _, field := range [...]struct {
+		key     string
+		missing bool
+	}{
+		{"data.dir", c.Data.Dir == ""},
+		{"qbittorrent.address", c.QBittorrent.Address == ""},
+		{"qbittorrent.username", c.QBittorrent.Username == ""},
+		{"qbittorrent.password", c.QBittorrent.Password == ""},
+		{"name_parser.extensions.video", len(c.Extensions.Extensions.Video) == 0},
+		{"serial_parser.strategies", len(c.Serial.Strategies) == 0},
+		{"kino_parser.strategies", len(c.Kino.Strategies) == 0},
+		{"anime_parser.strategies", len(c.Anime.Strategies) == 0},
+		{"anime_processing.strategy", c.AnimeProcessing.Strategy == ""},
+		{"anime_processing.target_dir", c.AnimeProcessing.TargetDir == ""},
+	} {
+		if field.missing {
+			return &LoadError{Stage: StageValidate, Source: source, Key: field.key, Err: errRequiredValue}
+		}
 	}
-	if c.QBittorrent.Username == "" || c.QBittorrent.Password == "" {
-		return fmt.Errorf("qbit.username and qbit.password are required")
+	switch c.AnimeProcessing.Strategy {
+	case domain.StrategyFlatRename, domain.StrategyRemux:
+		return nil
+	default:
+		return &LoadError{Stage: StageValidate, Source: source, Key: "anime_processing.strategy", Err: errAnimeStrategy}
 	}
-	// Валидация наличия расширений и стратегий
-	if len(c.Extensions.Extensions.Video) == 0 {
-		return fmt.Errorf("name_parser.extensions.video cannot be empty")
-	}
-	if len(c.Serial.Strategies) == 0 || len(c.Kino.Strategies) == 0 {
-		return fmt.Errorf("parser strategies arrays cannot be empty")
-	}
-	return nil
 }

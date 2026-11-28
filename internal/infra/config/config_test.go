@@ -31,7 +31,7 @@ func TestLoadLoggingFromSelectedTOML(t *testing.T) {
 			t.Setenv("ZAMAZKA_LOG_FILE", "ignored.log")
 			t.Setenv("ZAMAZKA_LOG_LEVEL_WORKER", "ERROR")
 			keys := strings.ReplaceAll(tc.keys, "'selected.log'", fmt.Sprintf("%q", logFile))
-			fixture := keys + fmt.Sprintf("\n[data]\ndir = %q\n[qbittorrent]\ntimeout = '1s'\nretry_delay = '1s'\n", filepath.Join(dir, "history"))
+			fixture := keys + string(defaultConfigFile)
 			if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(fixture), 0600); err != nil {
 				t.Fatal(err)
 			}
