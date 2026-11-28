@@ -3,8 +3,8 @@ package v3
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"strings"
 
@@ -12,6 +12,8 @@ import (
 )
 
 func (c *client) Login(ctx context.Context) error {
+	// A new attempt must neither send nor retain the previous session.
+	c.httpClient.Jar = nil
 	formData := url.Values{
 		"username": []string{c.config.Username},
 		"password": []string{c.config.Password},
@@ -25,15 +27,27 @@ func (c *client) Login(ctx context.Context) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusForbidden {
-		return &qbtypes.AuthError{Message: "invalid username or password"}
+		return &qbtypes.AuthError{Message: "login rejected by server (HTTP 403)"}
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("authentication failed with status %d: %s", resp.StatusCode, string(body))
+		return &qbtypes.AuthError{Message: fmt.Sprintf("login rejected by server (HTTP %d)", resp.StatusCode)}
 	}
 
-	// Сохраняем куки из ответа
-	c.cookies = resp.Cookies()
-	return nil
+	// Only the final successful response can establish a session. The jar
+	// applies Domain, Path, Secure, expiry and Max-Age precedence consistently
+	// both here and when the HTTP client sends subsequent requests.
+	session, _ := cookiejar.New(nil)
+	session.SetCookies(resp.Request.URL, resp.Cookies())
+	downloadsURL, err := url.Parse(c.config.Address + "/api/v2/torrents/info")
+	if err != nil {
+		return &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork, Cause: err}
+	}
+	for _, cookie := range session.Cookies(downloadsURL) {
+		if cookie.Value != "" {
+			c.httpClient.Jar = session
+			return nil
+		}
+	}
+	return &qbtypes.AuthError{Message: "server did not provide a valid session cookie"}
 }
