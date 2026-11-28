@@ -111,10 +111,9 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 	if err != nil {
 		return nil, &LoadError{Stage: StageRead, Source: source, Err: err}
 	}
-	v := viper.New()
-	v.SetConfigType("toml")
-	if err := v.ReadConfig(bytes.NewReader(contents)); err != nil {
-		return nil, &LoadError{Stage: StageParse, Source: source, Err: err}
+	v, err := decodeTOML(contents, source)
+	if err != nil {
+		return nil, err
 	}
 
 	var cfg Config
@@ -162,6 +161,15 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+func decodeTOML(contents []byte, source string) (*viper.Viper, error) {
+	v := viper.New()
+	v.SetConfigType("toml")
+	if err := v.ReadConfig(bytes.NewReader(contents)); err != nil {
+		return nil, &LoadError{Stage: StageParse, Source: source, Err: err}
+	}
+	return v, nil
 }
 
 // A decoder path can include names from input maps. Only report paths of
