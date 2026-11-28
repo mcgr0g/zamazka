@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,8 +14,9 @@ import (
 )
 
 const (
-	dbPingTimeout = 5 * time.Second
-	dataDirPerm   = 0750
+	dbPingTimeout  = 5 * time.Second
+	dbWriteTimeout = 5 * time.Second
+	dataDirPerm    = 0750
 )
 
 type Store struct {
@@ -34,16 +36,8 @@ func New(dataDir string, logger *slog.Logger) (*Store, error) {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), dbPingTimeout)
-	defer cancel()
-
-	if err := db.PingContext(ctx); err != nil {
-		return nil, fmt.Errorf("failed to connect to the database: %w", err)
-	}
-
-	if err := applyMigrations(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("failed to apply migrations: %w", err)
+	if err := initializeDB(context.Background(), db); err != nil {
+		return nil, err
 	}
 
 	db.SetMaxOpenConns(1)
@@ -55,4 +49,61 @@ func New(dataDir string, logger *slog.Logger) (*Store, error) {
 
 func (s *Store) Close() error {
 	return s.DB.Close()
+}
+
+// initializeDB takes ownership of db and closes it if preparation fails.
+func initializeDB(ctx context.Context, db *sql.DB) (err error) {
+	defer func() {
+		if err != nil {
+			_ = db.Close()
+		}
+	}()
+	pingCtx, cancelPing := context.WithTimeout(ctx, dbPingTimeout)
+	pingErr := db.PingContext(pingCtx)
+	cancelPing()
+	if pingErr != nil {
+		return fmt.Errorf("failed to connect to the database: %w", pingErr)
+	}
+	if err := applyMigrations(db); err != nil {
+		return fmt.Errorf("failed to apply migrations: %w", err)
+	}
+	writeCtx, cancelWrite := context.WithTimeout(ctx, dbWriteTimeout)
+	defer cancelWrite()
+	if err := checkWritable(writeCtx, db); err != nil {
+		return fmt.Errorf("history database is not writable: %w", err)
+	}
+	return nil
+}
+
+func checkWritable(ctx context.Context, db *sql.DB) (err error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire history connection: %w", err)
+	}
+	defer conn.Close()
+
+	// modernc BeginTx defaults to BEGIN (deferred). Its _txlock option affects
+	// all consumer transactions, so reserve a write transaction only here, on
+	// one pinned connection, without changing data or the pool's transaction mode.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("begin history write transaction: %w", err)
+	}
+	defer func() {
+		// Cleanup must still run if the readiness context expires or writing fails.
+		if _, rollbackErr := conn.ExecContext(context.Background(), "ROLLBACK"); rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("roll back history write transaction: %w", rollbackErr))
+		}
+	}()
+
+	// BEGIN IMMEDIATE alone can succeed on a read-only database. Assigning
+	// user_version emits SQLite's write Transaction and SetCookie opcodes even
+	// for the same value. Roll back the header write without adding service rows.
+	var userVersion int
+	if err := conn.QueryRowContext(ctx, "PRAGMA main.user_version").Scan(&userVersion); err != nil {
+		return fmt.Errorf("read history user version: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA main.user_version = %d", userVersion)); err != nil {
+		return fmt.Errorf("write history user version: %w", err)
+	}
+	return nil
 }
