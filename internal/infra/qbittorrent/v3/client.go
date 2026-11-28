@@ -98,7 +98,18 @@ func (c *client) doRequest(ctx context.Context, method, path string, body io.Rea
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	httpClient := c.httpClient
+	if path == "/api/v2/auth/login" {
+		// A redirect must not replay credentials or create a second login request.
+		httpClient = &http.Client{
+			Transport: c.httpClient.Transport,
+			Timeout:   c.httpClient.Timeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

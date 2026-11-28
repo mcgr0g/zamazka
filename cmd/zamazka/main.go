@@ -6,17 +6,85 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"zamazka/internal/infra/config"
 	"zamazka/internal/infra/db"
 	"zamazka/internal/infra/qbittorrent"
+	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/logger"
 )
 
 var appVersion string = "dev"
+
+// startupConnection is retained for the startup overview without another login.
+type startupConnection struct {
+	Client  qbtypes.Client
+	Failure string
+}
+
+func connectQBittorrent(ctx context.Context, cfg *config.QBittorrentConfig, logger *slog.Logger) startupConnection {
+	if ctx.Err() != nil {
+		return startupConnection{}
+	}
+	settings := *cfg // The adapter normalizes its address; keep the caller's settings unchanged.
+	attemptCtx, cancel := startupLoginContext(ctx, settings.Timeout)
+	defer cancel()
+
+	client, err := qbittorrent.New(&settings, logger)
+	if err == nil {
+		err = client.Login(attemptCtx)
+	}
+	// Process shutdown is not a failed connection, even if both deadlines expired.
+	if ctx.Err() != nil {
+		return startupConnection{}
+	}
+	if attemptCtx.Err() != nil {
+		err = attemptCtx.Err()
+	}
+	if err != nil {
+		return startupConnection{Failure: startupConnectionFailure(err)}
+	}
+	return startupConnection{Client: client}
+}
+
+func startupLoginContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func startupConnectionFailure(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "qBittorrent connection timed out"
+	}
+	var adapterErr *qbtypes.AdapterError
+	if errors.As(err, &adapterErr) {
+		return "qBittorrent client creation failed: unsupported API adapter or invalid connection settings"
+	}
+	var authErr *qbtypes.AuthError
+	if errors.As(err, &authErr) {
+		return "qBittorrent authentication failed: server rejected login or did not provide a valid session cookie"
+	}
+	var connectionErr *qbtypes.ConnectionError
+	if errors.As(err, &connectionErr) {
+		switch connectionErr.Kind {
+		case qbtypes.ConnectionNetwork:
+			return "qBittorrent network connection failed"
+		case qbtypes.ConnectionTLS:
+			return "qBittorrent TLS connection failed"
+		case qbtypes.ConnectionTimeout:
+			return "qBittorrent connection timed out"
+		}
+	}
+	// Never expose an unknown error's text or its underlying transport cause.
+	return "qBittorrent connection failed"
+}
 
 func main() {
 	if err := runCommand(os.Args[1:], os.Stdout); err != nil {
