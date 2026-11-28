@@ -3,8 +3,11 @@ package config
 import (
 	"bytes"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,8 +16,6 @@ import (
 
 //go:embed config.toml
 var defaultConfigFile []byte // Встраиваем дефолтный конфиг репозитория
-
-const defaultWebPort = 20260
 
 type Config struct {
 	Data        DataConfig        `mapstructure:"data"` // вложенная структура для [data]
@@ -86,36 +87,20 @@ type QBittorrentConfig struct {
 
 // Load загружает конфигурацию из доступных источников с каскадным приоритетом.
 func Load() (*Config, error) {
-	v := viper.New()
-	v.SetConfigName("config")
-	v.SetConfigType("toml")
+	return load(os.Getenv("CONFIG_DIR"), "./config", "/config")
+}
 
-	// Приоритет конфигураций:
-	// 1. ENV
-	// 2. $CONFIG_DIR/config.toml пользовательский
-	// 3. ./config/config.toml дефолт из репозитория
-
-	if configDir := os.Getenv("CONFIG_DIR"); configDir != "" {
-		v.AddConfigPath(configDir) // Приоритет 1 (Пользовательский volume в Docker)
-	}
-	v.AddConfigPath("./config") // Приоритет 2 (Локальный запуск при разработке)
-	v.AddConfigPath("/config")  // Приоритет 3 (Стандартный путь в Docker)
-
-	// Читаем файл с диска
-	err := v.ReadInConfig()
+func load(configDir, localDir, systemDir string) (*Config, error) {
+	contents, source, err := readSource(configDir, localDir, systemDir)
 	if err != nil {
-		// Если файла на диске нет, Viper читает дефолт из памяти бинарника
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-			// Читаем встроенный в бинарник TOML как фолбек-базу
-			if errEmbed := v.ReadConfig(bytes.NewBuffer(defaultConfigFile)); errEmbed != nil {
-				return nil, fmt.Errorf("failed to read embedded default config: %w", errEmbed)
-			}
-		} else {
-			return nil, fmt.Errorf("error reading config file from disk: %w", err)
-		}
+		return nil, err
+	}
+	v := viper.New()
+	v.SetConfigType("toml")
+	if err := v.ReadConfig(bytes.NewReader(contents)); err != nil {
+		return nil, fmt.Errorf("parse config %q: %w", source, err)
 	}
 
-	// Читаем только файловые ключи до подключения переопределений окружения.
 	var cfg Config
 	cfg.Logging = LoggingConfig{
 		Level:        v.GetString("LOG_LEVEL_GLOBAL"),
@@ -128,27 +113,9 @@ func Load() (*Config, error) {
 		}
 	}
 
-	//  Переменных окружения, перекрывают значения из файлов
-	v.AutomaticEnv()
-	v.SetEnvPrefix("ZAMAZKA")
-
-	// Биндинг переменных окружения
-	_ = v.BindEnv("data.dir", "DATA_DIR") // DATA_DIR → [data].dir
-	_ = v.BindEnv("web.port", "WEB_PORT")
-	_ = v.BindEnv("qbittorrent.address", "QBIT_ADDRESS")
-	_ = v.BindEnv("qbittorrent.username", "QBIT_USERNAME")
-	_ = v.BindEnv("qbittorrent.password", "QBIT_PASSWORD")
-
-	// Дефолтные значения с учётом вложенности. Можно удалить после теста embedded toml
-	// viper.SetDefault("LOG_LEVEL_GLOBAL", "INFO")
-	// viper.SetDefault("LOG_FILE", "")
-	// viper.SetDefault("data.dir", "./data")
-	// viper.SetDefault("data.orphan_scan_min", 0)
-	// viper.SetDefault("web.port", defaultWebPort)
-	// viper.SetDefault("web.base_path", "/zamazka")
-	// viper.SetDefault("qbittorrent.timeout", "2s")     // дефолт для таймаута
-	// viper.SetDefault("qbittorrent.retry_delay", "3s") // дефолт для задержки
-	// viper.SetDefault("qbittorrent.api_version", "v3") // дефолт для версии API в 5.0
+	if err := applyEnvironment(v); err != nil {
+		return nil, err
+	}
 
 	// Парсинг таймаутов до unmarshal
 	timeoutStr := v.GetString("qbittorrent.timeout")
@@ -172,10 +139,63 @@ func Load() (*Config, error) {
 	cfg.QBittorrent.RetryDelay = retryDelay
 
 	if cfg.Data.Dir == "" {
-		return nil, fmt.Errorf("data.dir не задан (проверьте .env DATA_DIR или [data].dir в config.toml)")
+		return nil, errors.New("data.dir is required (set DATA_DIR or [data].dir in config.toml)")
 	}
 
 	return &cfg, nil
+}
+
+func readSource(configDir, localDir, systemDir string) ([]byte, string, error) {
+	for _, dir := range [...]string{configDir, localDir, systemDir} {
+		if dir == "" {
+			continue
+		}
+		path := filepath.Join(dir, "config.toml")
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, path, fmt.Errorf("inspect config: %w", err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			info, err = os.Stat(path)
+			if err != nil {
+				return nil, path, fmt.Errorf("resolve config link: %w", err)
+			}
+		}
+		if !info.Mode().IsRegular() {
+			return nil, path, fmt.Errorf("read config %q: not a regular file", path)
+		}
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			return nil, path, fmt.Errorf("read config: %w", err)
+		}
+		return contents, path, nil
+	}
+	return defaultConfigFile, "embedded config.toml", nil
+}
+
+func applyEnvironment(v *viper.Viper) error {
+	for _, override := range [...]struct{ name, key string }{
+		{"DATA_DIR", "data.dir"},
+		{"QBIT_ADDRESS", "qbittorrent.address"},
+		{"QBIT_USERNAME", "qbittorrent.username"},
+		{"QBIT_PASSWORD", "qbittorrent.password"},
+	} {
+		if value := os.Getenv(override.name); value != "" {
+			v.Set(override.key, value)
+		}
+	}
+	if value := os.Getenv("WEB_PORT"); value != "" {
+		port, err := strconv.Atoi(value)
+		if err != nil {
+			// NumError includes the input; expose only its underlying reason.
+			return fmt.Errorf("WEB_PORT: %w", err.(*strconv.NumError).Err)
+		}
+		v.Set("web.port", port)
+	}
+	return nil
 }
 
 func (c *Config) Validate() error {
