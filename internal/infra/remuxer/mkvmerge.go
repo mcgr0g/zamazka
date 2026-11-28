@@ -31,6 +31,11 @@ func New(logger *slog.Logger) *MKVMergeRunner {
 func (r *MKVMergeRunner) Execute(ctx context.Context, task *domain.AnimeTask) error {
 	r.logger.Info("starting anime remux pipeline", "torrent_hash", task.TorrentHash, "episodes_count", len(task.Episodes))
 
+	mkvmergePath, err := exec.LookPath("mkvmerge")
+	if err != nil {
+		return fmt.Errorf("failed to find required remux utility mkvmerge: %w", err)
+	}
+
 	// Создаем целевую директорию медиатеки, если её нет на NAS
 	if err := os.MkdirAll(task.TargetPath, targetDirPerms); err != nil {
 		return fmt.Errorf("failed to create target directory %q: %w", task.TargetPath, err)
@@ -42,7 +47,7 @@ func (r *MKVMergeRunner) Execute(ctx context.Context, task *domain.AnimeTask) er
 			return fmt.Errorf("remux pipeline interrupted: %w", err)
 		}
 
-		if err := r.remuxEpisode(ctx, task.SavePath, task.TargetPath, &task.Episodes[i]); err != nil {
+		if err := r.remuxEpisode(ctx, mkvmergePath, task.SavePath, task.TargetPath, &task.Episodes[i]); err != nil {
 			return fmt.Errorf("failed to process episode %d: %w", task.Episodes[i].EpisodeNum, err)
 		}
 	}
@@ -51,7 +56,7 @@ func (r *MKVMergeRunner) Execute(ctx context.Context, task *domain.AnimeTask) er
 }
 
 // remuxEpisode собирает один конкретный эпизод, используя безопасную стратегию .tmp файлов
-func (r *MKVMergeRunner) remuxEpisode(ctx context.Context, srcDir, dstDir string, ep *domain.AnimeEpisode) error {
+func (r *MKVMergeRunner) remuxEpisode(ctx context.Context, mkvmergePath, srcDir, dstDir string, ep *domain.AnimeEpisode) error {
 	finalPath := filepath.Join(dstDir, ep.TargetName+".mkv")
 	tmpPath := finalPath + ".tmp"
 
@@ -78,10 +83,10 @@ func (r *MKVMergeRunner) remuxEpisode(ctx context.Context, srcDir, dstDir string
 	}
 
 	// Структурное логирование точной CLI команды перед запуском (п. 9.1 / 9.2)
-	r.logger.Debug("executing mkvmerge command", "cmd", "mkvmerge", "args", args)
+	r.logger.Debug("executing mkvmerge command", "cmd", mkvmergePath, "args", args)
 
 	// #nosec G204
-	cmd := exec.CommandContext(ctx, "mkvmerge", args...)
+	cmd := exec.CommandContext(ctx, mkvmergePath, args...)
 
 	// Перенаправляем вывод ошибок утилиты в логгер при сбое
 	if output, err := cmd.CombinedOutput(); err != nil {
