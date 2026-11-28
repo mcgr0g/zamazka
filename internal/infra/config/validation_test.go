@@ -212,9 +212,6 @@ func TestLoadAnimeProcessingStrategiesDoNotRequireOrCreateDirectories(t *testing
 				if cfg.AnimeProcessing.Strategy != strategy || cfg.AnimeProcessing.TargetDir != target {
 					t.Fatal("anime processing settings were not preserved")
 				}
-				if cfg.Validate() != nil {
-					t.Fatal("the retained startup validation must accept a successfully loaded configuration")
-				}
 				for _, path := range []string{history, target} {
 					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 						t.Fatal("loading configuration must not create history or anime directories")
@@ -234,9 +231,6 @@ func TestLoadEmbeddedAnimeProcessingDefaults(t *testing.T) {
 	}
 	if cfg.AnimeProcessing.Strategy != domain.StrategyFlatRename || cfg.AnimeProcessing.TargetDir != "./media/anime" {
 		t.Fatal("embedded anime processing values do not match the schema defaults")
-	}
-	if cfg.Validate() != nil {
-		t.Fatal("embedded settings must pass the retained startup validation")
 	}
 }
 
@@ -308,8 +302,8 @@ func TestLoadEnvironmentRepairsOtherwiseUnusableFile(t *testing.T) {
 				if err != nil || cfg == nil {
 					t.Fatal("supported environment override must repair the otherwise unusable file")
 				}
-				if tc.get(cfg) != tc.value || cfg.Validate() != nil {
-					t.Fatal("repaired settings must reach the consumer and pass startup validation")
+				if tc.get(cfg) != tc.value {
+					t.Fatal("repaired settings must reach the consumer")
 				}
 				contents, readErr := os.ReadFile(filepath.Join(dir, "config.toml"))
 				if readErr != nil || string(contents) != fixture {
@@ -396,38 +390,5 @@ func TestLoadErrorSafeMessageAndWrappingContract(t *testing.T) {
 		if got != loadErr || errors.Unwrap(loadErr) != cause || !errors.Is(wrapped, cause) {
 			t.Fatal("LoadError must preserve identity and the exact original cause through caller wrapping")
 		}
-	}
-}
-
-func TestValidateRemainsEffectiveUntilStartupCutover(t *testing.T) {
-	sourceEnvironment(t)
-	for _, tc := range []struct {
-		name   string
-		mutate func(*Config)
-	}{
-		{"history", func(c *Config) { c.Data.Dir = "" }},
-		{"address", func(c *Config) { c.QBittorrent.Address = "" }},
-		{"username", func(c *Config) { c.QBittorrent.Username = "" }},
-		{"password", func(c *Config) { c.QBittorrent.Password = "" }},
-		{"video", func(c *Config) { c.Extensions.Extensions.Video = nil }},
-		{"series", func(c *Config) { c.Serial.Strategies = nil }},
-		{"movies", func(c *Config) { c.Kino.Strategies = nil }},
-		{"anime", func(c *Config) { c.Anime.Strategies = nil }},
-		{"anime_strategy_empty", func(c *Config) { c.AnimeProcessing.Strategy = "" }},
-		{"anime_strategy_unknown", func(c *Config) { c.AnimeProcessing.Strategy = domain.AnimeStrategy("private-invalid-strategy-7391") }},
-		{"anime_target", func(c *Config) { c.AnimeProcessing.TargetDir = "" }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir, absent := t.TempDir(), t.TempDir()
-			writeSource(t, dir, validationConfig)
-			cfg, err := load(dir, absent, absent)
-			if err != nil || cfg == nil {
-				t.Fatal("valid fixture must load before exercising retained startup validation")
-			}
-			tc.mutate(cfg)
-			if cfg.Validate() == nil {
-				t.Fatal("the retained startup validation must reject an unusable configuration")
-			}
-		})
 	}
 }

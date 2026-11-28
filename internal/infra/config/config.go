@@ -274,10 +274,6 @@ func decodeDuration(v *viper.Viper, source, key string) (time.Duration, error) {
 	return duration, nil
 }
 
-func (c *Config) Validate() error {
-	return c.validate("")
-}
-
 func (c *Config) validate(source string) error {
 	for _, field := range [...]struct {
 		key     string
