@@ -136,8 +136,8 @@ func run(ctx context.Context) error {
 		} else if connection.Client != nil {
 			appLogger.Info("qBittorrent authentication successful")
 		}
-		// No client-dependent services are currently assembled here. Future
-		// consumers must receive connection.Client only when it is non-nil.
+		// Retain the single startup snapshot here; task 4 connects it to the HTTP overview.
+		_ = buildWelcomeInfo(appVersion, cfg, connection, "")
 		appLogger.Info("application ready")
 	}
 
