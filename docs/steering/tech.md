@@ -45,12 +45,8 @@ MKVToolNix выбран для сборки Matroska без перекодиро
 | `mise install` | Установка инструментов из `mise.toml`. |
 | `mise run lint` | `golangci-lint run ./...`. |
 | `mise run test` | `go test -v -race ./...`. |
-| `mise run build` | Сборка `./cmd/zamazka` в `./bin/zamazka`; ограничение передачи версии описано ниже. |
+| `mise run build` | Сборка `./cmd/zamazka` в `./bin/zamazka` с передачей `APP_VERSION` в `main.appVersion`. |
 | `mise run runb` | Запуск существующего `./bin/zamazka`. |
-| `mise run rung` | Запуск через `go run`; то же ограничение передачи версии. |
+| `mise run rung` | Запуск пакета `./cmd/zamazka` через `go run` с передачей `APP_VERSION` в `main.appVersion`. |
 | `pre-commit install` | Установка настроенных git hooks. |
 | `pre-commit run --all-files` | Запуск настроенных проверок для всех файлов. |
-
-### Ограничение передачи версии
-
-Задачи `build` и `rung` передают `-X main.Version`, тогда как точка запуска использует переменную `main.appVersion`. Имена рассогласованы: эти команды нельзя считать подтверждённым способом передачи `APP_VERSION` приложению. Это расхождение исходников и конфигурации, а не результат запуска сборки.

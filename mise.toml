@@ -1,0 +1,31 @@
+[tools]
+go = "1.25.7"
+golangci-lint = "latest"
+pre-commit = "latest"
+
+[env]
+APP_VERSION = "v0.1.0"
+
+[tasks.lint]
+description = "lint checks"
+run ="golangci-lint run ./..."
+
+[tasks.test]
+description = "Запуск всех табличных и юнит-тестов с детектором гонок данных"
+run = "go test -v -race ./..."
+
+[tasks.build]
+description = "build the app"
+run ='''
+go build -ldflags "-X 'main.appVersion=${APP_VERSION}'" -o ./bin/zamazka ./cmd/zamazka
+'''
+
+[tasks.runb]
+description = "запустить бинарник"
+run ="./bin/zamazka"
+
+[tasks.rung]
+description = "запустить через go run blabla"
+run ='''
+go run -ldflags "-X 'main.appVersion=${APP_VERSION}'" ./cmd/zamazka
+'''
