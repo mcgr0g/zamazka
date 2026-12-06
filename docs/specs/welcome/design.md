@@ -38,7 +38,7 @@ flowchart LR
 
 ### Technology Stack
 
-Используются Go 1.25.7 и стек [ADR-002](../../system/decisions/ADR-002-server-rendered-web-ui.md). Для пилота — готовый CSS Bulma 1.0.4 из [релиза](https://github.com/jgthms/bulma/releases/tag/1.0.4), без генерации стилей. Своей базы, клиентских скриптов и новых Go-модулей нет.
+Используются Go 1.25.7 и стек [ADR-002](../../system/decisions/ADR-002-server-rendered-web-ui.md). Для пилота — готовый CSS Bulma 1.0.4 из [релиза](https://github.com/jgthms/bulma/releases/tag/1.0.4), без генерации стилей. Своей базы, клиентских скриптов и новых Go-модулей в коде приложения нет; для браузерных тестов в `cmd/zamazka` используется `github.com/chromedp/chromedp`.
 
 ## File Structure Plan
 
