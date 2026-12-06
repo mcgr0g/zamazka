@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Обзор состояния и настроек — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+</head>
+<body>
+  <main class="section">
+    <div class="container">
+      <header class="mb-5">
+        <h1 class="title is-3">zamazka — обзор состояния и настроек</h1>
+        <p class="subtitle is-6 has-text-grey">Режим только для чтения: просмотр действующих настроек и сведений о запуске без изменения конфигурации.</p>
+      </header>
+
+      <section class="box mb-5" aria-labelledby="diagnostics-heading">
+        <h2 id="diagnostics-heading" class="title is-5">Диагностика запуска</h2>
+
+        <div class="notification {{.ConnectionBannerClass}}">
+          <p><strong>Начальный вход в qBittorrent:</strong> {{.ConnectionLabel}}</p>
+          {{- if .HasConnectionFailure}}
+          <p class="mt-2"><strong>Причина отказа:</strong> {{.ConnectionFailure}}</p>
+          {{- end}}
+          <p class="mt-2 is-size-7">{{.ConnectionNote}}</p>
+        </div>
+
+        {{- if .HasConfigWriteFailure}}
+        <div class="notification is-warning" role="alert">
+          <p><strong>Предупреждение о записи конфигурации:</strong> {{.ConfigWriteFailure}}</p>
+        </div>
+        {{- else}}
+        <p class="is-size-7 has-text-grey">Доступность записи конфигурации при открытии обзора не проверялась.</p>
+        {{- end}}
+      </section>
+
+      <section class="box mb-5" aria-labelledby="general-heading">
+        <h2 id="general-heading" class="title is-5">Общие сведения и подключение qBittorrent</h2>
+        <table class="table is-fullwidth is-striped">
+          <tbody>
+            <tr>
+              <th scope="row">Версия приложения</th>
+              <td><code>{{.Version}}</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Адрес qBittorrent</th>
+              <td><code>{{.QBittorrentAddress}}</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Игнорировать ошибки проверки сертификата qBittorrent</th>
+              <td><span class="tag is-medium {{.TLSIgnoreTagClass}}">{{.TLSIgnoreLabel}}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="box mb-5" aria-labelledby="categories-heading">
+        <h2 id="categories-heading" class="title is-5">Категории qBittorrent</h2>
+        <table class="table is-fullwidth is-striped">
+          <thead>
+            <tr>
+              <th scope="col">Тип контента</th>
+              <th scope="col">Для анализа</th>
+              <th scope="col">После обогащения</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{- range .Categories}}
+            <tr>
+              <th scope="row">{{.ContentType}}</th>
+              <td><code>{{.ForAnalysis}}</code></td>
+              <td><code>{{.AfterEnrichment}}</code></td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+      </section>
+
+      <section class="box mb-5" aria-labelledby="anime-heading">
+        <h2 id="anime-heading" class="title is-5">Настройки обработки аниме</h2>
+        <table class="table is-fullwidth is-striped">
+          <tbody>
+            <tr>
+              <th scope="row">Стратегия обработки</th>
+              <td><code>{{.AnimeStrategy}}</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Целевой каталог готового контента</th>
+              <td>
+                <code>{{.AnimeTargetDir}}</code>
+                <p class="help">Целевой каталог предназначен для результатов работы стратегий с переупаковкой.</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

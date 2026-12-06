@@ -1,0 +1,136 @@
+package web
+
+import (
+	_ "embed"
+	"fmt"
+	"html/template"
+	"io"
+	"strings"
+
+	"zamazka/internal/domain"
+	"zamazka/internal/usecase/environment"
+)
+
+//go:embed templates/welcome.html
+var welcomeTemplateSource string
+
+const (
+	emptyValueLabel   = "Не задана"
+	emptyTargetLabel  = "Не задан"
+	staticBulmaSuffix = "/static/bulma.min.css"
+)
+
+type welcomePage struct {
+	tmpl *template.Template
+}
+
+type welcomeCategoryRow struct {
+	ContentType     string
+	ForAnalysis     string
+	AfterEnrichment string
+}
+
+type welcomeViewData struct {
+	StylesheetURL         string
+	Version               string
+	QBittorrentAddress    string
+	TLSIgnoreLabel        string
+	TLSIgnoreTagClass     string
+	ConnectionLabel       string
+	ConnectionBannerClass string
+	ConnectionNote        string
+	HasConnectionFailure  bool
+	ConnectionFailure     string
+	HasConfigWriteFailure bool
+	ConfigWriteFailure    string
+	Categories            []welcomeCategoryRow
+	AnimeStrategy         string
+	AnimeTargetDir        string
+}
+
+func newWelcomePage() (*welcomePage, error) {
+	tmpl, err := template.New("welcome.html").Parse(welcomeTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse welcome template: %w", err)
+	}
+	return &welcomePage{tmpl: tmpl}, nil
+}
+
+func (p *welcomePage) render(w io.Writer, basePrefix string, info *environment.Info) error {
+	data := buildWelcomeViewData(basePrefix, info)
+	return p.tmpl.Execute(w, data)
+}
+
+func buildWelcomeViewData(basePrefix string, info *environment.Info) welcomeViewData {
+	prefix := strings.TrimRight(basePrefix, "/")
+	data := welcomeViewData{
+		StylesheetURL:         prefix + staticBulmaSuffix,
+		Version:               nonEmptyOr(info.Version, emptyValueLabel),
+		QBittorrentAddress:    nonEmptyOr(info.QBittorrentAddress, environment.UnavailableAddressText),
+		TLSIgnoreLabel:        "Нет",
+		TLSIgnoreTagClass:     "is-info is-light",
+		HasConfigWriteFailure: info.ConfigWriteFailure != "",
+		ConfigWriteFailure:    info.ConfigWriteFailure,
+		Categories: []welcomeCategoryRow{
+			{
+				ContentType:     "Сериалы",
+				ForAnalysis:     nonEmptyOr(info.SeriesCategories.ForAnalysis, emptyValueLabel),
+				AfterEnrichment: nonEmptyOr(info.SeriesCategories.AfterEnrichment, emptyValueLabel),
+			},
+			{
+				ContentType:     "Фильмы",
+				ForAnalysis:     nonEmptyOr(info.MovieCategories.ForAnalysis, emptyValueLabel),
+				AfterEnrichment: nonEmptyOr(info.MovieCategories.AfterEnrichment, emptyValueLabel),
+			},
+			{
+				ContentType:     "Аниме",
+				ForAnalysis:     nonEmptyOr(info.AnimeCategories.ForAnalysis, emptyValueLabel),
+				AfterEnrichment: nonEmptyOr(info.AnimeCategories.AfterEnrichment, emptyValueLabel),
+			},
+		},
+		AnimeStrategy:  formatAnimeStrategy(info.AnimeStrategy),
+		AnimeTargetDir: nonEmptyOr(info.AnimeTargetDir, emptyTargetLabel),
+	}
+
+	if info.QBittorrentTLSIgnore {
+		data.TLSIgnoreLabel = "Да"
+		data.TLSIgnoreTagClass = "is-warning is-light"
+	}
+
+	switch info.ConnectionStatus {
+	case environment.ConnectionConnected:
+		data.ConnectionLabel = "подтверждён при запуске"
+		data.ConnectionBannerClass = "is-success is-light"
+		data.ConnectionNote = "Показан исход единственной попытки входа при старте; текущая доступность qBittorrent не проверяется при открытии обзора."
+	case environment.ConnectionFailed:
+		data.ConnectionLabel = "не выполнен"
+		data.ConnectionBannerClass = "is-danger is-light"
+		data.HasConnectionFailure = true
+		data.ConnectionFailure = nonEmptyOr(info.ConnectionFailure, "Причина не указана")
+		data.ConnectionNote = "Действующие настройки доступны для проверки несмотря на ошибку подключения."
+	default:
+		data.ConnectionLabel = "исход неизвестен"
+		data.ConnectionBannerClass = "is-light"
+		data.ConnectionNote = "Результат начального входа отсутствует; наличие настроек не означает установленного подключения."
+	}
+
+	return data
+}
+
+func formatAnimeStrategy(strategy domain.AnimeStrategy) string {
+	switch strategy {
+	case domain.StrategyFlatRename:
+		return "flat-rename"
+	case domain.StrategyRemux:
+		return "переупаковка (remux)"
+	default:
+		return nonEmptyOr(string(strategy), emptyValueLabel)
+	}
+}
+
+func nonEmptyOr(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
