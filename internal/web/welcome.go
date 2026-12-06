@@ -1,10 +1,15 @@
 package web
 
 import (
+	"bytes"
 	_ "embed"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
 	"strings"
 
 	"zamazka/internal/domain"
@@ -19,6 +24,108 @@ const (
 	emptyTargetLabel  = "Не задан"
 	staticBulmaSuffix = "/static/bulma.min.css"
 )
+
+// NewWelcomeHandler builds a read-only HTTP handler serving the welcome overview
+// and embedded Bulma stylesheet under basePath. It validates basePath and parses
+// the HTML template before any listener is opened.
+//
+//nolint:gocritic // hugeParam: design contract passes environment.Info value snapshot once at startup
+func NewWelcomeHandler(basePath string, info environment.Info) (http.Handler, error) {
+	page, err := newWelcomePage()
+	if err != nil {
+		return nil, err
+	}
+	return newWelcomeHandler(basePath, &info, page, slog.Default())
+}
+
+func newWelcomeHandler(basePath string, info *environment.Info, page *welcomePage, log *slog.Logger) (http.Handler, error) {
+	prefix, err := normalizeBasePath(basePath)
+	if err != nil {
+		return nil, fmt.Errorf("invalid web base path: %w", err)
+	}
+	if page == nil {
+		return nil, errors.New("welcome page renderer is required")
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+
+	overviewInfo := *info
+	mux := http.NewServeMux()
+
+	handleOverview := func(w http.ResponseWriter, r *http.Request) {
+		var buf bytes.Buffer
+		if errRender := page.render(&buf, prefix, &overviewInfo); errRender != nil {
+			log.Error("failed to render welcome overview", "err", errRender)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(buf.Bytes())
+		}
+	}
+
+	handleCSS := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Length", strconv.Itoa(len(bulmaCSS)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(bulmaCSS)
+		}
+	}
+
+	overviewPath := prefix + "/{$}"
+	cssPath := prefix + staticBulmaSuffix
+	mux.HandleFunc("GET "+overviewPath, handleOverview)
+	mux.HandleFunc("HEAD "+overviewPath, handleOverview)
+	mux.HandleFunc("GET "+cssPath, handleCSS)
+	mux.HandleFunc("HEAD "+cssPath, handleCSS)
+
+	if prefix != "" {
+		handleRedirect := func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, prefix+"/", http.StatusFound)
+		}
+		mux.HandleFunc("GET "+prefix, handleRedirect)
+		mux.HandleFunc("HEAD "+prefix, handleRedirect)
+	}
+
+	return mux, nil
+}
+
+func normalizeBasePath(raw string) (string, error) {
+	if raw == "" || raw == "/" {
+		return "", nil
+	}
+	if !strings.HasPrefix(raw, "/") {
+		return "", errors.New("non-empty base path must start with '/'")
+	}
+	for i := range len(raw) {
+		ch := raw[i]
+		if ch <= ' ' || ch == 0x7f {
+			return "", errors.New("base path must not contain whitespace or control characters")
+		}
+		switch ch {
+		case '\\', '%', '?', '#', ';':
+			return "", fmt.Errorf("base path contains disallowed character %q", ch)
+		}
+	}
+
+	trimmed := strings.TrimSuffix(raw, "/")
+	if trimmed == "" {
+		return "", errors.New("base path contains empty segment")
+	}
+	for seg := range strings.SplitSeq(trimmed[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("base path contains invalid segment %q", seg)
+		}
+	}
+	return trimmed, nil
+}
 
 type welcomePage struct {
 	tmpl *template.Template

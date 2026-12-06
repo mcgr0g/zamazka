@@ -3,14 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -59,7 +58,7 @@ func TestWelcomeBrowserHarness(t *testing.T) {
 		netMu   sync.Mutex
 		netReqs []string
 	)
-	if err := chromedp.Listen(browserCtx, func(ev any) {
+	require.NoError(t, chromedp.Listen(browserCtx, func(ev any) {
 		reqEv, ok := ev.(*network.EventRequestWillBeSent)
 		if !ok || reqEv.Request == nil || reqEv.Request.URL == "about:blank" {
 			return
@@ -67,36 +66,25 @@ func TestWelcomeBrowserHarness(t *testing.T) {
 		netMu.Lock()
 		netReqs = append(netReqs, reqEv.Request.Method+" "+reqEv.Request.URL)
 		netMu.Unlock()
-	}); err != nil {
-		t.Fatalf("listen browser events: %v", err)
-	}
+	}))
 
 	actionCtx, actionCancel := context.WithTimeout(browserCtx, browserTestTimeout)
 	defer actionCancel()
 
-	if _, err := chromedp.Call(actionCtx, network.Enable, network.EnableParams{}); err != nil {
-		t.Fatalf("enable CDP network tracking: %v", err)
-	}
-	if err := chromedp.Do(actionCtx, chromedp.Navigate(baseURL+"/probe/")); err != nil {
-		t.Fatalf("navigate to temporary loopback page: %v", err)
-	}
+	_, err := chromedp.Call(actionCtx, network.Enable, network.EnableParams{})
+	require.NoError(t, err)
+	require.NoError(t, chromedp.Do(actionCtx, chromedp.Navigate(baseURL+"/probe/")))
+
 	snapshot, err := chromedp.Run(actionCtx, chromedp.Evaluate[domSnapshot](`({
 		title: document.title,
 		h1: document.querySelector("#status")?.textContent || "",
 		bg: getComputedStyle(document.body).backgroundColor
 	})`))
-	if err != nil {
-		t.Fatalf("evaluate DOM snapshot: %v", err)
-	}
-	if snapshot.Title != "Browser Harness Probe" || snapshot.H1 != "Harness Ready" || snapshot.Bg != "rgb(18, 52, 86)" {
-		t.Fatalf("unexpected DOM or CSS snapshot: %+v", snapshot)
-	}
+	require.NoError(t, err)
+	require.Equal(t, domSnapshot{Title: "Browser Harness Probe", H1: "Harness Ready", Bg: "rgb(18, 52, 86)"}, snapshot)
 
 	verifyLoopbackRequests(t, baseURL, &mu, &serverReqs, &netMu, &netReqs)
-
-	if err := closeBrowser(); err != nil {
-		t.Fatalf("close isolated browser cleanly: %v", err)
-	}
+	require.NoError(t, closeBrowser())
 }
 
 func newProbeMux(mu *sync.Mutex, serverReqs *[]string) http.Handler {
@@ -131,39 +119,27 @@ func newProbeMux(mu *sync.Mutex, serverReqs *[]string) http.Handler {
 func verifyLoopbackRequests(t *testing.T, baseURL string, serverMu *sync.Mutex, serverReqs *[]string, netMu *sync.Mutex, netReqs *[]string) {
 	t.Helper()
 	serverMu.Lock()
-	gotServerReqs := slices.Clone(*serverReqs)
+	gotServerReqs := append([]string(nil), (*serverReqs)...)
 	serverMu.Unlock()
-	for _, want := range []string{"GET /probe/", "GET /probe/static/probe.css"} {
-		if !slices.Contains(gotServerReqs, want) {
-			t.Fatalf("server did not observe %q; got %v", want, gotServerReqs)
-		}
-	}
+	require.Contains(t, gotServerReqs, "GET /probe/")
+	require.Contains(t, gotServerReqs, "GET /probe/static/probe.css")
 
 	netMu.Lock()
-	gotNetReqs := slices.Clone(*netReqs)
+	gotNetReqs := append([]string(nil), (*netReqs)...)
 	netMu.Unlock()
-	for _, want := range []string{"GET " + baseURL + "/probe/", "GET " + baseURL + "/probe/static/probe.css"} {
-		if !slices.Contains(gotNetReqs, want) {
-			t.Fatalf("CDP Network did not record %q; got %v", want, gotNetReqs)
-		}
-	}
+	require.Contains(t, gotNetReqs, "GET "+baseURL+"/probe/")
+	require.Contains(t, gotNetReqs, "GET "+baseURL+"/probe/static/probe.css")
 	for _, req := range gotNetReqs {
 		_, rawURL, ok := strings.Cut(req, " ")
-		if !ok {
-			t.Fatalf("malformed recorded request %q", req)
-		}
-		if !strings.HasPrefix(rawURL, baseURL+"/") {
-			t.Fatalf("browser made unexpected external or extension request: %q (allowed origin %q)", req, baseURL)
-		}
+		require.True(t, ok, "malformed request %q", req)
+		require.True(t, strings.HasPrefix(rawURL, baseURL+"/"), "unexpected external or extension request %q", req)
 	}
 }
 
 func newIsolatedBrowserContext(t *testing.T) (browserCtx context.Context, closeBrowser func() error) {
 	t.Helper()
 	binPath, err := findBrowserBinary()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
 	profileDir := t.TempDir()
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
@@ -194,10 +170,7 @@ func newIsolatedBrowserContext(t *testing.T) (browserCtx context.Context, closeB
 		return closeErr
 	}
 	// Registered after t.TempDir() so LIFO cleanup stops Chrome before deleting profileDir.
-	t.Cleanup(func() {
-		_ = closeBrowser()
-	})
-
+	t.Cleanup(func() { _ = closeBrowser() })
 	return browserCtx, closeBrowser
 }
 
@@ -206,7 +179,7 @@ func findBrowserBinary() (string, error) {
 		cleanPath := filepath.Clean(explicit)
 		info, err := os.Stat(cleanPath)
 		if err != nil || info.IsDir() {
-			return "", fmt.Errorf("%s=%q is not an executable file", browserBinEnv, cleanPath)
+			return "", os.ErrNotExist
 		}
 		return cleanPath, nil
 	}
@@ -229,13 +202,8 @@ func findBrowserBinary() (string, error) {
 func startTempLoopbackServer(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen temporary loopback server: %v", err)
-	}
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: browserStopTimeout,
-	}
+	require.NoError(t, err)
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: browserStopTimeout}
 	done := make(chan error, 1)
 	go func() {
 		errServe := srv.Serve(listener)
@@ -247,12 +215,8 @@ func startTempLoopbackServer(t *testing.T, handler http.Handler) string {
 	t.Cleanup(func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), browserStopTimeout)
 		defer cancel()
-		if errShutdown := srv.Shutdown(shutdownCtx); errShutdown != nil {
-			t.Errorf("shutdown temporary loopback server: %v", errShutdown)
-		}
-		if errServe := <-done; errServe != nil {
-			t.Errorf("temporary loopback server exited with error: %v", errServe)
-		}
+		require.NoError(t, srv.Shutdown(shutdownCtx))
+		require.NoError(t, <-done)
 	})
 	return "http://" + listener.Addr().String()
 }

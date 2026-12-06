@@ -1,15 +1,12 @@
 package web
 
 import (
-	"bytes"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestEmbeddedBulmaCSS(t *testing.T) {
-	if len(bulmaCSS) == 0 {
-		t.Fatal("embedded bulma.min.css must not be empty")
-	}
-	if !bytes.Contains(bulmaCSS, []byte("bulma.io v1.0.4")) {
-		t.Fatal("embedded stylesheet must be Bulma 1.0.4")
-	}
+	require.NotEmpty(t, bulmaCSS)
+	require.Contains(t, string(bulmaCSS), "bulma.io v1.0.4")
 }

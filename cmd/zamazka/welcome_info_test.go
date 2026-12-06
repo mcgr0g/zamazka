@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"zamazka/internal/domain"
 	"zamazka/internal/infra/config"
@@ -54,46 +55,29 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 
 	info := buildWelcomeInfo("v1.2.3", cfg, startupConnection{Client: stubStartupClient{}}, "")
 
-	if info.Version != "v1.2.3" {
-		t.Fatalf("Version = %q, want v1.2.3", info.Version)
-	}
-	if info.QBittorrentAddress != "https://qbit.internal:8443/sub/qb" {
-		t.Fatalf("QBittorrentAddress = %q", info.QBittorrentAddress)
-	}
-	if !info.QBittorrentTLSIgnore {
-		t.Fatal("expected QBittorrentTLSIgnore to be true")
-	}
-	if info.SeriesCategories != (environment.CategoryPair{ForAnalysis: "series-pending", AfterEnrichment: "series-enriched"}) {
-		t.Fatalf("SeriesCategories = %+v", info.SeriesCategories)
-	}
-	if info.MovieCategories != (environment.CategoryPair{ForAnalysis: "movies-pending", AfterEnrichment: "movies-enriched"}) {
-		t.Fatalf("MovieCategories = %+v", info.MovieCategories)
-	}
-	if info.AnimeCategories != (environment.CategoryPair{ForAnalysis: "anime-pending", AfterEnrichment: ""}) {
-		t.Fatalf("AnimeCategories = %+v", info.AnimeCategories)
-	}
-	if info.AnimeStrategy != domain.StrategyRemux || info.AnimeTargetDir != "/srv/media/custom-anime" {
-		t.Fatalf("Anime settings = (%q, %q)", info.AnimeStrategy, info.AnimeTargetDir)
-	}
-	if info.ConnectionStatus != environment.ConnectionConnected || info.ConnectionFailure != "" {
-		t.Fatalf("unexpected connection state: status=%v failure=%q", info.ConnectionStatus, info.ConnectionFailure)
-	}
+	require.Equal(t, "v1.2.3", info.Version)
+	require.Equal(t, "https://qbit.internal:8443/sub/qb", info.QBittorrentAddress)
+	require.True(t, info.QBittorrentTLSIgnore)
+	require.Equal(t, environment.CategoryPair{ForAnalysis: "series-pending", AfterEnrichment: "series-enriched"}, info.SeriesCategories)
+	require.Equal(t, environment.CategoryPair{ForAnalysis: "movies-pending", AfterEnrichment: "movies-enriched"}, info.MovieCategories)
+	require.Equal(t, environment.CategoryPair{ForAnalysis: "anime-pending", AfterEnrichment: ""}, info.AnimeCategories)
+	require.Equal(t, domain.StrategyRemux, info.AnimeStrategy)
+	require.Equal(t, "/srv/media/custom-anime", info.AnimeTargetDir)
+	require.Equal(t, environment.ConnectionConnected, info.ConnectionStatus)
+	require.Empty(t, info.ConnectionFailure)
 
 	serialized := fmt.Sprintf("%+v", info)
 	for _, secret := range []string{"secret-user", "secret-pass", "secret-query", "secret-frag", "private-admin", "private-password"} {
-		if strings.Contains(serialized, secret) {
-			t.Fatalf("snapshot leaked secret %q: %s", secret, serialized)
-		}
+		require.NotContains(t, serialized, secret)
 	}
 }
 
 func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 	cfg := &config.Config{
 		QBittorrent: config.QBittorrentConfig{
-			Address:   "http://secret-user:secret-pass@[invalid-host",
-			SSLIgnore: false,
-			Username:  "admin",
-			Password:  "topsecret",
+			Address:  "http://secret-user:secret-pass@[invalid-host",
+			Username: "admin",
+			Password: "topsecret",
 		},
 		AnimeProcessing: config.AnimeProcessingConfig{
 			Strategy:  domain.StrategyFlatRename,
@@ -102,26 +86,15 @@ func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 	}
 
 	t.Run("failed startup keeps settings and safe reason", func(t *testing.T) {
-		info := buildWelcomeInfo("v0.1.0", cfg, startupConnection{
-			Client:  stubStartupClient{},
-			Failure: "qBittorrent authentication failed: server rejected login or did not provide a valid session cookie",
-		}, "config directory is read-only")
+		reason := "qBittorrent authentication failed: server rejected login or did not provide a valid session cookie"
+		info := buildWelcomeInfo("v0.1.0", cfg, startupConnection{Client: stubStartupClient{}, Failure: reason}, "config directory is read-only")
 
-		if info.QBittorrentAddress != environment.UnavailableAddressText {
-			t.Fatalf("unsafe address must not fall back to raw string: %q", info.QBittorrentAddress)
-		}
-		if info.ConnectionStatus != environment.ConnectionFailed {
-			t.Fatalf("ConnectionStatus = %v, want ConnectionFailed", info.ConnectionStatus)
-		}
-		if info.ConnectionFailure == "" {
-			t.Fatal("expected ConnectionFailure reason")
-		}
-		if info.ConfigWriteFailure != "config directory is read-only" {
-			t.Fatalf("ConfigWriteFailure = %q", info.ConfigWriteFailure)
-		}
-		if info.AnimeStrategy != domain.StrategyFlatRename || info.AnimeTargetDir != "./media/anime" {
-			t.Fatalf("settings must remain available on failure: (%q, %q)", info.AnimeStrategy, info.AnimeTargetDir)
-		}
+		require.Equal(t, environment.UnavailableAddressText, info.QBittorrentAddress)
+		require.Equal(t, environment.ConnectionFailed, info.ConnectionStatus)
+		require.Equal(t, reason, info.ConnectionFailure)
+		require.Equal(t, "config directory is read-only", info.ConfigWriteFailure)
+		require.Equal(t, domain.StrategyFlatRename, info.AnimeStrategy)
+		require.Equal(t, "./media/anime", info.AnimeTargetDir)
 	})
 
 	t.Run("unknown startup status never derives connected from config or address", func(t *testing.T) {
@@ -129,25 +102,16 @@ func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 		validCfg.QBittorrent.Address = "http://127.0.0.1:8080"
 		info := buildWelcomeInfo("v0.1.0", &validCfg, startupConnection{}, "")
 
-		if info.ConnectionStatus != environment.ConnectionUnknown {
-			t.Fatalf("ConnectionStatus = %v, want ConnectionUnknown", info.ConnectionStatus)
-		}
-		if info.ConnectionFailure != "" {
-			t.Fatalf("unexpected ConnectionFailure = %q", info.ConnectionFailure)
-		}
-		if info.ConfigWriteFailure != "" {
-			t.Fatalf("unexpected ConfigWriteFailure = %q", info.ConfigWriteFailure)
-		}
+		require.Equal(t, environment.ConnectionUnknown, info.ConnectionStatus)
+		require.Empty(t, info.ConnectionFailure)
+		require.Empty(t, info.ConfigWriteFailure)
 	})
 }
 
 func TestEnvironmentInfoContainsNoPointersOrExternalDependencies(t *testing.T) {
 	typ := reflect.TypeFor[environment.Info]()
 	for i := range typ.NumField() {
-		field := typ.Field(i)
-		switch field.Type.Kind() {
-		case reflect.Ptr, reflect.Interface, reflect.Func, reflect.Chan, reflect.Map, reflect.Slice:
-			t.Fatalf("environment.Info.%s has non-value kind %s", field.Name, field.Type.Kind())
-		}
+		kind := typ.Field(i).Type.Kind()
+		require.NotContains(t, []reflect.Kind{reflect.Ptr, reflect.Interface, reflect.Func, reflect.Chan, reflect.Map, reflect.Slice}, kind)
 	}
 }
