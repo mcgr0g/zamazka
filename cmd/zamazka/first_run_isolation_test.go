@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 const isolatedOwnerLabel = "zamazka.first-run-test"
@@ -45,6 +48,43 @@ func TestFirstRunIsolationHarness(t *testing.T) {
 	if stderr != "" {
 		t.Fatalf("example configuration wrote unexpected stderr: %s", stderr)
 	}
+}
+
+// This is the 5.2 end-to-end first-run scenario in the 5.1 isolated sandbox.
+// Run from the repository root:
+// ZAMAZKA_ISOLATED_TEST=1 go test ./cmd/zamazka -run '^TestFirstRunIsolatedBinaryLifecycle$' -count=1 -v
+func TestFirstRunIsolatedBinaryLifecycle(t *testing.T) {
+	if os.Getenv("ZAMAZKA_ISOLATED_TEST") != "1" {
+		t.Skip("set ZAMAZKA_ISOLATED_TEST=1 to enable the Docker isolation harness")
+	}
+
+	sandbox := newFirstRunSandbox(t)
+	sandbox.start(t)
+
+	stdout, stderr := sandbox.waitForLog(t, "application ready", 15*time.Second)
+	logs := stdout + "\n" + stderr
+	for _, want := range []string{
+		"database initialized successfully",
+		"qBittorrent unavailable; continuing without connection",
+		"qBittorrent network connection failed",
+		"application ready",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("expected %q in isolated first-run logs:\nstdout:\n%s\nstderr:\n%s", want, stdout, stderr)
+		}
+	}
+
+	sandbox.stop(t)
+	stdout, stderr = sandbox.output(t)
+	if !strings.Contains(stdout+"\n"+stderr, "shutting down gracefully") {
+		t.Fatalf("expected graceful shutdown log after SIGTERM:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+
+	exported := filepath.Join(t.TempDir(), "after-run.tar")
+	sandbox.exportRootFS(t, exported)
+	extractedData := filepath.Join(t.TempDir(), "data")
+	extractWorkData(t, exported, extractedData)
+	verifyCreatedDatabase(t, extractedData)
 }
 
 // A fresh sandbox can also launch the ordinary binary (no arguments). Its
@@ -377,5 +417,144 @@ func (s *firstRunSandbox) wait(t *testing.T, timeout time.Duration) {
 	state := strings.TrimSpace(string(s.command(t, nil, "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.Error}}", s.container)))
 	if state != "exited 0 false" {
 		t.Fatalf("binary did not exit cleanly: %s", state)
+	}
+}
+
+func (s *firstRunSandbox) waitForLog(t *testing.T, needle string, timeout time.Duration) (stdout, stderr string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		stdout, stderr = s.output(t)
+		if strings.Contains(stdout, needle) || strings.Contains(stderr, needle) {
+			return stdout, stderr
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out after %s waiting for %q\nstdout:\n%s\nstderr:\n%s", timeout, needle, stdout, stderr)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (s *firstRunSandbox) stop(t *testing.T) {
+	t.Helper()
+	s.command(t, nil, "kill", "--signal", "SIGTERM", s.container)
+	s.wait(t, 10*time.Second)
+}
+
+func (s *firstRunSandbox) exportRootFS(t *testing.T, destination string) {
+	t.Helper()
+	s.command(t, nil, "export", "--output", destination, s.container)
+}
+
+func extractWorkData(t *testing.T, rootfsTar, destinationDir string) {
+	t.Helper()
+	if err := os.MkdirAll(destinationDir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	//nolint:gosec // G304: rootfsTar is created inside t.TempDir()
+	file, err := os.Open(rootfsTar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+
+	reader := tar.NewReader(file)
+	var dataDirCreated, dbExtracted bool
+	for {
+		header, nextErr := reader.Next()
+		if nextErr == io.EOF {
+			break
+		}
+		if nextErr != nil {
+			t.Fatal(nextErr)
+		}
+		name := strings.TrimPrefix(filepath.ToSlash(header.Name), "./")
+		if name == "work/data" || name == "work/data/" {
+			dataDirCreated = true
+			continue
+		}
+		if !strings.HasPrefix(name, "work/data/") {
+			continue
+		}
+		rel := strings.TrimPrefix(name, "work/data/")
+		if extractTarEntry(t, reader, header.Typeflag, rel, destinationDir) {
+			dbExtracted = true
+		}
+	}
+	if !dataDirCreated {
+		t.Fatal("expected the binary to create /work/data")
+	}
+	if !dbExtracted {
+		t.Fatal("expected the binary to create /work/data/zamazka.db")
+	}
+}
+
+func extractTarEntry(t *testing.T, reader io.Reader, typeflag byte, rel, destinationDir string) bool {
+	t.Helper()
+	if typeflag != tar.TypeReg {
+		return false
+	}
+	if rel == "" || strings.Contains(rel, "/") || strings.Contains(rel, "..") {
+		t.Fatalf("unexpected entry inside /work/data: %q", rel)
+	}
+	target := filepath.Join(destinationDir, rel)
+	//nolint:gosec // G304: target is a validated single filename inside t.TempDir()
+	out, createErr := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if createErr != nil {
+		t.Fatal(createErr)
+	}
+	_, copyErr := io.Copy(out, reader)
+	closeErr := out.Close()
+	if copyErr != nil {
+		t.Fatal(copyErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	return rel == "zamazka.db"
+}
+
+func verifyCreatedDatabase(t *testing.T, dataDir string) {
+	t.Helper()
+	dbPath := filepath.Join(dataDir, "zamazka.db")
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open extracted sqlite database: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	var migrations int
+	if scanErr := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); scanErr != nil {
+		t.Fatalf("query schema_migrations: %v", scanErr)
+	}
+	if migrations < 1 {
+		t.Fatalf("expected at least 1 applied migration, got %d", migrations)
+	}
+
+	tx, txErr := conn.BeginTx(ctx, nil)
+	if txErr != nil {
+		t.Fatalf("begin write transaction: %v", txErr)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, execErr := tx.ExecContext(ctx,
+		"INSERT INTO serial (id, torrent_hash, title, mode, save_path) VALUES (?, ?, ?, ?, ?)",
+		"first-run-test-id", "first-run-test-hash", "Isolated Test Series", "auto", "/downloads/test",
+	); execErr != nil {
+		t.Fatalf("insert into created serial table: %v", execErr)
+	}
+	if commitErr := tx.Commit(); commitErr != nil {
+		t.Fatalf("commit write transaction: %v", commitErr)
+	}
+
+	var gotTitle string
+	if readErr := conn.QueryRowContext(ctx, "SELECT title FROM serial WHERE id = ?", "first-run-test-id").Scan(&gotTitle); readErr != nil {
+		t.Fatalf("read back inserted row: %v", readErr)
+	}
+	if gotTitle != "Isolated Test Series" {
+		t.Fatalf("unexpected title read back from database: %q", gotTitle)
 	}
 }
