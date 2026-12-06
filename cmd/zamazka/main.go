@@ -130,22 +130,19 @@ func run(ctx context.Context) error {
 	// Retain the single startup result here for welcome and future consumers;
 	// an overview must not perform another login to discover this state.
 	connection := connectQBittorrent(ctx, &cfg.QBittorrent, logger.New("qbittorrent"))
-	if ctx.Err() == nil {
-		if connection.Failure != "" {
-			appLogger.Error("qBittorrent unavailable; continuing without connection", "reason", connection.Failure)
-		} else if connection.Client != nil {
-			appLogger.Info("qBittorrent authentication successful")
-		}
-		// Retain the single startup snapshot here; task 4 connects it to the HTTP overview.
-		_ = buildWelcomeInfo(appVersion, cfg, connection, "")
-		appLogger.Info("application ready")
+	if ctx.Err() != nil {
+		appLogger.Info("shutting down gracefully")
+		return nil
 	}
 
-	// Ожидание завершения контекста
-	<-ctx.Done()
-	appLogger.Info("shutting down gracefully")
+	if connection.Failure != "" {
+		appLogger.Error("qBittorrent unavailable; continuing without connection", "reason", connection.Failure)
+	} else if connection.Client != nil {
+		appLogger.Info("qBittorrent authentication successful")
+	}
 
-	return nil
+	info := buildWelcomeInfo(appVersion, cfg, connection, "")
+	return runWelcomeWebServer(ctx, cfg.Web, &info, appLogger, logger.New("web"))
 }
 
 func runCommand(ctx context.Context, args []string, stdout io.Writer) error {

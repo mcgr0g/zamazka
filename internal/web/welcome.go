@@ -31,11 +31,19 @@ const (
 //
 //nolint:gocritic // hugeParam: design contract passes environment.Info value snapshot once at startup
 func NewWelcomeHandler(basePath string, info environment.Info) (http.Handler, error) {
+	return NewWelcomeHandlerWithLogger(basePath, info, slog.Default())
+}
+
+// NewWelcomeHandlerWithLogger builds a read-only HTTP handler like NewWelcomeHandler
+// while routing template render errors to log.
+//
+//nolint:gocritic // hugeParam: design contract passes environment.Info value snapshot once at startup
+func NewWelcomeHandlerWithLogger(basePath string, info environment.Info, log *slog.Logger) (http.Handler, error) {
 	page, err := newWelcomePage()
 	if err != nil {
 		return nil, err
 	}
-	return newWelcomeHandler(basePath, &info, page, slog.Default())
+	return newWelcomeHandler(basePath, &info, page, log)
 }
 
 func newWelcomeHandler(basePath string, info *environment.Info, page *welcomePage, log *slog.Logger) (http.Handler, error) {
