@@ -12,7 +12,8 @@
 
 - [welcome](specs/welcome/brief.md)
 - [download-list](specs/download-list/brief.md)
-- [analyze-download](specs/analyze-download/brief.md)
+- [movie-analysis](specs/movie-analysis/brief.md)
+- [series-analysis](specs/series-analysis/brief.md)
 - [apply-processing](specs/apply-processing/brief.md)
 
 Ссылки указывают на целевые `brief.md` будущих спецификаций. Вопрос общий для Web UI; перечисленные связи не означают, что каждой спецификации соответствует отдельный экран.
