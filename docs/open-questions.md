@@ -17,3 +17,9 @@
 - [apply-processing](specs/apply-processing/brief.md)
 
 Ссылки указывают на целевые `brief.md` будущих спецификаций. Вопрос общий для Web UI; перечисленные связи не означают, что каждой спецификации соответствует отдельный экран.
+
+**Существующие визуальные ориентиры (согласованные мокапы экранов анализа):**
+
+- [movie-analysis.html](design/mockups/movie-analysis.html)
+- [series-analysis.html](design/mockups/series-analysis.html)
+- [anime-analysis.html](design/mockups/anime-analysis.html)

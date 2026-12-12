@@ -1,0 +1,628 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    color: var(--foreground);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 6px;
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .tab-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--secondary-foreground);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 8px 6px;
+    border-radius: calc(var(--radius) - 2px);
+    cursor: pointer;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tab-btn.active {
+    background: var(--card);
+    color: var(--card-foreground);
+    border-color: var(--border);
+  }
+  .panel { display: none; flex-direction: column; gap: 12px; }
+  .panel.active { display: flex; }
+
+  .card {
+    background: var(--card);
+    color: var(--card-foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ph-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 10px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .ph-grid code {
+    font-family: var(--font-mono);
+    color: var(--foreground);
+  }
+  .card-warn {
+    background: var(--warning-surface);
+    color: var(--warning-foreground);
+    border-color: var(--warning);
+  }
+  .card-err {
+    background: var(--destructive-surface);
+    color: var(--destructive-foreground);
+    border-color: var(--destructive);
+  }
+  .card-accent {
+    background: var(--accent-surface);
+    color: var(--accent-foreground);
+    border-color: var(--accent);
+  }
+
+  .row-between {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .torrent-title {
+    font-weight: 700;
+    font-size: 15px;
+    word-break: break-word;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+  }
+  .badge-ok { border-color: var(--success); color: var(--success); }
+  .badge-warn { border-color: var(--warning); color: var(--warning-foreground); background: var(--warning-surface); }
+  .badge-err { border-color: var(--destructive); color: var(--destructive-foreground); background: var(--destructive-surface); }
+
+  .section-title {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground);
+    margin: 0;
+  }
+  .meta-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .meta-box {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) - 2px);
+    padding: 8px 10px;
+  }
+  .meta-label {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .meta-val {
+    font-size: 13px;
+    font-weight: 600;
+    word-break: break-word;
+  }
+  .meta-val.mono {
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .mono-block {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--code-background);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) - 2px);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    word-break: break-all;
+  }
+
+  .list-items {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .item-row {
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) - 2px);
+    padding: 10px;
+    background: var(--secondary);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .item-path {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    word-break: break-all;
+  }
+  .file-opt {
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) - 2px);
+    padding: 8px 10px;
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .file-opt.state-keep {
+    border-color: var(--success);
+    background: var(--accent-surface);
+  }
+  .file-opt.state-skip {
+    opacity: 0.62;
+  }
+  .file-opt.state-skip .item-path {
+    text-decoration: line-through;
+    color: var(--muted-foreground);
+  }
+  .role-note {
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .role-keep { color: var(--success); }
+  .role-skip { color: var(--muted-foreground); }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--card-foreground);
+    font: inherit;
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: calc(var(--radius) - 2px);
+    cursor: pointer;
+  }
+  .chip-btn.selected {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-color: var(--primary);
+  }
+
+  details {
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+  }
+  details.callout {
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+    padding-left: 10px;
+  }
+  details.callout.callout-warn {
+    border-left: 3px solid var(--warning);
+  }
+  details.callout.callout-err {
+    border-left: 3px solid var(--destructive);
+  }
+  details.callout summary {
+    font-size: 13px;
+    font-weight: 700;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  details.callout.callout-warn summary { color: var(--warning-foreground); }
+  details.callout.callout-err summary { color: var(--destructive-foreground); }
+  details.callout summary::-webkit-details-marker { display: none; }
+  details.callout .summary-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  details.callout .summary-chevron::before { content: "▸ "; }
+  details.callout[open] .summary-chevron::before { content: "▾ "; }
+  details.callout .summary-sub {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  details.callout .conflict-body {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--info);
+  }
+  .details-body {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  .edit-box {
+    border: 1px dashed var(--ring);
+    border-radius: calc(var(--radius) - 2px);
+    padding: 12px;
+    background: var(--secondary);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .field label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--foreground);
+  }
+  .field input {
+    width: 100%;
+    padding: 8px 10px;
+    font: inherit;
+    font-size: 13px;
+    background: var(--background);
+    color: var(--foreground);
+    border: 1px solid var(--ring);
+    border-radius: calc(var(--radius) - 2px);
+  }
+  .field input.mono { font-family: var(--font-mono); font-size: 12px; }
+  .hint { font-size: 11px; color: var(--muted-foreground); word-break: normal; }
+
+  .actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .btn {
+    appearance: none;
+    width: 100%;
+    padding: 10px 14px;
+    border-radius: calc(var(--radius) - 2px);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+  }
+  .btn-primary {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-color: var(--primary);
+  }
+  .feedback {
+    display: none;
+    font-size: 12px;
+    padding: 8px 10px;
+    border-radius: calc(var(--radius) - 2px);
+    background: var(--accent-surface);
+    color: var(--accent-foreground);
+    border: 1px solid var(--accent);
+  }
+  .feedback.show { display: block; }
+</style>
+</head>
+<body>
+<div class="stack">
+  <div class="tabs" role="tablist">
+    <button class="tab-btn" data-tab="lvl1">1 · Получится</button>
+    <button class="tab-btn active" data-tab="lvl2">2 · Нестыковки</button>
+    <button class="tab-btn" data-tab="lvl3">3 · Отказ</button>
+  </div>
+
+  <!-- УРОВЕНЬ 1 -->
+  <section id="lvl1" class="panel">
+    <div class="card card-accent">
+      <div class="row-between">
+        <span class="torrent-title">Алёша Попович и Тугарин Змей (2004).BDRip</span>
+        <span class="badge badge-ok">Получится</span>
+      </div>
+      <div class="hint">Фильм распознан однозначно, конфликтующих видео нет.</div>
+    </div>
+
+    <div class="card">
+      <p class="section-title">План переименования</p>
+      <div class="meta-grid">
+        <div class="meta-box">
+          <div class="meta-label">Название и год</div>
+          <div class="meta-val">Алёша Попович и Тугарин Змей · 2004</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Сработавший паттерн</div>
+          <div class="meta-val mono">%t (%y)</div>
+        </div>
+      </div>
+      <div class="mono-block">
+        <div class="hint">Итоговый файл (Jellyfin):</div>
+        <div>Алёша Попович и Тугарин Змей (2004).mkv</div>
+      </div>
+      <details>
+        <summary>Состав файлов раздачи (3)</summary>
+        <div class="details-body">
+          <div>Алёша Попович (2004).BDRip.mkv → основное видео</div>
+          <div>прочие немедийные файлы (проигнорированы): 2</div>
+        </div>
+      </details>
+    </div>
+
+    <div class="actions">
+      <button class="btn btn-primary" onclick="flash('fb1','План готов к применению в qBittorrent (изменения не запущены).')">Подтвердить план</button>
+      <button class="btn" onclick="switchTab('lvl2')">Уточнить название / год / паттерн</button>
+      <div id="fb1" class="feedback"></div>
+    </div>
+  </section>
+
+  <!-- УРОВЕНЬ 2 -->
+  <section id="lvl2" class="panel active">
+    <div class="card card-warn">
+      <div class="row-between">
+        <span class="torrent-title">Blade.Runner.1982.Final.Cut.1080p</span>
+        <span class="badge badge-warn">Нестыковки</span>
+      </div>
+      <div class="hint">2 видео претендуют на фильм · 1 нераспознанный видеофайл.</div>
+    </div>
+
+    <div class="card">
+      <p class="section-title">План переименования (успешный)</p>
+      <div class="mono-block">
+        <div class="hint">Предлагаемое имя (Jellyfin):</div>
+        <div>Blade Runner (1982) - Final Cut.mkv</div>
+      </div>
+
+      <p class="section-title">Нестыковки (2)</p>
+      <div class="list-items">
+        <details class="item-row callout callout-warn">
+          <summary>
+            <span class="summary-top">
+              <span class="summary-chevron">Фильму соответствуют 2 видео — оставьте одно</span>
+            </span>
+            <span class="summary-sub" id="mov-summary">По умолчанию: Blade.Runner.1982.Final.Cut.mkv (нажмите, чтобы сменить)</span>
+          </summary>
+          <div class="conflict-body">
+            <div class="file-opt state-keep" data-conflict="mov" data-name="Blade.Runner.1982.Final.Cut.mkv">
+              <div class="row-between">
+                <span class="role-note role-keep">✓ Выживет как основной фильм</span>
+              </div>
+              <div class="item-path">Blade.Runner.1982.Final.Cut.mkv</div>
+              <div class="chips">
+                <button class="chip-btn selected" onclick="setFileRole(this,'keep')">Основной</button>
+                <button class="chip-btn" onclick="setFileRole(this,'skip')">Пропустить</button>
+              </div>
+            </div>
+            <div class="file-opt state-skip" data-conflict="mov" data-name="Blade.Runner.1982.sample.mkv">
+              <div class="row-between">
+                <span class="role-note role-skip">✕ Будет пропущен</span>
+              </div>
+              <div class="item-path">Blade.Runner.1982.sample.mkv</div>
+              <div class="chips">
+                <button class="chip-btn" onclick="setFileRole(this,'keep')">Основной</button>
+                <button class="chip-btn selected" onclick="setFileRole(this,'skip')">Пропустить</button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <details class="item-row callout callout-err">
+          <summary>
+            <span class="summary-top">
+              <span class="summary-chevron">Не распознан — видеофайл вне шаблона</span>
+            </span>
+          </summary>
+          <div class="conflict-body">
+            <div class="item-path">Making_of_Documentary.mkv</div>
+            <div class="hint">Не попал в план переименования; при подтверждении будет пропущен.</div>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    <div class="card">
+      <p class="section-title">Ручная правка</p>
+      <div class="mono-block">
+        <div class="hint">Пример файла из раздачи (под него пишем паттерн):</div>
+        <div>Blade.Runner.1982.Final.Cut.1080p.mkv</div>
+      </div>
+      <div class="edit-box">
+        <div class="meta-grid">
+          <div class="field">
+            <label>✎ Название</label>
+            <input type="text" value="Blade Runner" />
+          </div>
+          <div class="field">
+            <label>✎ Год</label>
+            <input type="text" value="1982" />
+          </div>
+        </div>
+        <div class="field">
+          <label>✎ Версия (необязательно)</label>
+          <input type="text" value="Final Cut" />
+        </div>
+        <div class="field">
+          <label>✎ Паттерн разбора (обязательно %t для названия)</label>
+          <input class="mono" type="text" value="%t.%y.%v.%*" />
+        </div>
+        <div class="ph-grid">
+          <div><code>%t</code> название</div>
+          <div><code>%y</code> год</div>
+          <div><code>%v</code> версия</div>
+          <div><code>%*</code> пропуск текста</div>
+        </div>
+        <button class="btn" onclick="flash('fb2','Пересчёт выполнен по изменённым полям и паттерну.')">Пересчитать анализ</button>
+      </div>
+
+      <div class="actions">
+        <button class="btn" onclick="flash('fb2','Скачан снимок раздачи для агента (пути, правила без секретов, нестыковки).')">Скачать снимок для агента</button>
+        <button class="btn btn-primary" onclick="flash('fb2','План подтверждён: лишние файлы пропущены.')">Подтвердить выбранный файл</button>
+        <div id="fb2" class="feedback"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- УРОВЕНЬ 3 -->
+  <section id="lvl3" class="panel">
+    <div class="card card-err">
+      <div class="row-between">
+        <span class="torrent-title">Some_Movie_WEB_DL_RU</span>
+        <span class="badge badge-err">Не распознано</span>
+      </div>
+      <div class="hint">Ни одна из 2 стратегий kino_parser не подошла к именам файлов.</div>
+    </div>
+
+    <div class="card">
+      <p class="section-title">Снимок раздачи для агента</p>
+      <div class="hint">Имя торрента, относительные пути файлов и правила разбора (без секретов) — для подбора шаблона.</div>
+      <button class="btn btn-primary" onclick="flash('fb3','Скачан снимок раздачи (без логинов и паролей).')">Скачать снимок раздачи</button>
+    </div>
+
+    <div class="card">
+      <p class="section-title">Ручная правка</p>
+      <div class="mono-block">
+        <div class="hint">Пример файла из раздачи (под него пишем паттерн):</div>
+        <div>Some_Movie_2024_Directors_Cut_1080p.mkv</div>
+      </div>
+      <div class="edit-box">
+        <div class="meta-grid">
+          <div class="field">
+            <label>✎ Название</label>
+            <input type="text" placeholder="Some Movie" />
+          </div>
+          <div class="field">
+            <label>✎ Год</label>
+            <input type="text" placeholder="2024" />
+          </div>
+        </div>
+        <div class="field">
+          <label>✎ Версия (необязательно)</label>
+          <input type="text" placeholder="Directors Cut" />
+        </div>
+        <div class="field">
+          <label>✎ Паттерн разбора (обязательно %t для названия)</label>
+          <input class="mono" type="text" value="%t_%y_%v_%*" />
+        </div>
+        <div class="ph-grid">
+          <div><code>%t</code> название</div>
+          <div><code>%y</code> год</div>
+          <div><code>%v</code> версия</div>
+          <div><code>%*</code> пропуск текста</div>
+        </div>
+        <button class="btn" onclick="flash('fb3','Паттерн применён: фильм распознан — можно переходить на «Получится».')">Пересчитать анализ</button>
+      </div>
+      <div id="fb3" class="feedback"></div>
+    </div>
+  </section>
+</div>
+
+<script>
+  function switchTab(id) {
+    document.querySelectorAll('.tab-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.tab === id);
+    });
+    document.querySelectorAll('.panel').forEach(p => {
+      p.classList.toggle('active', p.id === id);
+    });
+  }
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+  function applyRoleVisual(row, role) {
+    row.classList.remove('state-keep', 'state-skip');
+    row.classList.add('state-' + role);
+    const note = row.querySelector('.role-note');
+    note.classList.remove('role-keep', 'role-skip');
+    if (role === 'keep') {
+      note.classList.add('role-keep');
+      note.textContent = '✓ Выживет как основной фильм';
+    } else {
+      note.classList.add('role-skip');
+      note.textContent = '✕ Будет пропущен';
+    }
+    const btns = row.querySelectorAll('.chip-btn');
+    const order = ['keep', 'skip'];
+    btns.forEach((b, i) => b.classList.toggle('selected', order[i] === role));
+  }
+  function setFileRole(btn, role) {
+    const row = btn.closest('.file-opt');
+    const group = row.dataset.conflict;
+    if (role === 'keep' && group) {
+      document.querySelectorAll('.file-opt[data-conflict="' + group + '"]').forEach(other => {
+        if (other !== row && other.classList.contains('state-keep')) {
+          applyRoleVisual(other, 'skip');
+        }
+      });
+    }
+    applyRoleVisual(row, role);
+    if (group) {
+      const winner = document.querySelector('.file-opt.state-keep[data-conflict="' + group + '"]');
+      const sub = document.getElementById(group + '-summary');
+      if (sub) {
+        sub.textContent = winner
+          ? 'Выбран: ' + winner.dataset.name + ' (нажмите, чтобы сменить)'
+          : 'Основной файл не выбран — фильм не попадёт в план';
+      }
+    }
+  }
+  function flash(id, msg) {
+    const el = document.getElementById(id);
+    el.textContent = msg;
+    el.classList.add('show');
+  }
+</script>
+</body>
+</html>
