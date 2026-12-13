@@ -30,7 +30,17 @@ base_path = "/zamazka"
 
 [anime_processing]
 strategy = "flat_rename"
-target_dir = "./media/anime"
+remux_tag = "zamazano"
+
+[redownload]
+strategy = "manual" # "manual" | "auto"
+
+[external_lookup]
+enabled = false
+provider = ""
+endpoint = ""
+timeout = "5s"
+api_key = ""
 
 [name_parser]
 

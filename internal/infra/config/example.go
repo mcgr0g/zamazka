@@ -13,6 +13,7 @@ func WriteExample(w io.Writer) error {
 		return err
 	}
 	v.Set("qbittorrent.password", "CHANGE_ME")
+	v.Set("external_lookup.api_key", "")
 	if err := v.WriteConfigTo(w); err != nil {
 		return fmt.Errorf("write configuration example: %w", err)
 	}

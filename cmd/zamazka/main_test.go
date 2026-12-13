@@ -65,9 +65,9 @@ func TestRunStopsOnInvalidConfigBeforeOpeningHistoryOrConnecting(t *testing.T) {
 		t.Fatal(err)
 	}
 	valid := string(defaults)
-	invalid := strings.Replace(valid, `target_dir = "./media/anime"`, `target_dir = ""`, 1)
+	invalid := strings.Replace(valid, `remux_tag = "zamazano"`, `remux_tag = ""`, 1)
 	if invalid == valid {
-		t.Fatal("could not invalidate the anime target directory in the fixture")
+		t.Fatal("could not invalidate the anime remux tag in the fixture")
 	}
 	fixture := fmt.Sprintf("LOG_FILE = %q\n", filepath.Join(history, "app.log")) + invalid
 	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
@@ -81,8 +81,8 @@ func TestRunStopsOnInvalidConfigBeforeOpeningHistoryOrConnecting(t *testing.T) {
 	}
 
 	var loadErr *config.LoadError
-	if err := run(t.Context()); !errors.As(err, &loadErr) || loadErr.Stage != config.StageValidate || loadErr.Key != "anime_processing.target_dir" || loadErr.Source != path {
-		t.Fatal("startup must report the invalid target directory in the selected config")
+	if err := run(t.Context()); !errors.As(err, &loadErr) || loadErr.Stage != config.StageValidate || loadErr.Key != "anime_processing.remux_tag" || loadErr.Source != path {
+		t.Fatal("startup must report the invalid anime remux tag in the selected config")
 	}
 	if _, err := os.Lstat(history); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("startup must not prepare history on a configuration error: lstat returned %v", err)

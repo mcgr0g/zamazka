@@ -21,15 +21,17 @@ import (
 var defaultConfigFile []byte // Встраиваем дефолтный конфиг репозитория
 
 type Config struct {
-	Data            DataConfig           `mapstructure:"data"` // вложенная структура для [data]
-	Web             WebConfig            `mapstructure:"web"`
-	QBittorrent     QBittorrentConfig    `mapstructure:"qbittorrent"`
-	Extensions      ExtensionConfig      `mapstructure:"name_parser"`   // Секция [name_parser.extensions]
-	Serial          ParserConfig         `mapstructure:"serial_parser"` // Секция [[serial_parser.strategies]]
-	Kino            ParserConfig         `mapstructure:"kino_parser"`   // Секция [[kino_parser.strategies]]
-	Anime           ParserConfig         `mapstructure:"anime_parser"`  // Секция [[anime_parser.strategies]]
+	Data            DataConfig        `mapstructure:"data"` // вложенная структура для [data]
+	Web             WebConfig         `mapstructure:"web"`
+	QBittorrent     QBittorrentConfig `mapstructure:"qbittorrent"`
+	Extensions      ExtensionConfig   `mapstructure:"name_parser"`   // Секция [name_parser.extensions]
+	Serial          ParserConfig      `mapstructure:"serial_parser"` // Секция [[serial_parser.strategies]]
+	Kino            ParserConfig      `mapstructure:"kino_parser"`   // Секция [[kino_parser.strategies]]
+	Anime           ParserConfig      `mapstructure:"anime_parser"`  // Секция [[anime_parser.strategies]]
 	Logging         LoggingConfig
 	AnimeProcessing AnimeProcessingConfig
+	Redownload      RedownloadConfig
+	ExternalLookup  ExternalLookupConfig `mapstructure:"external_lookup"`
 }
 
 // LoggingConfig содержит параметры логирования из выбранного TOML.
@@ -40,8 +42,20 @@ type LoggingConfig struct {
 }
 
 type AnimeProcessingConfig struct {
-	Strategy  domain.AnimeStrategy
-	TargetDir string
+	Strategy domain.AnimeStrategy
+	RemuxTag string
+}
+
+type RedownloadConfig struct {
+	Strategy domain.RedownloadStrategy
+}
+
+type ExternalLookupConfig struct {
+	Enabled  bool   `mapstructure:"enabled"`
+	Provider string `mapstructure:"provider"`
+	Endpoint string `mapstructure:"endpoint"`
+	Timeout  time.Duration
+	APIKey   string `mapstructure:"api_key"`
 }
 
 type DataConfig struct {
@@ -76,12 +90,12 @@ type Strategy struct {
 
 type QBittorrentConfig struct {
 	// При необходимости: LogLevelPerModule map[string]string
-	LogLevelGlobal         string `mapstructure:"LOG_LEVEL_GLOBAL"` // INFO, DEBUG, WARN, ERROR
-	LogFile                string `mapstructure:"LOG_FILE"`         // путь к файлу лога (опционально)
-	Address                string `mapstructure:"address"`
-	SSLIgnore              bool   `mapstructure:"ssl_ignore"`
-	Username               string `mapstructure:"username"`
-	Password               string `mapstructure:"password"`
+	LogLevelGlobal string `mapstructure:"LOG_LEVEL_GLOBAL"` // INFO, DEBUG, WARN, ERROR
+	LogFile        string `mapstructure:"LOG_FILE"`         // путь к файлу лога (опционально)
+	Address        string `mapstructure:"address"`
+	SSLIgnore      bool   `mapstructure:"ssl_ignore"`
+	Username       string `mapstructure:"username"`
+	Password       string `mapstructure:"password"`
 
 	Timeout    time.Duration
 	RetryDelay time.Duration
@@ -153,10 +167,20 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		return nil, err
 	}
 	cfg.AnimeProcessing.Strategy = domain.AnimeStrategy(strategy)
-	if cfg.AnimeProcessing.TargetDir, err = decodeString(v, source, "anime_processing.target_dir"); err != nil {
+	if cfg.AnimeProcessing.RemuxTag, err = decodeString(v, source, "anime_processing.remux_tag"); err != nil {
 		return nil, err
 	}
-	if err := cfg.validate(source); err != nil {
+	redownloadStrategy, err := decodeString(v, source, "redownload.strategy")
+	if err != nil {
+		return nil, err
+	}
+	cfg.Redownload.Strategy = domain.RedownloadStrategy(redownloadStrategy)
+	lookupTimeout, hasLookupTimeout, err := decodeOptionalDuration(v, source, "external_lookup.timeout")
+	if err != nil {
+		return nil, err
+	}
+	cfg.ExternalLookup.Timeout = lookupTimeout
+	if err := cfg.validate(source, hasLookupTimeout); err != nil {
 		return nil, err
 	}
 
@@ -282,7 +306,22 @@ func decodeDuration(v *viper.Viper, source, key string) (time.Duration, error) {
 	return duration, nil
 }
 
-func (c *Config) validate(source string) error {
+func decodeOptionalDuration(v *viper.Viper, source, key string) (time.Duration, bool, error) {
+	text, err := decodeString(v, source, key)
+	if err != nil {
+		return 0, false, err
+	}
+	if text == "" {
+		return 0, false, nil
+	}
+	duration, err := time.ParseDuration(text)
+	if err != nil {
+		return 0, false, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: err}
+	}
+	return duration, true, nil
+}
+
+func (c *Config) validate(source string, hasLookupTimeout bool) error {
 	for _, field := range [...]struct {
 		key     string
 		missing bool
@@ -296,7 +335,8 @@ func (c *Config) validate(source string) error {
 		{"kino_parser.strategies", len(c.Kino.Strategies) == 0},
 		{"anime_parser.strategies", len(c.Anime.Strategies) == 0},
 		{"anime_processing.strategy", c.AnimeProcessing.Strategy == ""},
-		{"anime_processing.target_dir", c.AnimeProcessing.TargetDir == ""},
+		{"anime_processing.remux_tag", c.AnimeProcessing.RemuxTag == ""},
+		{"redownload.strategy", c.Redownload.Strategy == ""},
 	} {
 		if field.missing {
 			return &LoadError{Stage: StageValidate, Source: source, Key: field.key, Err: errRequiredValue}
@@ -304,8 +344,27 @@ func (c *Config) validate(source string) error {
 	}
 	switch c.AnimeProcessing.Strategy {
 	case domain.StrategyFlatRename, domain.StrategyRemux:
-		return nil
 	default:
 		return &LoadError{Stage: StageValidate, Source: source, Key: "anime_processing.strategy", Err: errAnimeStrategy}
 	}
+	if strings.TrimSpace(c.AnimeProcessing.RemuxTag) != c.AnimeProcessing.RemuxTag || strings.Contains(c.AnimeProcessing.RemuxTag, ",") {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "anime_processing.remux_tag", Err: errRemuxTag}
+	}
+	switch c.Redownload.Strategy {
+	case domain.RedownloadManual, domain.RedownloadAuto:
+	default:
+		return &LoadError{Stage: StageValidate, Source: source, Key: "redownload.strategy", Err: errRedownloadStrategy}
+	}
+	if c.ExternalLookup.Enabled {
+		if strings.TrimSpace(c.ExternalLookup.Endpoint) == "" {
+			return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.endpoint", Err: errRequiredValue}
+		}
+		if !hasLookupTimeout {
+			return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.timeout", Err: errRequiredValue}
+		}
+		if c.ExternalLookup.Timeout <= 0 {
+			return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.timeout", Err: errPositiveDuration}
+		}
+	}
+	return nil
 }

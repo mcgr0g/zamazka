@@ -27,7 +27,6 @@ func buildWelcomeInfo(version string, cfg *config.Config, conn startupConnection
 			AfterEnrichment: cfg.QBittorrent.CategoryAnimeEnriched,
 		}
 		info.AnimeStrategy = cfg.AnimeProcessing.Strategy
-		info.AnimeTargetDir = cfg.AnimeProcessing.TargetDir
 	}
 
 	switch {

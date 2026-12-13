@@ -20,10 +20,13 @@ const (
 )
 
 var (
-	errNotRegular    = errors.New("not a regular file")
-	errExpectedText  = errors.New("expected a string")
-	errRequiredValue = errors.New("required value is missing or empty")
-	errAnimeStrategy = errors.New("expected flat_rename or remux")
+	errNotRegular         = errors.New("not a regular file")
+	errExpectedText       = errors.New("expected a string")
+	errRequiredValue      = errors.New("required value is missing or empty")
+	errAnimeStrategy      = errors.New("expected flat_rename or remux")
+	errRemuxTag           = errors.New("expected a non-empty tag without commas or surrounding spaces")
+	errRedownloadStrategy = errors.New("expected manual or auto")
+	errPositiveDuration   = errors.New("expected a positive duration")
 )
 
 // LoadError describes a configuration failure without rendering the input.
@@ -69,7 +72,7 @@ func (e *LoadError) reason() string {
 			return "integer out of range"
 		case e.Source == "WEB_PORT":
 			return "expected an integer"
-		case e.Key == "qbittorrent.timeout" || e.Key == "qbittorrent.retry_delay":
+		case e.Key == "qbittorrent.timeout" || e.Key == "qbittorrent.retry_delay" || e.Key == "external_lookup.timeout":
 			return "expected a duration string such as 30s"
 		case errors.Is(e.Err, errExpectedText):
 			return errExpectedText.Error()
@@ -77,10 +80,18 @@ func (e *LoadError) reason() string {
 			return "incompatible setting type or format"
 		}
 	case StageValidate:
-		if errors.Is(e.Err, errAnimeStrategy) {
+		switch {
+		case errors.Is(e.Err, errAnimeStrategy):
 			return errAnimeStrategy.Error()
+		case errors.Is(e.Err, errRemuxTag):
+			return errRemuxTag.Error()
+		case errors.Is(e.Err, errRedownloadStrategy):
+			return errRedownloadStrategy.Error()
+		case errors.Is(e.Err, errPositiveDuration):
+			return errPositiveDuration.Error()
+		default:
+			return errRequiredValue.Error()
 		}
-		return errRequiredValue.Error()
 	default:
 		return "configuration error"
 	}

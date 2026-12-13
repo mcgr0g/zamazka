@@ -14,6 +14,18 @@ run ="golangci-lint run ./..."
 description = "Запуск всех табличных и юнит-тестов с детектором гонок данных"
 run = "go test -v -race ./..."
 
+[tasks.test-quiet]
+description = "Компактный запуск всех тестов с детектором гонок данных"
+run = "go test -race ./..."
+
+[tasks.vet]
+description = "Статическая проверка go vet"
+run = "go vet ./..."
+
+[tasks.fmt]
+description = "Проверка форматирования gofmt"
+run = "gofmt -l ."
+
 [tasks.build]
 description = "build the app"
 run ='''

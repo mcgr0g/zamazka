@@ -62,3 +62,20 @@
   - _Boundary: cmd/zamazka, internal/infra/config, эксплуатационное руководство (интеграция)_
   - _Depends: 3.2, 3.3_
   - _Requirements: 5.2, 5.3, 5.4, 5.5, 6.1, 6.2, 6.3, 6.4, 6.5_
+
+- [x] 6. Обновить схему конфигурации по итогам смежных спецификаций (`Existing Spec Update`)
+- [x] 6.1 Убрать обязательность `anime_processing.target_dir`, добавить `anime_processing.remux_tag`, `[redownload]` и опциональный `[external_lookup]`
+  - Добавить `RedownloadStrategy` (`manual`, `auto`) в `internal/domain`.
+  - В `internal/infra/config`: удалить `TargetDir` из `AnimeProcessingConfig` и `config.toml`; добавить `RemuxTag` (`anime_processing.remux_tag`, во встроенном TOML `"zamazano"`, проверка на непустоту, отсутствие крайних пробелов и запятых); добавить `RedownloadConfig` (`redownload.strategy`, во встроенном TOML `"manual"`, допустимые значения `manual`/`auto`); добавить опциональный `ExternalLookupConfig` (`[external_lookup]` с `enabled`, `provider`, `endpoint`, `timeout`, `api_key`, во встроенном TOML `enabled = false`, валидация `endpoint` и положительного `timeout` только при `enabled = true`).
+  - В `WriteExample` гарантировать, что `external_lookup.api_key` не содержит секретов. В `LoadError` добавить безопасные причины для новых ошибок валидации и декодирования `external_lookup.timeout`.
+  - Обновить тесты в `internal/infra/config` (`sources_test.go`, `validation_test.go`, `config_test.go`): покрыть игнорирование устаревшего `anime_processing.target_dir`, валидацию `remux_tag` и `redownload.strategy`, все ветки `[external_lookup]` (отсутствие секции, `enabled = false`, `enabled = true`, утечка `api_key` в ошибке и примере).
+  - _Boundary: internal/domain, internal/infra/config_
+  - _Depends: 5_
+  - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 6.1, 6.5, 7.1, 7.2, 7.3, 7.4_
+
+- [x] 6.2 Синхронизировать потребителей в `cmd/zamazka` и документацию
+  - Убрать чтение удалённого `cfg.AnimeProcessing.TargetDir` в `cmd/zamazka/welcome_info.go` и обновить затронутые тесты в `cmd/zamazka` (`main_test.go`, `config_cli_test.go`, `welcome_info_test.go`, `welcome_browser_test.go`) так, чтобы `go test -race ./...` проходил полностью.
+  - Синхронизировать раздел `Current State` (и убрать устаревшее примечание из `Planned Follow-up Updates`) в `docs/specs/configuration/brief.md`, а также обновить `docs/operations/configuration.md` (описать `anime_processing.remux_tag`, `[redownload]`, опциональный `[external_lookup]` и удаление `anime_processing.target_dir`).
+  - _Boundary: cmd/zamazka, docs/specs/configuration/brief.md, docs/operations/configuration.md (интеграция)_
+  - _Depends: 6.1_
+  - _Requirements: 5.1, 6.2, 7.1, 7.4_

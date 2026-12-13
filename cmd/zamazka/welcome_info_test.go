@@ -48,8 +48,8 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 			CategoryAnimeEnriched:  "",
 		},
 		AnimeProcessing: config.AnimeProcessingConfig{
-			Strategy:  domain.StrategyRemux,
-			TargetDir: "/srv/media/custom-anime",
+			Strategy: domain.StrategyRemux,
+			RemuxTag: "zamazano",
 		},
 	}
 
@@ -62,7 +62,7 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 	require.Equal(t, environment.CategoryPair{ForAnalysis: "movies-pending", AfterEnrichment: "movies-enriched"}, info.MovieCategories)
 	require.Equal(t, environment.CategoryPair{ForAnalysis: "anime-pending", AfterEnrichment: ""}, info.AnimeCategories)
 	require.Equal(t, domain.StrategyRemux, info.AnimeStrategy)
-	require.Equal(t, "/srv/media/custom-anime", info.AnimeTargetDir)
+	require.Empty(t, info.AnimeTargetDir)
 	require.Equal(t, environment.ConnectionConnected, info.ConnectionStatus)
 	require.Empty(t, info.ConnectionFailure)
 
@@ -80,8 +80,8 @@ func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 			Password: "topsecret",
 		},
 		AnimeProcessing: config.AnimeProcessingConfig{
-			Strategy:  domain.StrategyFlatRename,
-			TargetDir: "./media/anime",
+			Strategy: domain.StrategyFlatRename,
+			RemuxTag: "zamazano",
 		},
 	}
 
@@ -94,7 +94,7 @@ func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 		require.Equal(t, reason, info.ConnectionFailure)
 		require.Equal(t, "config directory is read-only", info.ConfigWriteFailure)
 		require.Equal(t, domain.StrategyFlatRename, info.AnimeStrategy)
-		require.Equal(t, "./media/anime", info.AnimeTargetDir)
+		require.Empty(t, info.AnimeTargetDir)
 	})
 
 	t.Run("unknown startup status never derives connected from config or address", func(t *testing.T) {

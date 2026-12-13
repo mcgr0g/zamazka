@@ -46,6 +46,9 @@ MKVToolNix выбран для сборки Matroska без перекодиро
 | `mise install` | Установка инструментов из `mise.toml`. |
 | `mise run lint` | `golangci-lint run ./...`. |
 | `mise run test` | `go test -v -race ./...`. |
+| `mise run test-quiet` | `go test -race ./...` (компактный вывод без `-v`). |
+| `mise run vet` | `go vet ./...`. |
+| `mise run fmt` | `gofmt -l .`. |
 | `mise run build` | Сборка `./cmd/zamazka` в `./bin/zamazka` с передачей `APP_VERSION` в `main.appVersion`. |
 | `mise run runb` | Запуск существующего `./bin/zamazka`. |
 | `mise run rung` | Запуск пакета `./cmd/zamazka` через `go run` с передачей `APP_VERSION` в `main.appVersion`. |

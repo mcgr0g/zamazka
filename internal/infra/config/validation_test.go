@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -40,7 +41,10 @@ strategies = [{name = "anime", file_pattern = "%t"}]
 
 [anime_processing]
 strategy = "flat_rename"
-target_dir = "./private-anime"
+remux_tag = "zamazano"
+
+[redownload]
+strategy = "manual"
 `
 
 var validationRequiredSettings = []struct {
@@ -59,7 +63,8 @@ var validationRequiredSettings = []struct {
 	{"qbittorrent.timeout", `timeout = "30s"`, `timeout = ""`},
 	{"qbittorrent.retry_delay", `retry_delay = "1m30s"`, `retry_delay = ""`},
 	{"anime_processing.strategy", `strategy = "flat_rename"`, `strategy = ""`},
-	{"anime_processing.target_dir", `target_dir = "./private-anime"`, `target_dir = ""`},
+	{"anime_processing.remux_tag", `remux_tag = "zamazano"`, `remux_tag = ""`},
+	{"redownload.strategy", `strategy = "manual"`, `strategy = ""`},
 }
 
 func validationReplace(t *testing.T, line, replacement string) string {
@@ -144,7 +149,8 @@ func TestLoadDecodeErrorsIdentifyKnownKeyWithoutInput(t *testing.T) {
 		{"retry_delay_type", "qbittorrent.retry_delay", `retry_delay = "1m30s"`, `retry_delay = ["private-invalid-input-7391"]`},
 		{"web_port_type", "web.port", `port = 20260`, `port = ["private-invalid-input-7391"]`},
 		{"anime_strategy_type", "anime_processing.strategy", `strategy = "flat_rename"`, `strategy = {private_field = "private-invalid-input-7391"}`},
-		{"anime_target_type", "anime_processing.target_dir", `target_dir = "./private-anime"`, `target_dir = {private_field = "private-invalid-input-7391"}`},
+		{"anime_remux_tag_type", "anime_processing.remux_tag", `remux_tag = "zamazano"`, `remux_tag = {private_field = "private-invalid-input-7391"}`},
+		{"redownload_strategy_type", "redownload.strategy", `strategy = "manual"`, `strategy = {private_field = "private-invalid-input-7391"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, absent := t.TempDir(), t.TempDir()
@@ -188,49 +194,209 @@ func TestLoadRejectsUnknownAnimeProcessingStrategy(t *testing.T) {
 	}
 }
 
-func TestLoadAnimeProcessingStrategiesDoNotRequireOrCreateDirectories(t *testing.T) {
+func TestLoadAnimeProcessingStrategiesAndLegacyTargetDir(t *testing.T) {
 	sourceEnvironment(t)
 	for _, strategy := range []domain.AnimeStrategy{domain.StrategyFlatRename, domain.StrategyRemux} {
-		for _, relative := range []bool{false, true} {
-			t.Run(string(strategy)+"/relative="+strconv.FormatBool(relative), func(t *testing.T) {
+		for _, withLegacyTargetDir := range []bool{false, true} {
+			t.Run(string(strategy)+"/legacy_target_dir="+strconv.FormatBool(withLegacyTargetDir), func(t *testing.T) {
 				root, absent := t.TempDir(), t.TempDir()
 				t.Chdir(root)
 				dir := filepath.Join(root, "settings")
 				history := filepath.Join(root, "history", "not-created")
-				target := filepath.Join(root, "ready", "anime")
-				if relative {
-					target = "./ready/anime"
-				}
 				fixture := validationReplace(t, `strategy = "flat_rename"`, fmt.Sprintf("strategy = %q", strategy))
-				fixture = strings.Replace(fixture, `target_dir = "./private-anime"`, fmt.Sprintf("target_dir = %q", target), 1)
 				fixture = strings.Replace(fixture, `dir = "./private-history"`, fmt.Sprintf("dir = %q", history), 1)
+				if withLegacyTargetDir {
+					fixture = strings.Replace(fixture, `remux_tag = "zamazano"`, "remux_tag = \"custom-tag\"\ntarget_dir = \"./legacy/anime\"", 1)
+				}
 				writeSource(t, dir, fixture)
 				cfg, err := load(dir, absent, absent)
 				if err != nil || cfg == nil {
-					t.Fatal("both anime processing modes must load with a nonexistent target directory")
+					t.Fatalf("anime processing mode must load without target_dir or with legacy target_dir: %v", err)
 				}
-				if cfg.AnimeProcessing.Strategy != strategy || cfg.AnimeProcessing.TargetDir != target {
+				wantTag := "zamazano"
+				if withLegacyTargetDir {
+					wantTag = "custom-tag"
+				}
+				if cfg.AnimeProcessing.Strategy != strategy || cfg.AnimeProcessing.RemuxTag != wantTag {
 					t.Fatal("anime processing settings were not preserved")
 				}
-				for _, path := range []string{history, target} {
-					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-						t.Fatal("loading configuration must not create history or anime directories")
-					}
+				if _, err := os.Stat(history); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("loading configuration must not create history directory")
 				}
 			})
 		}
 	}
 }
 
-func TestLoadEmbeddedAnimeProcessingDefaults(t *testing.T) {
+func TestLoadRejectsInvalidAnimeRemuxTag(t *testing.T) {
+	sourceEnvironment(t)
+	for _, tag := range []string{" private-tag", "private-tag ", "tag1,tag2", "   "} {
+		t.Run(strconv.Itoa(len(tag)), func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, `remux_tag = "zamazano"`, fmt.Sprintf("remux_tag = %q", tag)))
+			cfg, err := load(dir, absent, absent)
+			requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "anime_processing.remux_tag",
+			}, tag, "private-tag", "tag1", "tag2")
+		})
+	}
+}
+
+func TestLoadRedownloadStrategies(t *testing.T) {
+	sourceEnvironment(t)
+	for _, strategy := range []domain.RedownloadStrategy{domain.RedownloadManual, domain.RedownloadAuto} {
+		t.Run("valid/"+string(strategy), func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, `strategy = "manual"`, fmt.Sprintf("strategy = %q", strategy)))
+			cfg, err := load(dir, absent, absent)
+			if err != nil || cfg == nil {
+				t.Fatalf("valid redownload strategy %q must load: %v", strategy, err)
+			}
+			if cfg.Redownload.Strategy != strategy {
+				t.Fatalf("redownload strategy = %q, want %q", cfg.Redownload.Strategy, strategy)
+			}
+		})
+	}
+	for _, bad := range []string{"automatic", "private-redownload-7391"} {
+		t.Run("invalid/"+strconv.Itoa(len(bad)), func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, `strategy = "manual"`, fmt.Sprintf("strategy = %q", bad)))
+			cfg, err := load(dir, absent, absent)
+			requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "redownload.strategy",
+			}, bad)
+		})
+	}
+}
+
+func TestLoadExternalLookupOptionalAndValidatedWhenEnabled(t *testing.T) {
+	sourceEnvironment(t)
+	t.Run("section_absent", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil {
+			t.Fatalf("config without [external_lookup] must load: %v", err)
+		}
+		if cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Endpoint != "" || cfg.ExternalLookup.Timeout != 0 {
+			t.Fatalf("unexpected external_lookup values: %#v", cfg.ExternalLookup)
+		}
+	})
+
+	t.Run("disabled_without_endpoint_or_timeout", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig+"\n[external_lookup]\nenabled = false\n")
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil {
+			t.Fatalf("disabled external_lookup must not require endpoint or timeout: %v", err)
+		}
+		if cfg.ExternalLookup.Enabled {
+			t.Fatal("external_lookup must remain disabled")
+		}
+	})
+
+	t.Run("disabled_with_invalid_timeout_fails_decode", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig+"\n[external_lookup]\nenabled = false\ntimeout = \"private-bad-duration-7391\"\napi_key = \"private-api-key-7391\"\n")
+		cfg, err := load(dir, absent, absent)
+		requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: "external_lookup.timeout",
+		}, "private-bad-duration-7391", "private-api-key-7391")
+	})
+
+	t.Run("enabled_valid", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig+`
+[external_lookup]
+enabled = true
+provider = "openserp"
+endpoint = "http://127.0.0.1:7000"
+timeout = "5s"
+api_key = "private-api-key-7391"
+`)
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil {
+			t.Fatalf("valid enabled external_lookup must load: %v", err)
+		}
+		if !cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Provider != "openserp" || cfg.ExternalLookup.Endpoint != "http://127.0.0.1:7000" || cfg.ExternalLookup.Timeout != 5*time.Second || cfg.ExternalLookup.APIKey != "private-api-key-7391" {
+			t.Fatalf("unexpected external_lookup settings: %#v", cfg.ExternalLookup)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		section string
+		stage   LoadStage
+		key     string
+	}{
+		{
+			name:    "enabled_missing_endpoint",
+			section: "\n[external_lookup]\nenabled = true\ntimeout = \"5s\"\napi_key = \"private-api-key-7391\"\n",
+			stage:   StageValidate,
+			key:     "external_lookup.endpoint",
+		},
+		{
+			name:    "enabled_missing_timeout",
+			section: "\n[external_lookup]\nenabled = true\nendpoint = \"http://127.0.0.1:7000\"\napi_key = \"private-api-key-7391\"\n",
+			stage:   StageValidate,
+			key:     "external_lookup.timeout",
+		},
+		{
+			name:    "enabled_zero_timeout",
+			section: "\n[external_lookup]\nenabled = true\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"0s\"\napi_key = \"private-api-key-7391\"\n",
+			stage:   StageValidate,
+			key:     "external_lookup.timeout",
+		},
+		{
+			name:    "enabled_negative_timeout",
+			section: "\n[external_lookup]\nenabled = true\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"-1s\"\napi_key = \"private-api-key-7391\"\n",
+			stage:   StageValidate,
+			key:     "external_lookup.timeout",
+		},
+		{
+			name:    "enabled_invalid_timeout_format",
+			section: "\n[external_lookup]\nenabled = true\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"private-bad-duration-7391\"\napi_key = \"private-api-key-7391\"\n",
+			stage:   StageDecode,
+			key:     "external_lookup.timeout",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationConfig+tc.section)
+			cfg, err := load(dir, absent, absent)
+			requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: tc.stage, Source: filepath.Join(dir, "config.toml"), Key: tc.key,
+			}, "private-api-key-7391", "private-bad-duration-7391")
+		})
+	}
+}
+
+func TestLoadEmbeddedDefaultsAndExampleRedaction(t *testing.T) {
 	sourceEnvironment(t)
 	absent := t.TempDir()
 	cfg, err := load(absent, absent, absent)
 	if err != nil || cfg == nil {
 		t.Fatal("embedded configuration must be usable")
 	}
-	if cfg.AnimeProcessing.Strategy != domain.StrategyFlatRename || cfg.AnimeProcessing.TargetDir != "./media/anime" {
-		t.Fatal("embedded anime processing values do not match the schema defaults")
+	if cfg.AnimeProcessing.Strategy != domain.StrategyFlatRename || cfg.AnimeProcessing.RemuxTag != "zamazano" {
+		t.Fatalf("embedded anime processing values do not match defaults: %#v", cfg.AnimeProcessing)
+	}
+	if cfg.Redownload.Strategy != domain.RedownloadManual {
+		t.Fatalf("embedded redownload strategy = %q, want %q", cfg.Redownload.Strategy, domain.RedownloadManual)
+	}
+	if cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Timeout != 5*time.Second || cfg.ExternalLookup.APIKey != "" {
+		t.Fatalf("embedded external_lookup values do not match defaults: %#v", cfg.ExternalLookup)
+	}
+	var example bytes.Buffer
+	if err := WriteExample(&example); err != nil {
+		t.Fatalf("WriteExample failed: %v", err)
+	}
+	text := example.String()
+	if !strings.Contains(text, `remux_tag = 'zamazano'`) && !strings.Contains(text, `remux_tag = "zamazano"`) {
+		t.Fatalf("example config must include remux_tag default:\n%s", text)
+	}
+	if !strings.Contains(text, `api_key = ''`) && !strings.Contains(text, `api_key = ""`) {
+		t.Fatalf("example config must keep api_key empty:\n%s", text)
 	}
 }
 

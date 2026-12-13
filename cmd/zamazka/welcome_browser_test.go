@@ -216,7 +216,7 @@ func writeE2EConfigFixture(
 	qbAddress string,
 	sslIgnore bool,
 	strategy domain.AnimeStrategy,
-	targetDir string,
+	_ string,
 ) e2eBinaryConfig {
 	t.Helper()
 	baseDefaults, err := os.ReadFile("../../internal/infra/config/config.toml")
@@ -233,7 +233,6 @@ func writeE2EConfigFixture(
 		{`category_anime_pending = "ani-raw"`, `category_anime_pending = "e2e-anime-pending"`},
 		{`category_anime_enriched = "ani-ready"`, `category_anime_enriched = "e2e-anime-enriched"`},
 		{`strategy = "flat_rename"`, fmt.Sprintf("strategy = %q", string(strategy))},
-		{`target_dir = "./media/anime"`, fmt.Sprintf("target_dir = %q", targetDir)},
 		{`base_path = "/zamazka"`, fmt.Sprintf("base_path = %q", e2eBasePath)},
 	}
 	for _, item := range replacements {
@@ -433,7 +432,7 @@ func assertCommonWelcomeDOM(
 	t *testing.T,
 	snap *welcomeBrowserDOM,
 	port int,
-	basePath, qbURL, tlsLabel, strategyLabel, targetDir string,
+	basePath, qbURL, tlsLabel, strategyLabel, _ string,
 ) {
 	t.Helper()
 	require.Equal(t, "Обзор состояния и настроек — zamazka", snap.Title)
@@ -456,7 +455,7 @@ func assertCommonWelcomeDOM(
 		"e2e-movies-pending", "e2e-movies-enriched",
 		"e2e-anime-pending", "e2e-anime-enriched",
 		strategyLabel,
-		targetDir,
+		"не задан",
 		"Целевой каталог предназначен для результатов работы стратегий с переупаковкой.",
 	} {
 		require.Contains(t, snap.BodyText, want)

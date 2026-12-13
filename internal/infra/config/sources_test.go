@@ -167,7 +167,9 @@ name = "movies"
 name = "anime"
 [anime_processing]
 strategy = "flat_rename"
-target_dir = "./media/anime"
+remux_tag = "zamazano"
+[redownload]
+strategy = "manual"
 `)
 			wantDir, wantPort := "./file-history", 12345
 			wantAddress, wantUser, wantPassword := "https://file.invalid", "file-user", "file-password"

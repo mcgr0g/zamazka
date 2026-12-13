@@ -66,7 +66,7 @@ func TestRunCommandExampleAndInvalidFile(t *testing.T) {
 		var stdout bytes.Buffer
 		err := runCommand(t.Context(), nil, &stdout)
 		assertCLINoSecrets(t, stdout.String(), err, fixture.embeddedPassword, cliFilePassword, cliEnvPassword)
-		assertCLILoadError(t, err, config.StageValidate, fixture.path, "anime_processing.target_dir")
+		assertCLILoadError(t, err, config.StageValidate, fixture.path, "anime_processing.remux_tag")
 		assertCLIContains(t, err.Error(), "required", "update", "zamazka --example-config")
 		if stdout.Len() != 0 {
 			t.Fatal("ordinary configuration failure must not write to stdout")
@@ -261,11 +261,11 @@ func newCLIConfigFixture(t *testing.T, address string, missingRequiredKey bool) 
 	}
 	contents = strings.Replace(contents, passwordLine, "password = "+strconv.Quote(cliFilePassword), 1)
 	if missingRequiredKey {
-		const targetLine = "target_dir = \"./media/anime\"\n"
-		if strings.Count(contents, targetLine) != 1 {
-			t.Fatal("fixture must contain exactly one anime target directory setting")
+		const remuxTagLine = "remux_tag = \"zamazano\"\n"
+		if strings.Count(contents, remuxTagLine) != 1 {
+			t.Fatal("fixture must contain exactly one anime remux tag setting")
 		}
-		contents = strings.Replace(contents, targetLine, "", 1)
+		contents = strings.Replace(contents, remuxTagLine, "", 1)
 	}
 	contents = fmt.Sprintf("LOG_FILE = %q\n", logPath) + contents
 	parseCLITOML(t, []byte(contents))
