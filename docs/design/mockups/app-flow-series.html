@@ -1,0 +1,844 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<!--
+  Мокап сквозного потока «сериал» на телефоне (Q-001, карта экранов), версия 3.
+  Переиспользует компоненты series-analysis.html: .card, .badge, .meta-grid, .mono-block,
+  details.callout, .chip-btn, .edit-box, .field, .btn, .tabs.
+  Переключатели и кнопки здесь — только демонстрация; в приложении (ADR-002) это обычные ссылки и формы.
+  Фильтр типа контента и нижнее меню находятся внизу экрана (в зоне большого пальца).
+  Слой @layer fallback задаёт тему для прямого открытия файла в браузере; в T3 Code его перекрывают переменные темы.
+-->
+<style>
+  @layer fallback {
+    :root {
+      color-scheme: light dark;
+      --background: #f8fafc;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --card: #ffffff;
+      --card-foreground: #0f172a;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #1e293b;
+      --border: #cbd5e1;
+      --ring: #64748b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --accent: #16a34a;
+      --accent-surface: #f0fdf4;
+      --accent-foreground: #14532d;
+      --warning: #d97706;
+      --warning-surface: #fffbeb;
+      --warning-foreground: #78350f;
+      --destructive: #dc2626;
+      --destructive-surface: #fef2f2;
+      --destructive-foreground: #7f1d1d;
+      --success: #16a34a;
+      --info: #2563eb;
+      --code-background: #f1f5f9;
+      --radius: 10px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0f172a;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --card: #1e293b;
+        --card-foreground: #f1f5f9;
+        --secondary: #0f172a;
+        --secondary-foreground: #e2e8f0;
+        --border: #334155;
+        --ring: #94a3b8;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --accent: #22c55e;
+        --accent-surface: #052e16;
+        --accent-foreground: #bbf7d0;
+        --warning: #f59e0b;
+        --warning-surface: #451a03;
+        --warning-foreground: #fde68a;
+        --destructive: #ef4444;
+        --destructive-surface: #450a0a;
+        --destructive-foreground: #fecaca;
+        --success: #22c55e;
+        --info: #60a5fa;
+        --code-background: #0b1120;
+      }
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; font-family: var(--font-sans); color: var(--foreground); font-size: 14px; line-height: 1.45; }
+  .stack { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 420px; margin: 0 auto; }
+
+  /* ===== общие компоненты (как в мокапах анализа) ===== */
+  .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 6px; background: var(--secondary); border: 1px solid var(--border); border-radius: var(--radius); }
+  .tabs.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tab-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--secondary-foreground); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 4px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tab-btn.active { background: var(--card); color: var(--card-foreground); border-color: var(--border); }
+  .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-warn { background: var(--warning-surface); color: var(--warning-foreground); border-color: var(--warning); }
+  .card-err { background: var(--destructive-surface); color: var(--destructive-foreground); border-color: var(--destructive); }
+  .card-accent { background: var(--accent-surface); color: var(--accent-foreground); border-color: var(--accent); }
+  .ph-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; font-size: 11px; color: var(--muted-foreground); }
+  .ph-grid code { font-family: var(--font-mono); color: var(--foreground); }
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .torrent-title { font-weight: 700; font-size: 14px; overflow-wrap: break-word; word-break: normal; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); white-space: nowrap; }
+  .badge-ok { border-color: var(--success); color: var(--success); }
+  .badge-warn { border-color: var(--warning); color: var(--warning-foreground); background: var(--warning-surface); }
+  .badge-err { border-color: var(--destructive); color: var(--destructive-foreground); background: var(--destructive-surface); }
+  .badge-info { border-color: var(--info); color: var(--info); }
+  .section-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); margin: 0; }
+  .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .meta-box { background: var(--secondary); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 8px 10px; }
+  .meta-label { font-size: 11px; color: var(--muted-foreground); }
+  .meta-val { font-size: 13px; font-weight: 600; overflow-wrap: break-word; word-break: normal; }
+  .meta-val.mono { font-family: var(--font-mono); font-size: 12px; }
+  .mono-block { font-family: var(--font-mono); font-size: 12px; background: var(--code-background); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: break-word; word-break: normal; }
+  .range-ellipsis { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 12px; padding: 2px 0; }
+  .list-items { display: flex; flex-direction: column; gap: 8px; }
+  .item-row { border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 10px; background: var(--secondary); display: flex; flex-direction: column; gap: 6px; }
+  .item-path { font-family: var(--font-mono); font-size: 12px; overflow-wrap: break-word; word-break: normal; }
+  .file-opt { border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 8px 10px; background: var(--card); display: flex; flex-direction: column; gap: 6px; }
+  .file-opt.state-keep { border-color: var(--success); background: var(--accent-surface); }
+  .file-opt.state-skip { opacity: 0.62; }
+  .file-opt.state-skip .item-path { text-decoration: line-through; color: var(--muted-foreground); }
+  .role-note { font-size: 11px; font-weight: 600; }
+  .role-keep { color: var(--success); }
+  .role-skip { color: var(--muted-foreground); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip-btn { appearance: none; border: 1px solid var(--border); background: var(--card); color: var(--card-foreground); font: inherit; font-size: 12px; padding: 4px 10px; border-radius: calc(var(--radius) - 2px); cursor: pointer; }
+  .chip-btn.selected, .chip-btn.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  details { border-top: 1px solid var(--border); padding-top: 8px; }
+  details.callout { padding-top: 10px; padding-left: 10px; }
+  details.callout.callout-warn { border-left: 3px solid var(--warning); }
+  details.callout.callout-err { border-left: 3px solid var(--destructive); }
+  details.callout summary { font-size: 13px; font-weight: 700; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+  details.callout.callout-warn summary { color: var(--warning-foreground); }
+  details.callout.callout-err summary { color: var(--destructive-foreground); }
+  details.callout summary::-webkit-details-marker { display: none; }
+  details.callout .summary-chevron::before { content: "▸ "; }
+  details.callout[open] .summary-chevron::before { content: "▾ "; }
+  details.callout .summary-sub { font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
+  details.callout .conflict-body { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+  summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--info); }
+  .edit-box { border: 1px dashed var(--ring); border-radius: calc(var(--radius) - 2px); padding: 12px; background: var(--secondary); display: flex; flex-direction: column; gap: 10px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 12px; font-weight: 600; }
+  .field input { width: 100%; padding: 8px 10px; font: inherit; font-size: 13px; background: var(--background); color: var(--foreground); border: 1px solid var(--ring); border-radius: calc(var(--radius) - 2px); }
+  .field input.mono { font-family: var(--font-mono); font-size: 12px; }
+  .hint { font-size: 11px; color: var(--muted-foreground); }
+  .card-warn .hint, .card-err .hint, .card-accent .hint { color: inherit; opacity: 0.85; }
+  .actions { display: flex; flex-direction: column; gap: 8px; }
+  .btn { appearance: none; width: 100%; padding: 10px 14px; border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: center; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); }
+  .btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .btn-danger { background: var(--destructive); color: var(--primary-foreground); border-color: var(--destructive); }
+  .btn-sm { width: auto; padding: 6px 12px; font-size: 12px; }
+  .card > .btn-sm { align-self: flex-start; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn-row.even > .btn { flex: 1 1 0; }
+
+  /* ===== оболочка приложения на телефоне ===== */
+  .storyboard { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 6px; }
+  .sb-btn { appearance: none; flex: 0 0 auto; border: 1px solid var(--border); background: var(--card); color: var(--card-foreground); font: inherit; font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 999px; cursor: pointer; }
+  .sb-btn.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .phone { border: 1px solid var(--border); border-radius: calc(var(--radius) + 8px); overflow: hidden; display: flex; flex-direction: column; background: var(--background); }
+  .scr { display: none; flex-direction: column; }
+  .scr.on { display: flex; }
+  .pn { display: none; flex-direction: column; gap: 12px; }
+  .pn.on { display: flex; }
+  .appbar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--card); }
+  .appbar .back { appearance: none; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); font: inherit; font-size: 13px; border-radius: calc(var(--radius) - 2px); padding: 4px 9px; cursor: pointer; }
+  .appbar .ttl { flex: 1; min-width: 0; }
+  .appbar .ttl b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .appbar .ttl span { font-size: 11px; color: var(--muted-foreground); }
+  .conn { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--muted-foreground); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; background: var(--secondary); cursor: pointer; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); display: inline-block; }
+  .scr-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+  /* фильтр типа контента: у нижнего меню, в зоне большого пальца */
+  .filterbar { padding: 8px 12px; border-top: 1px solid var(--border); background: var(--card); }
+  .filterbar .tabs { padding: 4px; }
+  .bottom-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); background: var(--card); }
+  .bn { appearance: none; border: 0; background: transparent; font: inherit; font-size: 11px; font-weight: 600; color: var(--muted-foreground); padding: 8px 2px 10px; display: flex; flex-direction: column; align-items: center; gap: 1px; cursor: pointer; position: relative; }
+  .bn .ic { font-size: 18px; line-height: 1.1; }
+  .bn.active { color: var(--primary); }
+  .bn .pip { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 16px; padding: 0 4px; border-radius: 999px; font-size: 10px; line-height: 16px; text-align: center; background: var(--warning); color: var(--primary-foreground); }
+  .demo-bar { border: 1px dashed var(--border); border-radius: calc(var(--radius) - 2px); padding: 6px 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--muted-foreground); }
+  .dl { display: flex; flex-direction: column; gap: 8px; }
+  .dl-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--muted-foreground); }
+  .bar { height: 6px; border-radius: 999px; background: var(--secondary); border: 1px solid var(--border); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--info); }
+  .bar.err i { background: var(--destructive); }
+  .row-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; background: var(--card); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); cursor: pointer; width: 100%; font: inherit; color: var(--card-foreground); text-align: left; appearance: none; }
+  .row-link small { display: block; font-size: 11px; color: var(--muted-foreground); font-weight: 400; }
+  .row-link b { font-size: 13px; }
+  .row-link .chev { color: var(--muted-foreground); }
+  .row-link[disabled] { opacity: 0.55; cursor: not-allowed; }
+  .row-link.danger b { color: var(--destructive); }
+  .lookup-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: var(--card); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); font-size: 12px; }
+  .opt { border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 10px; background: var(--card); display: flex; flex-direction: column; gap: 6px; }
+  .opt b { font-size: 13px; }
+  ul.plain { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+  .cat-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 8px 10px; background: var(--secondary); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); }
+  .cat-row .k { font-size: 12px; font-weight: 600; }
+  .cat-row .k small { display: block; font-weight: 400; color: var(--muted-foreground); font-size: 11px; }
+  .cat-row code { font-family: var(--font-mono); font-size: 12px; text-align: right; overflow-wrap: break-word; word-break: normal; }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <div class="storyboard" role="tablist" aria-label="Экраны потока">
+    <button class="sb-btn active" data-sw="scr:ov">1 Обзор</button>
+    <button class="sb-btn" data-sw="scr:dl">2 Загрузки</button>
+    <button class="sb-btn" data-sw="scr:an">3 Анализ</button>
+    <button class="sb-btn" data-sw="scr:rs">4 Результат</button>
+    <button class="sb-btn" data-sw="scr:hi">5 История</button>
+    <button class="sb-btn" data-sw="scr:or">6 Потеряшки</button>
+    <button class="sb-btn" data-sw="scr:cd">7 Карточка</button>
+    <button class="sb-btn" data-sw="scr:ed">8 Правка</button>
+    <button class="sb-btn" data-sw="scr:rm">9 Подтверждение</button>
+    <button class="sb-btn" data-sw="scr:rd">10 Перезагрузка</button>
+  </div>
+
+  <div class="phone">
+
+    <!-- ================= 1. ОБЗОР (стартовый экран) ================= -->
+    <section class="scr on" data-g="scr" data-id="ov">
+      <div class="appbar">
+        <div class="ttl"><b>Обзор</b><span>состояние и настройки · только чтение</span></div>
+      </div>
+      <div class="scr-body">
+        <div class="card card-accent">
+          <div class="row-between"><span class="torrent-title">Вход в qBittorrent</span><span class="badge badge-ok">Успешно</span></div>
+          <div class="hint">Запись конфигурации при открытии обзора не проверялась.</div>
+        </div>
+        <button class="row-link" data-sw="scr:dl"><span><b>К загрузкам</b><small>открыть список загрузок из qBittorrent</small></span><span class="chev">›</span></button>
+        <div class="card">
+          <p class="section-title">Общее</p>
+          <div class="meta-grid">
+            <div class="meta-box"><div class="meta-label">Версия</div><div class="meta-val mono">0.4.0</div></div>
+            <div class="meta-box"><div class="meta-label">Адрес qBittorrent</div><div class="meta-val mono">192.168.1.10:8080</div></div>
+            <div class="meta-box"><div class="meta-label">Игнор ошибок сертификата</div><div class="meta-val">нет</div></div>
+            <div class="meta-box"><div class="meta-label">Стратегия аниме</div><div class="meta-val mono">flat_rename</div></div>
+          </div>
+        </div>
+        <div class="card">
+          <p class="section-title">Категории: было → станет</p>
+          <div class="cat-row"><span class="k">Сериалы</span><code>sonarr&nbsp;→ <wbr>series</code></div>
+          <div class="cat-row"><span class="k">Фильмы</span><code>radarr&nbsp;→ <wbr>movie</code></div>
+          <div class="cat-row"><span class="k">Аниме</span><code>ani-raw&nbsp;→ <wbr>ani-ready</code></div>
+          <div class="cat-row"><span class="k">Каталог аниме<small>для переупаковки</small></span><code>./media/<wbr>anime</code></div>
+        </div>
+      </div>
+      <div class="bottom-nav" data-nav="ov"></div>
+    </section>
+
+    <!-- ================= 2. ЗАГРУЗКИ ================= -->
+    <section class="scr" data-g="scr" data-id="dl">
+      <div class="appbar">
+        <div class="ttl"><b>Загрузки</b><span>из qBittorrent · для анализа</span></div>
+      </div>
+      <div class="scr-body">
+        <!-- сериалы -->
+        <div class="pn on" data-g="dl" data-id="series">
+          <div class="card card-warn">
+            <div class="row-between"><span class="torrent-title">Severance.S02.1080p</span><span class="badge badge-warn">Похоже на перезагрузку</span></div>
+            <div class="hint">В истории есть «Severance · S02»: добавились новые серии.</div>
+            <button class="btn btn-sm btn-primary" data-sw="scr:rd">Разобрать</button>
+          </div>
+          <div class="card dl">
+            <span class="torrent-title">Stranger.Things.S05.1080p</span>
+            <div class="dl-meta"><span>11 файлов</span><span>·</span><span>18,4 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="btn-row"><button class="btn btn-sm btn-primary" data-sw="scr:an">Анализировать</button><button class="btn btn-sm" data-sw="scr:rm rm:raw">Удалить…</button></div>
+          </div>
+          <div class="card dl">
+            <span class="torrent-title">The.Bear.S03.WEB-DL</span>
+            <div class="dl-meta"><span>10 файлов</span><span>·</span><span>9,1 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="btn-row"><button class="btn btn-sm btn-primary" data-sw="scr:an">Анализировать</button><button class="btn btn-sm" data-sw="scr:rm rm:raw">Удалить…</button></div>
+          </div>
+          <div class="demo-bar">Состояние списка (для мокапа):
+            <button class="chip-btn" data-sw="dl:err">Нет связи</button>
+            <button class="chip-btn" data-sw="dl:empty">Пусто</button>
+          </div>
+        </div>
+
+        <!-- фильмы -->
+        <div class="pn" data-g="dl" data-id="movies">
+          <div class="card dl">
+            <span class="torrent-title">Dune.Part.Two.2024.2160p</span>
+            <div class="dl-meta"><span>2 файла</span><span>·</span><span>31,2 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="btn-row"><button class="btn btn-sm btn-primary" data-sw="scr:an">Анализировать</button><button class="btn btn-sm" data-sw="scr:rm rm:raw">Удалить…</button></div>
+          </div>
+          <div class="card dl">
+            <span class="torrent-title">Arrival.2016.BDRip</span>
+            <div class="dl-meta"><span>1 файл</span><span>·</span><span>4,6 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="btn-row"><button class="btn btn-sm btn-primary" data-sw="scr:an">Анализировать</button><button class="btn btn-sm" data-sw="scr:rm rm:raw">Удалить…</button></div>
+          </div>
+        </div>
+
+        <!-- аниме -->
+        <div class="pn" data-g="dl" data-id="anime">
+          <div class="card dl">
+            <div class="row-between"><span class="torrent-title">Overlord IV</span><span class="badge badge-info">Переупаковка выполняется</span></div>
+            <div class="bar"><i style="width:58%"></i></div>
+            <div class="hint">Готово 7 из 12 эпизодов. Список обновится при открытии страницы.</div>
+          </div>
+          <div class="card card-err dl">
+            <div class="row-between"><span class="torrent-title">Sousou no Frieren S01</span><span class="badge badge-err">Ошибка переупаковки</span></div>
+            <div class="bar err"><i style="width:75%"></i></div>
+            <div class="hint">Эпизод 10: mkvmerge завершился с ошибкой. Готовые эпизоды 1–9 будут пропущены при повторе.</div>
+            <div class="btn-row"><button class="btn btn-sm btn-primary">Повторить</button><button class="btn btn-sm" data-sw="scr:an">Анализ заново</button></div>
+          </div>
+          <div class="card dl">
+            <span class="torrent-title">Tate no Yuusha TV-4</span>
+            <div class="dl-meta"><span>12 эпизодов</span><span>·</span><span>3 группы озвучки</span><span>·</span><span>100%</span></div>
+            <div class="btn-row"><button class="btn btn-sm btn-primary" data-sw="scr:an">Анализировать</button><button class="btn btn-sm" data-sw="scr:rm rm:raw">Удалить…</button></div>
+          </div>
+          <div class="hint">Скрыто 5 уже переупакованных раздач — они в «Истории».</div>
+        </div>
+
+        <div class="pn" data-g="dl" data-id="err">
+          <div class="card card-err">
+            <div class="row-between"><span class="torrent-title">Список недоступен</span><span class="badge badge-err">Нет связи</span></div>
+            <div class="hint">Не удалось получить загрузки из qBittorrent: 192.168.1.10:8080 — соединение отклонено.</div>
+            <div class="btn-row"><button class="btn btn-sm btn-primary" data-sw="dl:series">Повторить</button><button class="btn btn-sm" data-sw="scr:ov">Открыть обзор</button></div>
+          </div>
+        </div>
+
+        <div class="pn" data-g="dl" data-id="empty">
+          <div class="card">
+            <span class="torrent-title">Загрузок для анализа нет</span>
+            <div class="hint">В категории «sonarr» пока нет загрузок. Подключение к qBittorrent работает.</div>
+            <button class="btn btn-sm" data-sw="dl:series">Вернуть список</button>
+          </div>
+        </div>
+      </div>
+      <div class="filterbar">
+        <div class="tabs">
+          <button class="tab-btn active" data-sw="dl:series">Сериалы</button>
+          <button class="tab-btn" data-sw="dl:movies">Фильмы</button>
+          <button class="tab-btn" data-sw="dl:anime">Аниме</button>
+        </div>
+      </div>
+      <div class="bottom-nav" data-nav="dl"></div>
+    </section>
+
+    <!-- ================= 3. АНАЛИЗ ================= -->
+    <section class="scr" data-g="scr" data-id="an">
+      <div class="appbar">
+        <button class="back" data-sw="scr:dl">‹ Загрузки</button>
+        <div class="ttl"><b>Анализ</b></div>
+      </div>
+      <div class="scr-body">
+        <div class="tabs">
+          <button class="tab-btn" data-sw="an:ok">1 · Получится</button>
+          <button class="tab-btn active" data-sw="an:warn">2 · Нестыковки</button>
+          <button class="tab-btn" data-sw="an:fail">3 · Отказ</button>
+        </div>
+
+        <div class="pn" data-g="an" data-id="ok">
+          <div class="card card-accent">
+            <div class="row-between"><span class="torrent-title">Stranger.Things.S05.1080p</span><span class="badge badge-ok">Получится</span></div>
+            <div class="hint">8 эпизодов подряд (E01–E08) без пропусков и конфликтов.</div>
+          </div>
+          <div data-plan="full"></div>
+          <div data-run></div>
+          <button class="btn" data-sw="an:warn">Уточнить название / сезон / паттерн</button>
+        </div>
+
+        <div class="pn on" data-g="an" data-id="warn">
+          <div class="card card-warn">
+            <div class="row-between"><span class="torrent-title">Stranger.Things.S05.1080p</span><span class="badge badge-warn">Нестыковки</span></div>
+            <div class="hint">Пропущен E04 · 2 видео на E01 · 1 нераспознанный файл.</div>
+          </div>
+          <div data-plan="gap"></div>
+          <div class="card">
+            <p class="section-title">Нестыковки (3)</p>
+            <div class="list-items">
+              <details class="item-row callout callout-warn" open>
+                <summary><span class="summary-chevron">E01 соответствует 2 видео — оставьте одно</span><span class="summary-sub">По умолчанию: Stranger.Things.S05E01.1080p.mkv</span></summary>
+                <div class="conflict-body">
+                  <div class="file-opt state-keep"><span class="role-note role-keep">✓ Выживет как S05E01.mkv</span><div class="item-path">Stranger.Things.S05E01.1080p.mkv</div><div class="chips"><button class="chip-btn selected">Основной</button><button class="chip-btn">Пропустить</button></div></div>
+                  <div class="file-opt state-skip"><span class="role-note role-skip">✕ Будет пропущен</span><div class="item-path">Stranger.Things.S05E01.sample.mkv</div><div class="chips"><button class="chip-btn">Основной</button><button class="chip-btn selected">Пропустить</button></div></div>
+                </div>
+              </details>
+              <details class="item-row callout callout-warn">
+                <summary><span class="summary-chevron">E04 — пропуск серии в раздаче</span></summary>
+                <div class="conflict-body"><div class="hint">Найдены E01–E03 и E05–E08; при подтверждении E04 будет пропущена.</div></div>
+              </details>
+              <details class="item-row callout callout-err">
+                <summary><span class="summary-chevron">Не распознан — видеофайл вне шаблона</span></summary>
+                <div class="conflict-body"><div class="item-path">Bonus_Cast_Interview.mkv</div><div class="hint">Не попадёт в план; будет пропущен.</div></div>
+              </details>
+            </div>
+          </div>
+          <div class="card">
+            <p class="section-title">Ручная правка</p>
+            <div class="mono-block"><div class="hint">Пример файла из раздачи (под него пишем паттерн):</div><div>Stranger.Things.S05E01.1080p.mkv</div></div>
+            <div class="edit-box">
+              <div class="field">
+                <label>✎ Название</label>
+                <input type="text" value="Stranger Things" />
+                <div class="btn-row"><button class="btn btn-sm" data-sw="an:lookup">Подобрать название</button></div>
+              </div>
+              <div class="field"><label>✎ Сезон</label><input type="text" value="05" /></div>
+              <div class="field"><label>✎ Паттерн разбора (обязательно %e для серии)</label><input class="mono" type="text" value="%t.S%sE%e.%*" /></div>
+              <div class="ph-grid">
+                <div><code>%t</code> название</div>
+                <div><code>%s</code> сезон</div>
+                <div><code>%e</code> номер серии</div>
+                <div><code>%v</code> версия / качество</div>
+                <div><code>%*</code> пропуск текста</div>
+              </div>
+              <button class="btn">Пересчитать анализ</button>
+            </div>
+            <div class="hint">Полная версия экрана (группы, снимок для агента) — в series-analysis.html.</div>
+          </div>
+          <div data-run="partial"></div>
+        </div>
+
+        <div class="pn" data-g="an" data-id="lookup">
+          <div class="card">
+            <p class="section-title">Подобрать название · внешний поиск</p>
+            <div class="hint">Поиск запущен вами по кнопке. Ничего не применится, пока вы не выберете вариант.</div>
+            <div class="lookup-item"><span><b>Stranger Things</b> (2016) · сериал</span><button class="btn btn-sm" data-sw="an:warn">Подставить</button></div>
+            <div class="lookup-item"><span><b>Stranger Things: Tales from ’85</b> (2026) · анимация</span><button class="btn btn-sm" data-sw="an:warn">Подставить</button></div>
+            <div class="hint">Выбранное название попадёт в поле «Название» и пересчитает предпросмотр. Его можно поправить вручную.</div>
+            <button class="btn" data-sw="an:warn">Оставить прежнее</button>
+          </div>
+          <div class="card card-warn"><div class="hint"><b>Если поиск не сработал</b> (не настроен, превышено время, защита от ботов) — здесь будет короткое пояснение, а название останется как есть.</div></div>
+        </div>
+
+        <div class="pn" data-g="an" data-id="fail">
+          <div class="card card-err">
+            <div class="row-between"><span class="torrent-title">Some.Show.2025.WEB-DL</span><span class="badge badge-err">Не распознано</span></div>
+            <div class="hint">Ни одна стратегия разбора не подошла к именам файлов.</div>
+          </div>
+          <div class="card">
+            <p class="section-title">Снимок раздачи для агента</p>
+            <div class="hint">Имя торрента, относительные пути файлов и правила разбора (без секретов) — для подбора шаблона.</div>
+            <button class="btn btn-primary">Скачать снимок раздачи</button>
+          </div>
+          <div class="card">
+            <p class="section-title">Ручная правка</p>
+            <div class="mono-block"><div class="hint">Пример файла из раздачи (под него пишем паттерн):</div><div>Some.Show - 1x01 - Pilot [WEB-DL].mkv</div></div>
+            <div class="edit-box">
+              <div class="meta-grid">
+                <div class="field"><label>✎ Название</label><input type="text" placeholder="Some Show" /></div>
+                <div class="field"><label>✎ Сезон</label><input type="text" value="01" /></div>
+              </div>
+              <div class="field"><label>✎ Паттерн разбора (обязательно %e для серии)</label><input class="mono" type="text" value="%t - %sx%e - %*" /></div>
+              <div class="ph-grid">
+                <div><code>%t</code> название</div>
+                <div><code>%s</code> сезон</div>
+                <div><code>%e</code> номер серии</div>
+                <div><code>%v</code> версия / качество</div>
+                <div><code>%*</code> пропуск текста</div>
+              </div>
+              <button class="btn">Пересчитать анализ</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 4. РЕЗУЛЬТАТ (DryRun и применение — одинаковые блоки) ================= -->
+    <section class="scr" data-g="scr" data-id="rs">
+      <div class="appbar">
+        <button class="back" data-back="rs" data-sw="scr:an">‹ Назад</button>
+        <div class="ttl"><b>Результат</b></div>
+      </div>
+      <div class="scr-body">
+        <div class="pn on" data-g="rs" data-id="dry">
+          <div class="card card-warn">
+            <div class="row-between"><span class="torrent-title">Пробный запуск</span><span class="badge badge-warn">Ничего не изменено</span></div>
+            <div class="hint">Так выглядел бы результат. qBittorrent, диск и история не тронуты.</div>
+          </div>
+          <div data-plan="gap"></div>
+          <div class="actions">
+            <button class="btn btn-primary" data-sw="rs:done">Применить</button>
+            <button class="btn" data-back="rs" data-sw="scr:an">Назад</button>
+          </div>
+        </div>
+
+        <div class="pn" data-g="rs" data-id="done">
+          <div class="card card-accent">
+            <div class="row-between"><span class="torrent-title">Готово</span><span class="badge badge-ok">Применено</span></div>
+            <div class="hint">Файлы переименованы, загрузка перенесена в категорию «series» и сохранена в истории.</div>
+          </div>
+          <div data-plan="gap"></div>
+          <div class="actions">
+            <button class="btn btn-primary" data-sw="scr:cd">Открыть в истории</button>
+            <button class="btn" data-sw="scr:dl">К загрузкам</button>
+          </div>
+          <div class="hint">Для аниме с переупаковкой вместо «Готово» — «Запущено в фоне»; прогресс виден в «Загрузки → Аниме».</div>
+        </div>
+
+        <div class="pn" data-g="rs" data-id="stale">
+          <div class="card card-err">
+            <div class="row-between"><span class="torrent-title">Применение остановлено</span><span class="badge badge-err">Файлы изменились</span></div>
+            <div class="hint">С момента анализа в загрузке появился новый файл. Чтобы не испортить результат, повторите анализ.</div>
+          </div>
+          <div class="actions"><button class="btn btn-primary" data-sw="scr:an">Повторить анализ</button><button class="btn" data-sw="scr:dl">К загрузкам</button></div>
+        </div>
+
+        <div class="pn" data-g="rs" data-id="part">
+          <div class="card card-warn">
+            <div class="row-between"><span class="torrent-title">Выполнено частично</span><span class="badge badge-warn">5 из 7</span></div>
+            <div class="hint">Переименование остановилось на E06: qBittorrent вернул ошибку. Категория не менялась.</div>
+          </div>
+          <div class="card">
+            <p class="section-title">Что уже сделано</p>
+            <ul class="plain"><li>E01–E05 переименованы</li><li>E06–E08 — не тронуты</li><li>Запись в истории — не создана</li></ul>
+          </div>
+          <div class="actions"><button class="btn btn-primary">Повторить</button><button class="btn" data-sw="scr:an">Повторить анализ</button></div>
+        </div>
+
+        <div class="demo-bar">Исход (для мокапа):
+          <button class="chip-btn active" data-sw="rs:dry">DryRun</button>
+          <button class="chip-btn" data-sw="rs:done">Готово</button>
+          <button class="chip-btn" data-sw="rs:stale">Файлы изменились</button>
+          <button class="chip-btn" data-sw="rs:part">Частично</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 5. ИСТОРИЯ ================= -->
+    <section class="scr" data-g="scr" data-id="hi">
+      <div class="appbar">
+        <div class="ttl"><b>История</b><span>завершённые обогащения</span></div>
+      </div>
+      <div class="scr-body">
+        <div class="pn on" data-g="hi" data-id="series">
+          <button class="row-link" data-sw="scr:cd"><span><b>Stranger Things · S05</b><small>12 дек, 22:10 · series</small></span><span class="chev">›</span></button>
+          <button class="row-link" data-sw="scr:cd"><span><b>The Bear · S03</b><small>9 дек, 19:42 · series</small></span><span class="chev">›</span></button>
+          <button class="row-link" data-sw="scr:cd"><span><b>Severance · S02</b><small>28 ноя, 21:05 · series</small></span><span class="chev">›</span></button>
+        </div>
+        <div class="pn" data-g="hi" data-id="movies">
+          <button class="row-link" data-sw="scr:cd"><span><b>Blade Runner 2049 (2017)</b><small>3 дек, 20:15 · movie</small></span><span class="chev">›</span></button>
+          <button class="row-link" data-sw="scr:cd"><span><b>Interstellar (2014)</b><small>21 ноя, 23:01 · movie</small></span><span class="chev">›</span></button>
+        </div>
+        <div class="pn" data-g="hi" data-id="anime">
+          <p class="section-title">flat-rename</p>
+          <button class="row-link" data-sw="scr:cd"><span><b>Cowboy Bebop</b><small>5 дек · файлы остались в раздаче</small></span><span class="chev">›</span></button>
+          <p class="section-title">Переупаковка (remux)</p>
+          <button class="row-link" data-sw="scr:cd cd:remux"><span><b>Tate no Yuusha · S03</b><small>1 дек · 12 эпизодов · тег zamazano</small></span><span class="chev">›</span></button>
+        </div>
+      </div>
+      <div class="filterbar">
+        <div class="tabs">
+          <button class="tab-btn active" data-sw="hi:series">Сериалы</button>
+          <button class="tab-btn" data-sw="hi:movies">Фильмы</button>
+          <button class="tab-btn" data-sw="hi:anime">Аниме</button>
+        </div>
+      </div>
+      <div class="bottom-nav" data-nav="hi"></div>
+    </section>
+
+    <!-- ================= 6. ПОТЕРЯШКИ ================= -->
+    <section class="scr" data-g="scr" data-id="or">
+      <div class="appbar">
+        <div class="ttl"><b>Потеряшки</b><span>в истории есть, в qBittorrent нет</span></div>
+      </div>
+      <div class="scr-body">
+        <div class="card">
+          <div class="row-between"><span class="hint">Проверено 10 минут назад</span><button class="btn btn-sm">Проверить сейчас</button></div>
+          <div class="hint">Автоматически ничего не удаляется: запись остаётся здесь, пока вы её не очистите.</div>
+        </div>
+        <div class="card dl">
+          <div class="row-between"><span class="torrent-title">Dark · S01</span><span class="badge">сериал</span></div>
+          <div class="hint">На диске остались файлы приложения: .nfo, постер.</div>
+          <button class="btn btn-sm" data-sw="scr:rm rm:orf">Удалить остатки и историю…</button>
+        </div>
+        <div class="card dl">
+          <div class="row-between"><span class="torrent-title">Mushishi · S01</span><span class="badge badge-info">Переупаковка</span></div>
+          <div class="hint">Готовые MKV в медиатеке: 26 эпизодов. Исходной раздачи в qBittorrent нет.</div>
+          <button class="btn btn-sm" data-sw="scr:rm rm:orx">Удалить переупаковку и историю…</button>
+        </div>
+        <div class="card dl">
+          <div class="row-between"><span class="torrent-title">Old.Movie.1999</span><span class="badge">фильм</span></div>
+          <div class="hint">Файлов приложения на диске нет — осталась только запись в истории.</div>
+          <button class="btn btn-sm" data-sw="scr:rm rm:orh">Удалить из истории…</button>
+        </div>
+      </div>
+      <div class="bottom-nav" data-nav="or"></div>
+    </section>
+
+    <!-- ================= 7. КАРТОЧКА ЗАПИСИ ИСТОРИИ ================= -->
+    <section class="scr" data-g="scr" data-id="cd">
+      <div class="appbar">
+        <button class="back" data-sw="scr:hi">‹ История</button>
+        <div class="ttl"><b>Stranger Things · S05</b><span>Сериал</span></div>
+      </div>
+      <div class="scr-body">
+        <div class="card">
+          <div class="meta-grid">
+            <div class="meta-box"><div class="meta-label">Обработано</div><div class="meta-val">12 дек, 22:10</div></div>
+            <div class="meta-box"><div class="meta-label">Категория</div><div class="meta-val mono">series</div></div>
+            <div class="meta-box"><div class="meta-label">Серий</div><div class="meta-val">7</div></div>
+            <div class="meta-box"><div class="meta-label">Паттерн</div><div class="meta-val mono">%t.S%sE%e.%*</div></div>
+          </div>
+          <div class="mono-block"><div class="hint">Каталог:</div><div>/media/series/Stranger Things/</div></div>
+        </div>
+        <p class="section-title">Действия</p>
+        <button class="row-link" data-sw="scr:ed"><span><b>Исправить название или паттерн</b><small>с проверкой результата перед применением</small></span><span class="chev">›</span></button>
+        <div class="card">
+          <div class="field">
+            <label>Постер по ссылке</label>
+            <input type="url" placeholder="https://example.com/poster.jpg" />
+            <div class="hint">Скачивается файлом в каталог загрузки (при обновлении заменяет прежний).</div>
+          </div>
+          <button class="btn btn-sm">Скачать постер</button>
+        </div>
+        <div class="card">
+          <div class="row-between"><span><b>nfo-файл</b></span><span class="badge">недоступно</span></div>
+          <div class="hint">Доступно только для сериала или аниме с ровно одной серией (создание / обновление / удаление прямо отсюда).</div>
+        </div>
+        <button class="row-link"><span><b>Скачать полный отчёт</b><small>все пары «было → стало» и пути</small></span><span class="chev">⤓</span></button>
+
+        <p class="section-title">Удаление</p>
+        <div class="pn on" data-g="cx" data-id="std">
+          <button class="row-link danger" data-sw="scr:rm rm:del"><span><b>Удалить…</b><small>загрузка с файлами и карточка в истории</small></span><span class="chev">›</span></button>
+        </div>
+        <div class="pn" data-g="cx" data-id="remux">
+          <button class="row-link danger" data-sw="scr:rm rm:rall"><span><b>Удалить всё…</b><small>переупакованные файлы и исходная раздача</small></span><span class="chev">›</span></button>
+          <button class="row-link danger" data-sw="scr:rm rm:ronly"><span><b>Удалить только переупакованные файлы…</b><small>раздача остаётся в «ani-raw»</small></span><span class="chev">›</span></button>
+        </div>
+        <button class="row-link" data-sw="scr:rm rm:forget"><span><b>Забыть…</b><small>убрать только карточку, файлы не трогать</small></span><span class="chev">›</span></button>
+        <div class="hint">Если загрузки уже нет в qBittorrent или он недоступен, действия над файлами блокируются с пояснением; «Забыть» остаётся доступным.</div>
+        <div class="demo-bar">Тип записи (для мокапа):
+          <button class="chip-btn active" data-sw="cx:std">Обычная</button>
+          <button class="chip-btn" data-sw="cx:remux">Аниме remux</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 8. ПРАВКА ПОСЛЕ ОБОГАЩЕНИЯ ================= -->
+    <section class="scr" data-g="scr" data-id="ed">
+      <div class="appbar">
+        <button class="back" data-sw="scr:cd">‹ Карточка</button>
+        <div class="ttl"><b>Исправить название</b><span>Stranger Things · S05</span></div>
+      </div>
+      <div class="scr-body">
+        <div class="mono-block"><div class="hint">Исходные имена (не меняются):</div><div>Stranger.Things.S05E01.1080p.mkv</div></div>
+        <div class="edit-box">
+          <div class="field">
+            <label>✎ Название</label><input type="text" value="Stranger Things (2016)" />
+            <div class="btn-row"><button class="btn btn-sm">Подобрать название</button></div>
+          </div>
+          <div class="meta-grid">
+            <div class="field"><label>✎ Сезон</label><input type="text" value="05" /></div>
+            <div class="field"><label>✎ Паттерн</label><input class="mono" type="text" value="%t.S%sE%e.%*" /></div>
+          </div>
+        </div>
+        <div class="hint">Если был nfo-файл, он будет создан заново под новое название.</div>
+        <div data-run="edit"></div>
+      </div>
+    </section>
+
+    <!-- ================= 9. ПОДТВЕРЖДЕНИЕ (одно действие — одна страница) ================= -->
+    <section class="scr" data-g="scr" data-id="rm">
+      <div class="appbar">
+        <button class="back" data-back="rm" data-sw="scr:cd">‹ Назад</button>
+        <div class="ttl"><b>Подтверждение</b><span>вернуться можно без последствий</span></div>
+      </div>
+      <div class="scr-body">
+        <div class="pn on" data-g="rm" data-id="del">
+          <div class="card card-err">
+            <span class="torrent-title">Удалить «Stranger Things · S05»?</span>
+            <ul class="plain"><li>загрузка и её файлы — из qBittorrent</li><li>файлы приложения: nfo, постер, пустой каталог</li><li>карточка — из истории</li></ul>
+            <div class="hint">Если что-то уже отсутствует, остальное всё равно будет убрано, вы увидите отчёт.</div>
+          </div>
+          <div class="actions"><button class="btn btn-danger">Удалить</button><button class="btn" data-back="rm" data-sw="scr:cd">Отмена</button></div>
+        </div>
+
+        <div class="pn" data-g="rm" data-id="forget">
+          <div class="card card-accent">
+            <span class="torrent-title">Забыть «Stranger Things · S05»?</span>
+            <ul class="plain"><li>карточка исчезнет из истории</li><li>qBittorrent и файлы на диске не затрагиваются</li></ul>
+            <div class="hint">Работает, даже если qBittorrent сейчас недоступен.</div>
+          </div>
+          <div class="actions"><button class="btn btn-primary">Забыть</button><button class="btn" data-back="rm" data-sw="scr:cd">Отмена</button></div>
+        </div>
+
+        <div class="pn" data-g="rm" data-id="rall">
+          <div class="card card-err">
+            <span class="torrent-title">Удалить всё: «Tate no Yuusha · S03»?</span>
+            <ul class="plain"><li>переупакованные MKV, постер и extra — из медиатеки</li><li>исходная раздача и её файлы — из qBittorrent</li><li>карточка — из истории</li></ul>
+          </div>
+          <div class="actions"><button class="btn btn-danger">Удалить всё</button><button class="btn" data-back="rm" data-sw="scr:cd">Отмена</button></div>
+        </div>
+
+        <div class="pn" data-g="rm" data-id="ronly">
+          <div class="card card-err">
+            <span class="torrent-title">Удалить переупакованные файлы: «Tate no Yuusha · S03»?</span>
+            <ul class="plain"><li>переупакованные MKV, постер и extra — из медиатеки</li><li>раздача остаётся в «ani-raw», тег zamazano снимется</li><li>карточка — из истории</li></ul>
+          </div>
+          <div class="actions"><button class="btn btn-danger">Удалить файлы</button><button class="btn" data-back="rm" data-sw="scr:cd">Отмена</button></div>
+        </div>
+
+        <div class="pn" data-g="rm" data-id="raw">
+          <div class="card card-err">
+            <span class="torrent-title">Удалить загрузку из qBittorrent?</span>
+            <ul class="plain"><li>загрузка и её файлы будут удалены</li><li>в истории её нет — анализ не выполнялся</li></ul>
+          </div>
+          <div class="actions"><button class="btn btn-danger">Удалить загрузку</button><button class="btn" data-back="rm" data-sw="scr:dl">Отмена</button></div>
+        </div>
+
+        <div class="pn" data-g="rm" data-id="orf">
+          <div class="card card-err">
+            <span class="torrent-title">Удалить остатки «Dark · S01» и историю?</span>
+            <ul class="plain"><li>.nfo, постер и пустой каталог — с диска</li><li>оставшиеся медиафайлы не затрагиваются</li><li>запись — из истории</li></ul>
+          </div>
+          <div class="actions"><button class="btn btn-danger">Удалить остатки и историю</button><button class="btn" data-back="rm" data-sw="scr:or">Отмена</button></div>
+        </div>
+
+        <div class="pn" data-g="rm" data-id="orx">
+          <div class="card card-err">
+            <span class="torrent-title">Удалить переупаковку «Mushishi · S01» и историю?</span>
+            <ul class="plain"><li>26 MKV, постер, extra, nfo и пустой каталог — из медиатеки</li><li>запись — из истории</li></ul>
+          </div>
+          <div class="actions"><button class="btn btn-danger">Удалить переупаковку и историю</button><button class="btn" data-back="rm" data-sw="scr:or">Отмена</button></div>
+        </div>
+
+        <div class="pn" data-g="rm" data-id="orh">
+          <div class="card card-accent">
+            <span class="torrent-title">Удалить «Old.Movie.1999» из истории?</span>
+            <ul class="plain"><li>файлов приложения на диске нет</li><li>убирается только зависшая запись</li></ul>
+          </div>
+          <div class="actions"><button class="btn btn-primary">Удалить из истории</button><button class="btn" data-back="rm" data-sw="scr:or">Отмена</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 10. ПЕРЕЗАГРУЗКА ================= -->
+    <section class="scr" data-g="scr" data-id="rd">
+      <div class="appbar">
+        <button class="back" data-sw="scr:dl">‹ Загрузки</button>
+        <div class="ttl"><b>Перезагрузка</b></div>
+      </div>
+      <div class="scr-body">
+        <div class="card card-warn">
+          <div class="row-between"><span class="torrent-title">Severance.S02.1080p</span><span class="badge badge-warn">Ручной выбор</span></div>
+          <div class="hint">Похоже на «Severance · S02» из истории. Загрузка завершена на 100%, прежней загрузки в qBittorrent нет (потеряшка).</div>
+        </div>
+        <div class="card">
+          <p class="section-title">Что изменилось</p>
+          <ul class="plain"><li>Файлов: 8 → 10 (+2 новых)</li><li>Изменился размер: 1 файл</li><li>Без изменений: 7 файлов</li></ul>
+        </div>
+        <div class="card">
+          <p class="section-title">Что сделать</p>
+          <div class="opt">
+            <b>Применить прежние исправления</b>
+            <div class="hint">Название, сезон и паттерн из истории.</div>
+            <div class="btn-row even"><button class="btn" data-sw="scr:rs rs:dry">Пробный запуск</button><button class="btn" data-sw="scr:rs rs:done">Применить</button></div>
+          </div>
+          <div class="opt">
+            <b>Разобрать как новую</b>
+            <div class="hint">Анализ с нуля, как для обычной загрузки.</div>
+            <button class="btn" data-sw="scr:an">Открыть анализ</button>
+          </div>
+          <div class="opt">
+            <b>Ничего не делать</b>
+            <div class="hint">Загрузка останется в списке.</div>
+            <button class="btn" data-sw="scr:dl">Отказаться</button>
+          </div>
+        </div>
+        <div class="hint">Режим «авто» в настройках выполняет первый вариант без вопросов, но только при подтверждённом сходстве файлов.</div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<script>
+  var last = {};
+  function show(group, id) {
+    document.querySelectorAll('[data-g="' + group + '"]').forEach(function (p) {
+      p.classList.toggle('on', p.dataset.id === id);
+    });
+    document.querySelectorAll('[data-sw]').forEach(function (b) {
+      var toks = b.dataset.sw.split(' ').filter(function (t) { return t.indexOf(group + ':') === 0; });
+      if (toks.length && (b.classList.contains('tab-btn') || b.classList.contains('chip-btn') || b.classList.contains('sb-btn') || b.classList.contains('bn'))) {
+        b.classList.toggle('active', toks[0] === group + ':' + id);
+      }
+    });
+  }
+  function currentScreen() { var s = document.querySelector('.scr.on'); return s ? s.dataset.id : null; }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-sw]');
+    if (!b || b.disabled) return;
+    var target = null;
+    var toks = b.dataset.sw.split(' ');
+    if (b.dataset.back && last[b.dataset.back]) target = 'scr:' + last[b.dataset.back];
+    var list = target ? [target] : toks;
+    list.forEach(function (t) {
+      var p = t.split(':');
+      if (p[0] === 'scr') {
+        var cur = currentScreen();
+        if (cur && cur !== p[1]) last[p[1]] = cur;
+      }
+      show(p[0], p[1]);
+    });
+  });
+
+  // общий блок плана: одинаков в анализе, пробном запуске, результате
+  function planHtml(kind) {
+    var mid = kind === 'gap'
+      ? '… распознано 7 серий (пропущен E04) …'
+      : '… ещё 6 серий подряд без пропусков …';
+    return '<div class="card"><p class="section-title">План обогащения</p>' +
+      '<div class="meta-grid">' +
+      '<div class="meta-box"><div class="meta-label">Название и сезон</div><div class="meta-val">Stranger Things · S05</div></div>' +
+      '<div class="meta-box"><div class="meta-label">Категория</div><div class="meta-val mono">sonarr&nbsp;→ <wbr>series</div></div>' +
+      '<div class="meta-box"><div class="meta-label">Переименований</div><div class="meta-val">' + (kind === 'gap' ? '7 файлов' : '8 файлов') + '</div></div>' +
+      '<div class="meta-box"><div class="meta-label">Паттерн</div><div class="meta-val mono">%t.S%sE%e.%*</div></div></div>' +
+      '<div class="mono-block"><div>Stranger Things - S05E01.mkv</div><div class="range-ellipsis">' + mid + '</div><div>Stranger Things - S05E08.mkv</div></div>' +
+      '</div>';
+  }
+  document.querySelectorAll('[data-plan]').forEach(function (el) { el.innerHTML = planHtml(el.dataset.plan); });
+
+  // перенос длинных имён и путей только по разделителям (не по буквам) и по стрелочке перехода
+  function addBreakPoints(root) {
+    root.querySelectorAll('.torrent-title, .item-path, .mono-block div, .meta-val.mono').forEach(function (el) {
+      if (el.children.length) return;
+      var txt = el.textContent;
+      if (!txt || txt.indexOf('→') !== -1) return;
+      el.innerHTML = txt
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/([._\-\/\\])/g, '$1<wbr>');
+    });
+  }
+  addBreakPoints(document);
+
+  // одинаковая пара запуска: DryRun или применить сразу
+  document.querySelectorAll('[data-run]').forEach(function (el) {
+    var kind = el.dataset.run;
+    var primary = kind === 'partial' ? 'Применить частичную сборку' : 'Применить';
+    el.innerHTML = '<div class="actions">' +
+      '<button class="btn" data-sw="scr:rs rs:dry">Пробный запуск (DryRun)</button>' +
+      '<button class="btn btn-primary" data-sw="scr:rs rs:done">' + primary + '</button>' +
+      '<div class="hint">Пробный запуск ничего не меняет. «Применить» выполняет план сразу.</div>' +
+      (kind === 'partial' ? '<button class="btn">Скачать снимок для агента</button>' : '') + '</div>';
+  });
+
+  // нижнее меню: четыре корневых раздела, одинаковое на всех корневых экранах (без живых счётчиков)
+  var items = [['ov', 'ⓘ', 'Обзор'], ['dl', '≡', 'Загрузки'], ['hi', '◷', 'История'], ['or', '⚑', 'Потеряшки']];
+  document.querySelectorAll('[data-nav]').forEach(function (nav) {
+    var cur = nav.dataset.nav;
+    items.forEach(function (it) {
+      var btn = document.createElement('button');
+      btn.className = 'bn' + (it[0] === cur ? ' active' : '');
+      btn.dataset.sw = 'scr:' + it[0];
+      btn.innerHTML = '<span class="ic">' + it[1] + '</span>' + it[2];
+      nav.appendChild(btn);
+    });
+  });
+</script>
+</body>
+</html>
