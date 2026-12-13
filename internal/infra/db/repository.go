@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"zamazka/internal/domain"
 )
@@ -211,7 +212,7 @@ func (r *Repository) SaveKino(ctx context.Context, k *domain.Kino) error {
 
 func (r *Repository) GetAnimeByHash(ctx context.Context, hash string) (*domain.Anime, error) {
 	query := `SELECT id, torrent_hash, title, season, detected_base, detected_parts, 
-	                 strategy, mode, processing_status, applied, orphaned, save_path, 
+	                 strategy, mode, processing_status, processing_error, applied, orphaned, save_path, 
 	                 target_path, voice_preference, subs_preference, created_at, updated_at 
 	          FROM anime WHERE torrent_hash = ?`
 
@@ -220,7 +221,7 @@ func (r *Repository) GetAnimeByHash(ctx context.Context, hash string) (*domain.A
 
 	err := r.store.QueryRowContext(ctx, query, hash).Scan(
 		&a.ID, &a.TorrentHash, &a.Title, &a.Season, &a.DetectedBase, &partsJSON,
-		&a.Strategy, &a.Mode, &a.ProcessingStatus, &a.Applied, &a.Orphaned, &a.SavePath,
+		&a.Strategy, &a.Mode, &a.ProcessingStatus, &a.ProcessingError, &a.Applied, &a.Orphaned, &a.SavePath,
 		&a.TargetPath, &a.VoicePreference, &a.SubsPreference, &a.CreatedAt, &a.UpdatedAt,
 	)
 	if err != nil {
@@ -239,7 +240,7 @@ func (r *Repository) GetAnimeByHash(ctx context.Context, hash string) (*domain.A
 
 func (r *Repository) FindAnimeByPath(ctx context.Context, savePath string) (*domain.Anime, error) {
 	query := `SELECT id, torrent_hash, title, season, detected_base, detected_parts, 
-	                 strategy, mode, processing_status, applied, orphaned, save_path, 
+	                 strategy, mode, processing_status, processing_error, applied, orphaned, save_path, 
 	                 target_path, voice_preference, subs_preference, created_at, updated_at 
 	          FROM anime WHERE save_path = ? AND orphaned = 0`
 
@@ -248,7 +249,7 @@ func (r *Repository) FindAnimeByPath(ctx context.Context, savePath string) (*dom
 
 	err := r.store.QueryRowContext(ctx, query, savePath).Scan(
 		&a.ID, &a.TorrentHash, &a.Title, &a.Season, &a.DetectedBase, &partsJSON,
-		&a.Strategy, &a.Mode, &a.ProcessingStatus, &a.Applied, &a.Orphaned, &a.SavePath,
+		&a.Strategy, &a.Mode, &a.ProcessingStatus, &a.ProcessingError, &a.Applied, &a.Orphaned, &a.SavePath,
 		&a.TargetPath, &a.VoicePreference, &a.SubsPreference, &a.CreatedAt, &a.UpdatedAt,
 	)
 	if err != nil {
@@ -273,9 +274,9 @@ func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
 
 	query := `INSERT INTO anime (
 		id, torrent_hash, title, season, detected_base, detected_parts, 
-		strategy, mode, processing_status, applied, orphaned, save_path, 
+		strategy, mode, processing_status, processing_error, applied, orphaned, save_path, 
 		target_path, voice_preference, subs_preference, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 	ON CONFLICT(torrent_hash) DO UPDATE SET
 		title = excluded.title,
 		season = excluded.season,
@@ -284,6 +285,7 @@ func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
 		strategy = excluded.strategy,
 		mode = excluded.mode,
 		processing_status = excluded.processing_status,
+		processing_error = excluded.processing_error,
 		applied = excluded.applied,
 		orphaned = excluded.orphaned,
 		save_path = excluded.save_path,
@@ -294,7 +296,7 @@ func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
 
 	_, err = r.store.ExecContext(ctx, query,
 		a.ID, a.TorrentHash, a.Title, a.Season, a.DetectedBase, string(partsBytes),
-		a.Strategy, a.Mode, a.ProcessingStatus, a.Applied, a.Orphaned, a.SavePath,
+		a.Strategy, a.Mode, a.ProcessingStatus, a.ProcessingError, a.Applied, a.Orphaned, a.SavePath,
 		a.TargetPath, a.VoicePreference, a.SubsPreference,
 	)
 	if err != nil {
@@ -309,6 +311,67 @@ func (r *Repository) UpdateAnimeStatus(ctx context.Context, id, status string) e
 	_, err := r.store.ExecContext(ctx, query, status, id)
 	if err != nil {
 		return fmt.Errorf("failed to update anime status: %w", err)
+	}
+	return nil
+}
+
+// ListAnimeStatesByHashes возвращает статусы фоновой переупаковки аниме для указанных хешей.
+func (r *Repository) ListAnimeStatesByHashes(ctx context.Context, hashes []string) (map[string]domain.AnimeHistoryState, error) {
+	states := make(map[string]domain.AnimeHistoryState)
+	if len(hashes) == 0 {
+		return states, nil
+	}
+
+	placeholders := make([]string, len(hashes))
+	args := make([]any, len(hashes))
+	for i, h := range hashes {
+		placeholders[i] = "?"
+		args[i] = h
+	}
+
+	query := fmt.Sprintf(
+		`SELECT torrent_hash, processing_status, processing_error, applied FROM anime WHERE torrent_hash IN (%s)`,
+		strings.Join(placeholders, ", "),
+	)
+
+	rows, err := r.store.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list anime states by hashes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var st domain.AnimeHistoryState
+		var status string
+		if err := rows.Scan(&st.TorrentHash, &status, &st.ProcessingError, &st.Applied); err != nil {
+			return nil, fmt.Errorf("failed to scan anime state: %w", err)
+		}
+		st.ProcessingStatus = domain.AnimeProcessingStatus(status)
+		states[st.TorrentHash] = st
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate anime states: %w", err)
+	}
+
+	return states, nil
+}
+
+// DeletePendingByHash удаляет незавершённую (applied = 0) запись попытки по типу контента и хешу.
+func (r *Repository) DeletePendingByHash(ctx context.Context, contentType domain.DownloadCategory, hash string) error {
+	var query string
+	switch contentType {
+	case domain.CategorySerial:
+		query = `DELETE FROM serial WHERE torrent_hash = ? AND applied = 0`
+	case domain.CategoryKino:
+		query = `DELETE FROM kino WHERE torrent_hash = ? AND applied = 0`
+	case domain.CategoryAnime:
+		query = `DELETE FROM anime WHERE torrent_hash = ? AND applied = 0`
+	default:
+		return fmt.Errorf("unsupported content type %q", contentType)
+	}
+
+	if _, err := r.store.ExecContext(ctx, query, hash); err != nil {
+		return fmt.Errorf("failed to delete pending %s record: %w", contentType, err)
 	}
 	return nil
 }

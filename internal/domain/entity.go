@@ -45,6 +45,7 @@ type Anime struct {
 	Strategy         string // "remux" | "flat_rename"
 	Mode             string // "auto" | "manual"
 	ProcessingStatus string // "idle" | "processing" | "completed" | "failed"
+	ProcessingError  string
 	Applied          bool
 	Orphaned         bool
 	SavePath         string

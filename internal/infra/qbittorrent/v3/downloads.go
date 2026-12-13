@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
@@ -19,10 +20,10 @@ func (c *client) GetDownloads(ctx context.Context, category string) ([]qbtypes.D
 		params.Add("category", category)
 	}
 
-	for attempt := range c.config.MaxRetries {
+	attempts := max(1, c.config.MaxRetries)
+	for attempt := range attempts {
 		downloads, err := c.getDownloadsAttempt(ctx, params)
 		if err == nil {
-			c.logger.Warn("failed to fetch downloads", "error", err, "category", category)
 			return downloads, nil
 		}
 
@@ -31,7 +32,7 @@ func (c *client) GetDownloads(ctx context.Context, category string) ([]qbtypes.D
 			return nil, err
 		}
 
-		if attempt == c.config.MaxRetries-1 {
+		if attempt == attempts-1 {
 			return nil, err
 		}
 
@@ -42,7 +43,7 @@ func (c *client) GetDownloads(ctx context.Context, category string) ([]qbtypes.D
 		}
 	}
 
-	return nil, fmt.Errorf("failed to get downloads after %d attempts", c.config.MaxRetries)
+	return nil, fmt.Errorf("failed to get downloads after %d attempts", attempts)
 }
 
 func (c *client) getDownloadsAttempt(ctx context.Context, params url.Values) ([]qbtypes.Download, error) {
@@ -66,7 +67,7 @@ func (c *client) getDownloadsAttempt(ctx context.Context, params url.Values) ([]
 		c.logger.Debug(
 			"qBittorrent API error response",
 			"status_code", resp.StatusCode,
-			"body_preview", string(body)[:200],
+			"body_preview", string(body[:min(len(body), 200)]),
 			"url", "/api/v2/torrents/info",
 		)
 		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
@@ -113,12 +114,12 @@ func (c *client) GetProperties(ctx context.Context, hash string) (*qbtypes.Prope
 
 func (c *client) Delete(ctx context.Context, hash string, deleteFiles bool) error {
 	c.logger.Debug("deleting download task", "hash", hash)
-	params := url.Values{
+	form := url.Values{
 		"hashes":      []string{hash},
 		"deleteFiles": []string{fmt.Sprintf("%t", deleteFiles)},
 	}
 
-	resp, err := c.doRequest(ctx, "POST", "/api/v2/torrents/delete", nil, params)
+	resp, err := c.doRequest(ctx, "POST", "/api/v2/torrents/delete", strings.NewReader(form.Encode()), nil)
 	if err != nil {
 		c.logger.Error("failed delete download", "hash", hash, "err", err)
 		return err

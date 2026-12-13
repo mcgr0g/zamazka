@@ -50,6 +50,7 @@ CREATE TABLE anime (
     strategy TEXT NOT NULL CHECK(strategy IN ('remux', 'flat_rename')),
     mode TEXT NOT NULL CHECK(mode IN ('auto', 'manual')),
     processing_status TEXT NOT NULL DEFAULT 'idle' CHECK(processing_status IN ('idle', 'processing', 'completed', 'failed')),
+    processing_error TEXT NOT NULL DEFAULT '',
     applied BOOLEAN NOT NULL DEFAULT 0,
     orphaned BOOLEAN NOT NULL DEFAULT 0,
     save_path TEXT NOT NULL,             -- Исходный каталог загрузки в qBit

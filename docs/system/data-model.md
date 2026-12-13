@@ -14,7 +14,7 @@
 |---|---|---|
 | `serial` | `id`, `torrent_hash` (UNIQUE), `title`, `detected_base`, `detected_parts`, `custom_pattern`, `poster_url`, `mode`, `applied`, `orphaned`, `save_path`, `created_at`, `updated_at` | `idx_serial_applied_title`, `idx_serial_torrent_hash`, `idx_serial_orphaned` (`WHERE orphaned = 1`), `idx_serial_orphaned_path` (`WHERE orphaned = 0`) |
 | `kino` | `id`, `torrent_hash` (UNIQUE), `title`, `year`, `detected_base`, `detected_parts`, `poster_url`, `mode`, `applied`, `orphaned`, `save_path`, `created_at`, `updated_at` | `idx_kino_applied_title`, `idx_kino_torrent_hash`, `idx_kino_orphaned` (`WHERE orphaned = 1`), `idx_kino_orphaned_path` (`WHERE orphaned = 0`) |
-| `anime` | `id`, `torrent_hash` (UNIQUE), `title`, `season`, `detected_base`, `detected_parts`, `strategy`, `mode`, `processing_status`, `applied`, `orphaned`, `save_path`, `target_path`, `voice_preference`, `subs_preference`, `created_at`, `updated_at` | `idx_anime_hash`, `idx_anime_orphaned_path` (`WHERE orphaned = 0`) |
+| `anime` | `id`, `torrent_hash` (UNIQUE), `title`, `season`, `detected_base`, `detected_parts`, `strategy`, `mode`, `processing_status`, `processing_error`, `applied`, `orphaned`, `save_path`, `target_path`, `voice_preference`, `subs_preference`, `created_at`, `updated_at` | `idx_anime_hash`, `idx_anime_orphaned_path` (`WHERE orphaned = 0`) |
 
 Хеш загрузки (`torrent_hash`) уникален в каждой таблице. `detected_parts` хранится как плоский JSON-массив строк в текстовом поле и сериализуется/десериализуется репозиторием. Ограничения `CHECK` контролируют допустимые значения `mode` (`auto`, `manual`), `strategy` (`remux`, `flat_rename`) и `processing_status` (`idle`, `processing`, `completed`, `failed`).
 
@@ -29,6 +29,7 @@
 - **`save_path`**: исходный каталог загрузки в qBittorrent; используется для сопоставления перезагруженных раздач и поиска остатков на диске.
 - **`strategy`** (`anime`): применённая стратегия обработки аниме (`flat_rename` или `remux`).
 - **`processing_status`** (`anime`): состояние обработки/переупаковки (`idle`, `processing`, `completed`, `failed`).
+- **`processing_error`** (`anime`): текст причины последнего сбоя фоновой переупаковки (по умолчанию пустая строка).
 - **`target_path`** (`anime`): каталог готовых файлов `remux` (по актуальным требованиям [anime-processing](../specs/anime-processing/requirements.md) определяется по пути целевой категории qBittorrent).
 - **`season`, `voice_preference`, `subs_preference`** (`anime`): унаследованные поля, помеченные в `001_init.up.sql` к удалению/пересмотру. Одиночные строковые поля `voice_preference` и `subs_preference` не позволяют сохранить упорядоченный список нескольких выбранных групп озвучки и субтитров, требуемый в [anime-analysis](../specs/anime-analysis/requirements.md), [anime-processing](../specs/anime-processing/requirements.md) и [redownload](../specs/redownload/requirements.md); при проектировании этих спецификаций они подлежат замене на структуру упорядоченного списка групп.
 

@@ -10,6 +10,7 @@ type Download struct {
 	NumFiles int     `json:"num_files"`
 	State    string  `json:"state"`
 	Progress float64 `json:"progress"`
+	Tags     string  `json:"tags"`
 }
 
 // File представляет файл внутри загрузки
