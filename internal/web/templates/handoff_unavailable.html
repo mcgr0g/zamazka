@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.HeaderTitle}} — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Назад</a>
+        <h1 class="title is-4 mb-0">{{.HeaderTitle}}</h1>
+      </header>
+
+      <section class="box">
+        <h2 class="title is-5">{{.Heading}}</h2>
+        <p class="mb-4">{{.Message}}</p>
+        {{- if .DetailValue}}
+        <p class="is-size-7 has-text-grey mb-4">{{.DetailLabel}}: {{.DetailValue}}</p>
+        {{- end}}
+        <a class="button is-light is-fullwidth" href="{{.BackURL}}">Вернуться к загрузкам</a>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

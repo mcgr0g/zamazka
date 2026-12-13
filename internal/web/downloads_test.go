@@ -1,0 +1,421 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/PuerkitoBio/goquery"
+	"github.com/stretchr/testify/require"
+
+	"zamazka/internal/domain"
+	"zamazka/internal/usecase/downloads"
+)
+
+type stubDownloadsService struct {
+	listFn      func(ctx context.Context, contentType domain.DownloadCategory) ([]downloads.Item, error)
+	candidateFn func(ctx context.Context, contentType domain.DownloadCategory, hash string) (downloads.Item, error)
+	deleteFn    func(ctx context.Context, contentType domain.DownloadCategory, hash string) error
+
+	deleteCalls []string
+}
+
+func (s *stubDownloadsService) List(ctx context.Context, contentType domain.DownloadCategory) ([]downloads.Item, error) {
+	if s.listFn != nil {
+		return s.listFn(ctx, contentType)
+	}
+	return []downloads.Item{}, nil
+}
+
+func (s *stubDownloadsService) GetDeleteCandidate(ctx context.Context, contentType domain.DownloadCategory, hash string) (downloads.Item, error) {
+	if s.candidateFn != nil {
+		return s.candidateFn(ctx, contentType, hash)
+	}
+	return downloads.Item{}, downloads.ErrDownloadNotFound
+}
+
+func (s *stubDownloadsService) Delete(ctx context.Context, contentType domain.DownloadCategory, hash string) error {
+	s.deleteCalls = append(s.deleteCalls, string(contentType)+":"+hash)
+	if s.deleteFn != nil {
+		return s.deleteFn(ctx, contentType, hash)
+	}
+	return nil
+}
+
+func doPostForm(t *testing.T, handler http.Handler, target string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestDownloadsListTypesEmptyAndPrefixLinks(t *testing.T) {
+	for _, base := range []struct {
+		raw    string
+		prefix string
+	}{
+		{raw: "/", prefix: ""},
+		{raw: "/zamazka", prefix: "/zamazka"},
+	} {
+		t.Run("base="+base.raw, func(t *testing.T) {
+			var gotTypes []domain.DownloadCategory
+			svc := &stubDownloadsService{
+				listFn: func(_ context.Context, ct domain.DownloadCategory) ([]downloads.Item, error) {
+					gotTypes = append(gotTypes, ct)
+					switch ct {
+					case domain.CategorySerial:
+						return []downloads.Item{
+							{
+								Hash:        "ser-1",
+								Name:        "Severance.S02.1080p",
+								ContentType: domain.CategorySerial,
+								Size:        2 * 1024 * 1024 * 1024,
+								NumFiles:    10,
+								State:       "uploading",
+								Progress:    1,
+								CanAnalyze:  true,
+								CanDelete:   true,
+							},
+						}, nil
+					case domain.CategoryKino:
+						return []downloads.Item{}, nil
+					case domain.CategoryAnime:
+						return []downloads.Item{
+							{
+								Hash:        "ani-proc",
+								Name:        "Frieren [Processing]",
+								ContentType: domain.CategoryAnime,
+								Size:        1024 * 1024,
+								NumFiles:    12,
+								Progress:    1,
+								AnimeStatus: domain.StatusProcessing,
+								CanAnalyze:  false,
+								CanRetry:    false,
+								CanDelete:   false,
+							},
+							{
+								Hash:            "ani-fail",
+								Name:            "Chainsaw Man [Failed]",
+								ContentType:     domain.CategoryAnime,
+								Size:            512 * 1024,
+								NumFiles:        8,
+								Progress:        1,
+								AnimeStatus:     domain.StatusFailed,
+								ProcessingError: "mkvmerge: disk full",
+								CanAnalyze:      true,
+								CanRetry:        true,
+								CanDelete:       true,
+							},
+							{
+								Hash:        "ani-ready",
+								Name:        "Dandadan [Ready]",
+								ContentType: domain.CategoryAnime,
+								Size:        3 * 1024 * 1024,
+								NumFiles:    12,
+								Progress:    0.75,
+								CanAnalyze:  true,
+								CanDelete:   true,
+							},
+						}, nil
+					default:
+						return nil, downloads.ErrInvalidContentType
+					}
+				},
+			}
+
+			handler, err := NewHandler(base.raw, Dependencies{
+				Overview:  sampleWelcomeInfo(),
+				Downloads: svc,
+			})
+			require.NoError(t, err)
+
+			// 1. По умолчанию (без ?type) открываются сериалы.
+			rec := doWelcomeRequest(t, handler, http.MethodGet, base.prefix+"/downloads")
+			require.Equal(t, http.StatusOK, rec.Code)
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(rec.Body.String()))
+			require.NoError(t, err)
+			require.Zero(t, doc.Find("script").Length())
+			require.Contains(t, rec.Body.String(), "Severance.S02.1080p")
+			require.Contains(t, rec.Body.String(), "2.0 ГБ")
+			require.Equal(t, 1, doc.Find(`a[href="`+base.prefix+`/analysis?hash=ser-1&type=serial"]`).Length())
+			require.Equal(t, 1, doc.Find(`a[href="`+base.prefix+`/downloads/delete?hash=ser-1&type=serial"]`).Length())
+
+			// Фильтр типа контента внизу + нижнее меню без счётчиков.
+			tabs := doc.Find(`nav[aria-label="Тип контента"] a`)
+			require.Equal(t, 3, tabs.Length())
+			require.Equal(t, "Сериалы", strings.TrimSpace(tabs.Eq(0).Text()))
+			require.Equal(t, "Фильмы", strings.TrimSpace(tabs.Eq(1).Text()))
+			require.Equal(t, "Аниме", strings.TrimSpace(tabs.Eq(2).Text()))
+			hrefMovies, _ := tabs.Eq(1).Attr("href")
+			require.Equal(t, base.prefix+"/downloads?type=kino", hrefMovies)
+
+			// 2. Фильмы: пустой список не оформляется как ошибка.
+			recMovies := doWelcomeRequest(t, handler, http.MethodGet, base.prefix+"/downloads?type=kino")
+			require.Equal(t, http.StatusOK, recMovies.Code)
+			docMovies, err := goquery.NewDocumentFromReader(strings.NewReader(recMovies.Body.String()))
+			require.NoError(t, err)
+			require.Contains(t, recMovies.Body.String(), "В категории нет загрузок")
+			require.Zero(t, docMovies.Find(`.notification.is-danger`).Length())
+
+			// 3. Аниме: processing (заблокировано), failed (причина + retry + анализ + удаление), ready.
+			recAnime := doWelcomeRequest(t, handler, http.MethodGet, base.prefix+"/downloads?type=anime")
+			require.Equal(t, http.StatusOK, recAnime.Code)
+			docAnime, err := goquery.NewDocumentFromReader(strings.NewReader(recAnime.Body.String()))
+			require.NoError(t, err)
+
+			articles := docAnime.Find("article.box")
+			require.Equal(t, 3, articles.Length())
+
+			// Карточка processing: метка есть, ссылок анализа/удаления и формы retry нет.
+			procCard := articles.Eq(0)
+			require.Contains(t, procCard.Text(), "Переупаковывается…")
+			require.Zero(t, procCard.Find("a, button, form").Length())
+
+			// Карточка failed: причина сбоя, retry-форма, анализ и удаление.
+			failCard := articles.Eq(1)
+			require.Contains(t, failCard.Text(), "Ошибка переупаковки")
+			require.Contains(t, failCard.Text(), "mkvmerge: disk full")
+			retryForm := failCard.Find(`form[method="post"]`)
+			require.Equal(t, 1, retryForm.Length())
+			action, _ := retryForm.Attr("action")
+			require.Equal(t, base.prefix+"/anime/retry", action)
+			require.Equal(t, 1, failCard.Find(`a[href="`+base.prefix+`/analysis?hash=ani-fail&type=anime"]`).Length())
+			require.Equal(t, 1, failCard.Find(`a[href="`+base.prefix+`/downloads/delete?hash=ani-fail&type=anime"]`).Length())
+
+			// Карточка ready: анализ и удаление без retry.
+			readyCard := articles.Eq(2)
+			require.Zero(t, readyCard.Find("form").Length())
+			require.Equal(t, 1, readyCard.Find(`a[href="`+base.prefix+`/analysis?hash=ani-ready&type=anime"]`).Length())
+			require.Equal(t, 1, readyCard.Find(`a[href="`+base.prefix+`/downloads/delete?hash=ani-ready&type=anime"]`).Length())
+
+			require.Equal(t, []domain.DownloadCategory{
+				domain.CategorySerial,
+				domain.CategoryKino,
+				domain.CategoryAnime,
+			}, gotTypes)
+		})
+	}
+}
+
+func TestDownloadsListConnectionErrorAndInvalidType(t *testing.T) {
+	var logBuf bytes.Buffer
+	svc := &stubDownloadsService{
+		listFn: func(_ context.Context, _ domain.DownloadCategory) ([]downloads.Item, error) {
+			return nil, fmt.Errorf("secret-host:8080 password=topsecret: %w", downloads.ErrQBittorrentUnavailable)
+		},
+	}
+
+	handler, err := NewHandler("/zamazka", Dependencies{
+		Overview:  sampleWelcomeInfo(),
+		Downloads: svc,
+		Logger:    slog.New(slog.NewJSONHandler(&logBuf, nil)),
+	})
+	require.NoError(t, err)
+
+	rec := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=kino")
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	require.Contains(t, body, "Не удалось подключиться к qBittorrent")
+	require.Contains(t, body, `href="/zamazka/downloads?type=kino"`)
+	require.NotContains(t, body, "topsecret")
+	require.NotContains(t, body, "secret-host:8080")
+	require.Contains(t, logBuf.String(), "secret-host:8080")
+
+	bad := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=music")
+	require.Equal(t, http.StatusBadRequest, bad.Code)
+	require.Contains(t, bad.Body.String(), "Неизвестный тип контента")
+}
+
+func TestDownloadsTemplateEscapesUntrustedFields(t *testing.T) {
+	xss := `<script>alert("xss")</script>`
+	svc := &stubDownloadsService{
+		listFn: func(_ context.Context, _ domain.DownloadCategory) ([]downloads.Item, error) {
+			return []downloads.Item{
+				{
+					Hash:            "h1",
+					Name:            xss,
+					ContentType:     domain.CategoryAnime,
+					State:           xss,
+					AnimeStatus:     domain.StatusFailed,
+					ProcessingError: xss,
+					CanAnalyze:      true,
+					CanRetry:        true,
+					CanDelete:       true,
+				},
+			}, nil
+		},
+	}
+
+	handler, err := NewHandler("/", Dependencies{Overview: sampleWelcomeInfo(), Downloads: svc})
+	require.NoError(t, err)
+
+	rec := doWelcomeRequest(t, handler, http.MethodGet, "/downloads?type=anime")
+	require.Equal(t, http.StatusOK, rec.Code)
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(rec.Body.String()))
+	require.NoError(t, err)
+	require.Zero(t, doc.Find("script").Length())
+	require.NotContains(t, rec.Body.String(), xss)
+}
+
+func TestDownloadDeleteTwoStepFlowAndErrors(t *testing.T) {
+	t.Run("GET confirmation is read-only and has nested header without bottom nav", func(t *testing.T) {
+		svc := &stubDownloadsService{
+			candidateFn: func(_ context.Context, ct domain.DownloadCategory, hash string) (downloads.Item, error) {
+				return downloads.Item{
+					Hash:        hash,
+					Name:        "Dune.2024.MKV",
+					ContentType: ct,
+					Size:        4 * 1024 * 1024 * 1024,
+					NumFiles:    1,
+				}, nil
+			},
+		}
+		handler, err := NewHandler("/zamazka", Dependencies{Overview: sampleWelcomeInfo(), Downloads: svc})
+		require.NoError(t, err)
+
+		rec := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads/delete?type=kino&hash=m1")
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Empty(t, svc.deleteCalls, "GET must not perform deletion")
+
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(rec.Body.String()))
+		require.NoError(t, err)
+		require.Zero(t, doc.Find(`nav[aria-label="Основная навигация"]`).Length(), "nested screen must not render bottom nav")
+		backHref, _ := doc.Find(`header a`).Attr("href")
+		require.Equal(t, "/zamazka/downloads?type=kino", backHref)
+		require.NotContains(t, doc.Find("header h1").Text(), "Dune.2024.MKV")
+		require.Contains(t, rec.Body.String(), "Dune.2024.MKV")
+
+		form := doc.Find(`form[method="post"]`)
+		require.Equal(t, 1, form.Length())
+		action, _ := form.Attr("action")
+		require.Equal(t, "/zamazka/downloads/delete", action)
+	})
+
+	t.Run("POST delete succeeds with 303 PRG redirect", func(t *testing.T) {
+		svc := &stubDownloadsService{}
+		handler, err := NewHandler("/zamazka", Dependencies{Overview: sampleWelcomeInfo(), Downloads: svc})
+		require.NoError(t, err)
+
+		rec := doPostForm(t, handler, "/zamazka/downloads/delete", url.Values{
+			"type": {"anime"},
+			"hash": {"a1"},
+		})
+		require.Equal(t, http.StatusSeeOther, rec.Code)
+		require.Equal(t, "/zamazka/downloads?type=anime", rec.Header().Get("Location"))
+		require.Equal(t, []string{"anime:a1"}, svc.deleteCalls)
+	})
+
+	t.Run("active anime processing returns 409 without confirmation form", func(t *testing.T) {
+		svc := &stubDownloadsService{
+			candidateFn: func(_ context.Context, _ domain.DownloadCategory, _ string) (downloads.Item, error) {
+				return downloads.Item{Hash: "a1", Name: "Frieren", ContentType: domain.CategoryAnime}, downloads.ErrAnimeProcessingActive
+			},
+			deleteFn: func(_ context.Context, _ domain.DownloadCategory, _ string) error {
+				return downloads.ErrAnimeProcessingActive
+			},
+		}
+		handler, err := NewHandler("/", Dependencies{Overview: sampleWelcomeInfo(), Downloads: svc})
+		require.NoError(t, err)
+
+		getRec := doWelcomeRequest(t, handler, http.MethodGet, "/downloads/delete?type=anime&hash=a1")
+		require.Equal(t, http.StatusConflict, getRec.Code)
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(getRec.Body.String()))
+		require.NoError(t, err)
+		require.Zero(t, doc.Find("form").Length())
+		require.Contains(t, getRec.Body.String(), "переупаковывается в фоне")
+
+		postRec := doPostForm(t, handler, "/downloads/delete", url.Values{"type": {"anime"}, "hash": {"a1"}})
+		require.Equal(t, http.StatusConflict, postRec.Code)
+		require.Contains(t, postRec.Body.String(), "переупаковывается в фоне")
+	})
+
+	t.Run("POST delete qBittorrent error returns 502/503 with safe message", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			err      error
+			wantCode int
+		}{
+			{name: "delete failed", err: downloads.ErrDeleteFailed, wantCode: http.StatusBadGateway},
+			{name: "unavailable", err: downloads.ErrQBittorrentUnavailable, wantCode: http.StatusServiceUnavailable},
+			{name: "not found", err: downloads.ErrDownloadNotFound, wantCode: http.StatusNotFound},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc := &stubDownloadsService{
+					deleteFn: func(_ context.Context, _ domain.DownloadCategory, _ string) error {
+						return fmt.Errorf("internal-raw-detail: %w", tc.err)
+					},
+				}
+				handler, err := NewHandler("/", Dependencies{Overview: sampleWelcomeInfo(), Downloads: svc})
+				require.NoError(t, err)
+
+				rec := doPostForm(t, handler, "/downloads/delete", url.Values{"type": {"serial"}, "hash": {"s1"}})
+				require.Equal(t, tc.wantCode, rec.Code)
+				require.NotContains(t, rec.Body.String(), "internal-raw-detail")
+			})
+		}
+	})
+
+	t.Run("invalid params return 400", func(t *testing.T) {
+		handler, err := NewHandler("/", Dependencies{Overview: sampleWelcomeInfo(), Downloads: &stubDownloadsService{}})
+		require.NoError(t, err)
+
+		require.Equal(t, http.StatusBadRequest, doWelcomeRequest(t, handler, http.MethodGet, "/downloads/delete?type=serial").Code)
+		require.Equal(t, http.StatusBadRequest, doPostForm(t, handler, "/downloads/delete", url.Values{"type": {"bad"}, "hash": {"h1"}}).Code)
+	})
+}
+
+func TestAnalysisAndAnimeRetryHandoff(t *testing.T) {
+	t.Run("returns 501 nested page with back link when downstream handlers are nil", func(t *testing.T) {
+		handler, err := NewHandler("/zamazka", Dependencies{
+			Overview:  sampleWelcomeInfo(),
+			Downloads: &stubDownloadsService{},
+		})
+		require.NoError(t, err)
+
+		recAnalysis := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/analysis?type=kino&hash=m42")
+		require.Equal(t, http.StatusNotImplemented, recAnalysis.Code)
+		require.Contains(t, recAnalysis.Body.String(), `href="/zamazka/downloads?type=kino"`)
+
+		recRetry := doPostForm(t, handler, "/zamazka/anime/retry", url.Values{"hash": {"a99"}})
+		require.Equal(t, http.StatusNotImplemented, recRetry.Code)
+		require.Contains(t, recRetry.Body.String(), `href="/zamazka/downloads?type=anime"`)
+
+		require.Equal(t, http.StatusBadRequest, doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/analysis?type=bad&hash=h1").Code)
+		require.Equal(t, http.StatusBadRequest, doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/anime/retry").Code)
+	})
+
+	t.Run("invokes wired downstream handlers with parsed selection and hash", func(t *testing.T) {
+		var gotSelection domain.DownloadSelection
+		var gotRetryHash string
+
+		handler, err := NewHandler("/zamazka", Dependencies{
+			Overview:  sampleWelcomeInfo(),
+			Downloads: &stubDownloadsService{},
+			AnalysisHandler: func(w http.ResponseWriter, _ *http.Request, selection domain.DownloadSelection) {
+				gotSelection = selection
+				w.WriteHeader(http.StatusAccepted)
+			},
+			AnimeRetryHandler: func(w http.ResponseWriter, _ *http.Request, hash string) {
+				gotRetryHash = hash
+				w.WriteHeader(http.StatusAccepted)
+			},
+		})
+		require.NoError(t, err)
+
+		recAnalysis := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/analysis?type=serial&hash=s77")
+		require.Equal(t, http.StatusAccepted, recAnalysis.Code)
+		require.Equal(t, domain.DownloadSelection{ContentType: domain.CategorySerial, Hash: "s77"}, gotSelection)
+
+		recRetry := doPostForm(t, handler, "/zamazka/anime/retry", url.Values{"hash": {"a77"}})
+		require.Equal(t, http.StatusAccepted, recRetry.Code)
+		require.Equal(t, "a77", gotRetryHash)
+	})
+}

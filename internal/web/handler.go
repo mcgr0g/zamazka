@@ -1,0 +1,225 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"html/template"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"zamazka/internal/domain"
+	"zamazka/internal/usecase/downloads"
+	"zamazka/internal/usecase/environment"
+)
+
+// DownloadsService — минимальный потребительский интерфейс прикладного сервиса списков загрузок.
+type DownloadsService interface {
+	List(ctx context.Context, contentType domain.DownloadCategory) ([]downloads.Item, error)
+	GetDeleteCandidate(ctx context.Context, contentType domain.DownloadCategory, hash string) (downloads.Item, error)
+	Delete(ctx context.Context, contentType domain.DownloadCategory, hash string) error
+}
+
+// AnalysisHandler принимает выбранную загрузку для передачи в экран анализа.
+type AnalysisHandler func(w http.ResponseWriter, r *http.Request, selection domain.DownloadSelection)
+
+// AnimeRetryHandler принимает хеш сбойной переупаковки аниме для прямого повтора.
+type AnimeRetryHandler func(w http.ResponseWriter, r *http.Request, hash string)
+
+// Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
+type Dependencies struct {
+	Overview          environment.Info
+	Downloads         DownloadsService
+	AnalysisHandler   AnalysisHandler
+	AnimeRetryHandler AnimeRetryHandler
+	Logger            *slog.Logger
+}
+
+type pageTemplates struct {
+	welcome            *template.Template
+	downloads          *template.Template
+	downloadDelete     *template.Template
+	handoffUnavailable *template.Template
+}
+
+type appHandler struct {
+	prefix            string
+	overview          environment.Info
+	downloads         DownloadsService
+	analysisHandler   AnalysisHandler
+	animeRetryHandler AnimeRetryHandler
+	logger            *slog.Logger
+	pages             *pageTemplates
+}
+
+// NewHandler собирает единый HTTP-обработчик Web UI под basePath:
+// валидирует префикс и разбирает все встроенные шаблоны до открытия сокета.
+//
+//nolint:gocritic // hugeParam: Dependencies передаётся один раз при сборке приложения
+func NewHandler(basePath string, deps Dependencies) (http.Handler, error) {
+	pages, err := loadPageTemplates()
+	if err != nil {
+		return nil, err
+	}
+	return newHandler(basePath, &deps, pages)
+}
+
+func loadPageTemplates() (*pageTemplates, error) {
+	welcomeTmpl, err := template.New("welcome.html").Parse(welcomeTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse welcome template: %w", err)
+	}
+	dlTmpl, err := template.New("downloads.html").Parse(downloadsTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse downloads template: %w", err)
+	}
+	delTmpl, err := template.New("download_delete.html").Parse(downloadDeleteTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse download_delete template: %w", err)
+	}
+	handoffTmpl, err := template.New("handoff_unavailable.html").Parse(handoffUnavailableTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse handoff_unavailable template: %w", err)
+	}
+	return &pageTemplates{
+		welcome:            welcomeTmpl,
+		downloads:          dlTmpl,
+		downloadDelete:     delTmpl,
+		handoffUnavailable: handoffTmpl,
+	}, nil
+}
+
+func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http.Handler, error) {
+	prefix, err := normalizeBasePath(basePath)
+	if err != nil {
+		return nil, fmt.Errorf("invalid web base path: %w", err)
+	}
+	if pages == nil || pages.welcome == nil {
+		return nil, errors.New("welcome page renderer is required")
+	}
+	if deps == nil {
+		return nil, errors.New("web dependencies are required")
+	}
+	log := deps.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+
+	h := &appHandler{
+		prefix:            prefix,
+		overview:          deps.Overview,
+		downloads:         deps.Downloads,
+		analysisHandler:   deps.AnalysisHandler,
+		animeRetryHandler: deps.AnimeRetryHandler,
+		logger:            log,
+		pages:             pages,
+	}
+
+	mux := http.NewServeMux()
+
+	overviewPath := prefix + "/{$}"
+	cssPath := prefix + staticBulmaSuffix
+	mux.HandleFunc("GET "+overviewPath, h.handleOverview)
+	mux.HandleFunc("HEAD "+overviewPath, h.handleOverview)
+	mux.HandleFunc("GET "+cssPath, h.handleCSS)
+	mux.HandleFunc("HEAD "+cssPath, h.handleCSS)
+
+	if prefix != "" {
+		handleRedirect := func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, prefix+"/", http.StatusFound)
+		}
+		mux.HandleFunc("GET "+prefix, handleRedirect)
+		mux.HandleFunc("HEAD "+prefix, handleRedirect)
+	}
+
+	if h.downloads != nil {
+		downloadsPath := prefix + "/downloads"
+		deletePath := prefix + "/downloads/delete"
+		analysisPath := prefix + "/analysis"
+		retryPath := prefix + "/anime/retry"
+
+		mux.HandleFunc("GET "+downloadsPath, h.handleDownloadsList)
+		mux.HandleFunc("HEAD "+downloadsPath, h.handleDownloadsList)
+
+		mux.HandleFunc("GET "+deletePath, h.handleDownloadDeleteForm)
+		mux.HandleFunc("HEAD "+deletePath, h.handleDownloadDeleteForm)
+		mux.HandleFunc("POST "+deletePath, h.handleDownloadDeleteSubmit)
+
+		mux.HandleFunc("GET "+analysisPath, h.handleAnalysisHandoff)
+		mux.HandleFunc("HEAD "+analysisPath, h.handleAnalysisHandoff)
+
+		mux.HandleFunc("GET "+retryPath, h.handleAnimeRetryHandoff)
+		mux.HandleFunc("HEAD "+retryPath, h.handleAnimeRetryHandoff)
+		mux.HandleFunc("POST "+retryPath, h.handleAnimeRetryHandoff)
+	}
+
+	return mux, nil
+}
+
+func (h *appHandler) handleOverview(w http.ResponseWriter, r *http.Request) {
+	data := buildWelcomeViewData(h.prefix, &h.overview, h.downloads != nil)
+	h.renderTemplate(w, r, http.StatusOK, h.pages.welcome, data, "welcome")
+}
+
+func (h *appHandler) handleCSS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(bulmaCSS)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(bulmaCSS)
+	}
+}
+
+func (h *appHandler) renderTemplate(w http.ResponseWriter, r *http.Request, status int, tmpl *template.Template, data any, pageName string) {
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
+		h.logger.Error("failed to render page", "page", pageName, "err", err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	writeHTMLResponse(w, r, status, buf.Bytes())
+}
+
+func writeHTMLResponse(w http.ResponseWriter, r *http.Request, status int, body []byte) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
+	}
+}
+
+func normalizeBasePath(raw string) (string, error) {
+	if raw == "" || raw == "/" {
+		return "", nil
+	}
+	if !strings.HasPrefix(raw, "/") {
+		return "", errors.New("non-empty base path must start with '/'")
+	}
+	for i := range len(raw) {
+		ch := raw[i]
+		if ch <= ' ' || ch == 0x7f {
+			return "", errors.New("base path must not contain whitespace or control characters")
+		}
+		switch ch {
+		case '\\', '%', '?', '#', ';':
+			return "", fmt.Errorf("base path contains disallowed character %q", ch)
+		}
+	}
+
+	trimmed := strings.TrimSuffix(raw, "/")
+	if trimmed == "" {
+		return "", errors.New("base path contains empty segment")
+	}
+	for seg := range strings.SplitSeq(trimmed[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("base path contains invalid segment %q", seg)
+		}
+	}
+	return trimmed, nil
+}

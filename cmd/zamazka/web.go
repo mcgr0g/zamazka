@@ -32,7 +32,10 @@ func runWelcomeWebServer(ctx context.Context, cfg config.WebConfig, info *enviro
 		return fmt.Errorf("failed to start web UI: invalid port %d (must be between %d and %d)", cfg.Port, minWebPort, maxWebPort)
 	}
 
-	handler, err := web.NewWelcomeHandlerWithLogger(cfg.BasePath, *info, webLogger)
+	handler, err := web.NewHandler(cfg.BasePath, web.Dependencies{
+		Overview: *info,
+		Logger:   webLogger,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to start web UI: %w", err)
 	}

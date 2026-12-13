@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Удаление загрузки — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .break-name { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Назад</a>
+        <h1 class="title is-4 mb-0">Удаление загрузки</h1>
+      </header>
+
+      {{- if .ErrorMessage}}
+      <div class="notification {{.ErrorBannerClass}}" role="alert">
+        <p>{{.ErrorMessage}}</p>
+      </div>
+      {{- end}}
+
+      {{- if .HasItem}}
+      <section class="box mb-4">
+        <p class="is-size-7 has-text-grey mb-1">{{.ContentTypeLabel}}</p>
+        <h2 class="title is-5 break-name">{{.ItemName}}</h2>
+        <p class="is-size-7 has-text-grey">Размер: {{.SizeLabel}} · Файлов: {{.NumFiles}}</p>
+      </section>
+      {{- end}}
+
+      {{- if .CanConfirm}}
+      <section class="box">
+        <p class="mb-4">
+          Загрузка будет удалена из qBittorrent вместе со всеми скачанными файлами на диске.
+          Незавершённая запись попытки (если она есть) также будет очищена. Действие необратимо.
+        </p>
+        <form method="post" action="{{.ActionURL}}">
+          <input type="hidden" name="type" value="{{.ContentType}}">
+          <input type="hidden" name="hash" value="{{.Hash}}">
+          <div class="buttons">
+            <button type="submit" class="button is-danger is-fullwidth">Удалить загрузку и файлы</button>
+            <a class="button is-light is-fullwidth" href="{{.BackURL}}">Отмена</a>
+          </div>
+        </form>
+      </section>
+      {{- else}}
+      <div class="mt-4">
+        <a class="button is-light is-fullwidth" href="{{.BackURL}}">Вернуться к загрузкам</a>
+      </div>
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>

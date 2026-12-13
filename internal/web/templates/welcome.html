@@ -5,9 +5,34 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Обзор состояния и настроек — zamazka</title>
   <link rel="stylesheet" href="{{.StylesheetURL}}">
+  {{- if .ShowNavigation}}
+  <style>
+    .app-shell-with-nav { padding-bottom: 5.5rem; }
+    .app-bottom-dock {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 30;
+      background: var(--bulma-scheme-main);
+      border-top: 1px solid var(--bulma-border);
+      padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom));
+    }
+    .app-bottom-nav {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+    .app-bottom-nav a {
+      text-align: center;
+      font-weight: 600;
+    }
+    .break-value { overflow-wrap: anywhere; }
+  </style>
+  {{- end}}
 </head>
 <body>
-  <main class="section">
+  <main class="section{{if .ShowNavigation}} app-shell-with-nav{{end}}">
     <div class="container is-max-tablet">
       <header class="mb-5">
         <h1 class="title is-3">zamazka — обзор состояния и настроек</h1>
@@ -40,11 +65,11 @@
           <tbody>
             <tr>
               <th scope="row">Версия приложения</th>
-              <td><code>{{.Version}}</code></td>
+              <td><code class="break-value">{{.Version}}</code></td>
             </tr>
             <tr>
               <th scope="row">Адрес qBittorrent</th>
-              <td><code>{{.QBittorrentAddress}}</code></td>
+              <td><code class="break-value">{{.QBittorrentAddress}}</code></td>
             </tr>
             <tr>
               <th scope="row">Игнорировать ошибки проверки сертификата qBittorrent</th>
@@ -68,8 +93,8 @@
             {{- range .Categories}}
             <tr>
               <th scope="row">{{.ContentType}}</th>
-              <td><code>{{.ForAnalysis}}</code></td>
-              <td><code>{{.AfterEnrichment}}</code></td>
+              <td><code class="break-value">{{.ForAnalysis}}</code></td>
+              <td><code class="break-value">{{.AfterEnrichment}}</code></td>
             </tr>
             {{- end}}
           </tbody>
@@ -82,11 +107,11 @@
           <tbody>
             <tr>
               <th scope="row">Стратегия обработки</th>
-              <td><code>{{.AnimeStrategy}}</code></td>
+              <td><code class="break-value">{{.AnimeStrategy}}</code></td>
             </tr>
             <tr>
               <th scope="row">Служебный тег переупаковки</th>
-              <td><code>{{.AnimeRemuxTag}}</code></td>
+              <td><code class="break-value">{{.AnimeRemuxTag}}</code></td>
             </tr>
           </tbody>
         </table>
@@ -98,7 +123,7 @@
           <tbody>
             <tr>
               <th scope="row">Стратегия перезагрузки</th>
-              <td><code>{{.RedownloadStrategy}}</code></td>
+              <td><code class="break-value">{{.RedownloadStrategy}}</code></td>
             </tr>
             <tr>
               <th scope="row">Внешний поиск названия</th>
@@ -106,16 +131,33 @@
                 <span class="tag is-medium {{.ExternalLookupTagClass}}">{{.ExternalLookupLabel}}</span>
                 {{- if .ExternalLookupEnabled}}
                 {{- if .HasExternalLookupProvider}}
-                <p class="mt-2 is-size-7">Провайдер: <code>{{.ExternalLookupProvider}}</code></p>
+                <p class="mt-2 is-size-7">Провайдер: <code class="break-value">{{.ExternalLookupProvider}}</code></p>
                 {{- end}}
-                <p class="mt-1 is-size-7">Адрес: <code>{{.ExternalLookupEndpoint}}</code></p>
+                <p class="mt-1 is-size-7">Адрес: <code class="break-value">{{.ExternalLookupEndpoint}}</code></p>
                 {{- end}}
               </td>
             </tr>
           </tbody>
         </table>
       </section>
+
+      {{- if .ShowNavigation}}
+      <div class="mb-5">
+        <a class="button is-primary is-medium is-fullwidth" href="{{.DownloadsURL}}">К загрузкам</a>
+      </div>
+      {{- end}}
     </div>
   </main>
+
+  {{- if .ShowNavigation}}
+  <div class="app-bottom-dock">
+    <div class="container is-max-tablet">
+      <nav class="app-bottom-nav" aria-label="Основная навигация">
+        <a class="button is-link" href="{{.OverviewURL}}" aria-current="page">Обзор</a>
+        <a class="button is-light" href="{{.DownloadsURL}}">Загрузки</a>
+      </nav>
+    </div>
+  </div>
+  {{- end}}
 </body>
 </html>

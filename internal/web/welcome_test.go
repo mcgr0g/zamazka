@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"html/template"
 	"log/slog"
@@ -14,15 +15,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"zamazka/internal/domain"
+	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/environment"
 )
 
-func renderWelcomeDoc(t *testing.T, basePrefix string, info *environment.Info) (string, *goquery.Document) {
+func renderWelcomeDoc(t *testing.T, basePrefix string, info *environment.Info, showNavigation bool) (string, *goquery.Document) {
 	t.Helper()
-	page, err := newWelcomePage()
+	tmpl, err := template.New("welcome.html").Parse(welcomeTemplateSource)
 	require.NoError(t, err)
 	var buf bytes.Buffer
-	require.NoError(t, page.render(&buf, basePrefix, info))
+	require.NoError(t, tmpl.Execute(&buf, buildWelcomeViewData(basePrefix, info, showNavigation)))
 	raw := buf.String()
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(raw))
 	require.NoError(t, err)
@@ -45,9 +47,23 @@ func sampleWelcomeInfo() environment.Info {
 	}
 }
 
+type noopDownloadsService struct{}
+
+func (noopDownloadsService) List(context.Context, domain.DownloadCategory) ([]downloads.Item, error) {
+	return []downloads.Item{}, nil
+}
+
+func (noopDownloadsService) GetDeleteCandidate(context.Context, domain.DownloadCategory, string) (downloads.Item, error) {
+	return downloads.Item{}, downloads.ErrDownloadNotFound
+}
+
+func (noopDownloadsService) Delete(context.Context, domain.DownloadCategory, string) error {
+	return downloads.ErrDownloadNotFound
+}
+
 func TestWelcomeTemplateRendersAllSettingsAndReadOnlyMarkers(t *testing.T) {
 	info := sampleWelcomeInfo()
-	raw, doc := renderWelcomeDoc(t, "/zamazka", &info)
+	raw, doc := renderWelcomeDoc(t, "/zamazka", &info, false)
 
 	href, ok := doc.Find(`link[rel="stylesheet"]`).Attr("href")
 	require.True(t, ok)
@@ -74,8 +90,63 @@ func TestWelcomeTemplateRendersAllSettingsAndReadOnlyMarkers(t *testing.T) {
 		require.Contains(t, raw, want)
 	}
 	require.NotContains(t, raw, "Целевой каталог")
+	require.NotContains(t, raw, "К загрузкам")
 	for _, forbidden := range []string{"идея на будущее", "запись доступна", "сохранение доступно", "запись возможна"} {
 		require.NotContains(t, strings.ToLower(raw), forbidden)
+	}
+}
+
+func TestWelcomeTemplateNavigationWhenDownloadsAttached(t *testing.T) {
+	info := sampleWelcomeInfo()
+
+	for _, tc := range []struct {
+		name             string
+		basePath         string
+		overviewPath     string
+		wantOverviewHref string
+		wantDownloads    string
+	}{
+		{
+			name:             "root",
+			basePath:         "/",
+			overviewPath:     "/",
+			wantOverviewHref: "/",
+			wantDownloads:    "/downloads",
+		},
+		{
+			name:             "prefixed",
+			basePath:         "/zamazka",
+			overviewPath:     "/zamazka/",
+			wantOverviewHref: "/zamazka/",
+			wantDownloads:    "/zamazka/downloads",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := NewHandler(tc.basePath, Dependencies{
+				Overview:  info,
+				Downloads: noopDownloadsService{},
+			})
+			require.NoError(t, err)
+
+			rec := doWelcomeRequest(t, handler, http.MethodGet, tc.overviewPath)
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(rec.Body.String()))
+			require.NoError(t, err)
+			// Обзор остаётся read-only: навигация через ссылки <a>, без форм, кнопок и скриптов.
+			require.Zero(t, doc.Find("form, input, textarea, select, button, script").Length())
+
+			cta := doc.Find(`a[href="` + tc.wantDownloads + `"]`)
+			require.GreaterOrEqual(t, cta.Length(), 2, "expected CTA button and bottom nav link to downloads")
+			require.Contains(t, rec.Body.String(), "К загрузкам")
+
+			navLinks := doc.Find(`nav[aria-label="Основная навигация"] a`)
+			require.Equal(t, 2, navLinks.Length())
+			ovHref, _ := navLinks.Eq(0).Attr("href")
+			dlHref, _ := navLinks.Eq(1).Attr("href")
+			require.Equal(t, tc.wantOverviewHref, ovHref)
+			require.Equal(t, tc.wantDownloads, dlHref)
+		})
 	}
 }
 
@@ -90,7 +161,7 @@ func TestWelcomeTemplateTLSRemuxEmptyCategoryAndRootPrefix(t *testing.T) {
 	info.ExternalLookupEndpoint = "http://127.0.0.1:7000"
 	info.MovieCategories.AfterEnrichment = ""
 
-	raw, doc := renderWelcomeDoc(t, "", &info)
+	raw, doc := renderWelcomeDoc(t, "", &info, false)
 	href, _ := doc.Find(`link[rel="stylesheet"]`).Attr("href")
 	require.Equal(t, "/static/bulma.min.css", href)
 	for _, want := range []string{
@@ -109,7 +180,7 @@ func TestWelcomeTemplateConnectionStatesAndConfigWriteFailure(t *testing.T) {
 		info.ConnectionStatus = environment.ConnectionFailed
 		info.ConnectionFailure = "qBittorrent network connection failed"
 
-		raw, _ := renderWelcomeDoc(t, "/", &info)
+		raw, _ := renderWelcomeDoc(t, "/", &info, false)
 		require.Contains(t, raw, "не выполнен")
 		require.Contains(t, raw, "qBittorrent network connection failed")
 		require.Contains(t, raw, "http://127.0.0.1:8080/qb")
@@ -121,7 +192,7 @@ func TestWelcomeTemplateConnectionStatesAndConfigWriteFailure(t *testing.T) {
 		info := sampleWelcomeInfo()
 		info.ConnectionStatus = environment.ConnectionUnknown
 
-		raw, doc := renderWelcomeDoc(t, "/", &info)
+		raw, doc := renderWelcomeDoc(t, "/", &info, false)
 		require.Contains(t, raw, "исход неизвестен")
 		require.NotContains(t, raw, "подтверждён")
 		require.Zero(t, doc.Find(".notification.is-success").Length())
@@ -131,7 +202,7 @@ func TestWelcomeTemplateConnectionStatesAndConfigWriteFailure(t *testing.T) {
 		info := sampleWelcomeInfo()
 		info.ConfigWriteFailure = "config directory is read-only"
 
-		_, doc := renderWelcomeDoc(t, "/", &info)
+		_, doc := renderWelcomeDoc(t, "/", &info, false)
 		warn := doc.Find(`.notification.is-warning[role="alert"]`).Text()
 		require.Contains(t, warn, "Предупреждение о записи конфигурации:")
 		require.Contains(t, warn, "config directory is read-only")
@@ -154,23 +225,23 @@ func TestWelcomeTemplateEscapesUntrustedStrings(t *testing.T) {
 	info.ConnectionFailure = xss
 	info.ConfigWriteFailure = xss
 
-	raw, doc := renderWelcomeDoc(t, "/", &info)
+	raw, doc := renderWelcomeDoc(t, "/", &info, false)
 	require.NotContains(t, raw, xss)
 	require.Zero(t, doc.Find("script").Length())
 	require.Equal(t, 8, strings.Count(raw, escaped))
 }
 
-func TestNewWelcomeHandlerBasePathValidation(t *testing.T) {
+func TestNewHandlerBasePathValidation(t *testing.T) {
 	info := sampleWelcomeInfo()
 	for _, base := range []string{"", "/", "/zamazka", "/zamazka/", "/apps/zamazka", "/apps/zamazka/"} {
-		_, err := NewWelcomeHandler(base, info)
+		_, err := NewHandler(base, Dependencies{Overview: info})
 		require.NoError(t, err, "basePath=%q", base)
 	}
 	for _, base := range []string{
 		"zamazka", "//", "/zamazka//", "/./zamazka", "/zamazka/..",
 		"/a//b", "/a%2fb", "/a%2eb", `/a\b`, "/a?x=1", "/a#frag", "/a;matrix=1", "/ a", "/a ",
 	} {
-		_, err := NewWelcomeHandler(base, info)
+		_, err := NewHandler(base, Dependencies{Overview: info})
 		require.Error(t, err, "basePath=%q", base)
 	}
 }
@@ -207,11 +278,11 @@ func assertWelcomeOverviewAndCSS(t *testing.T, handler http.Handler, overviewPat
 func TestWelcomeHandlerRoutes(t *testing.T) {
 	info := sampleWelcomeInfo()
 
-	root, err := NewWelcomeHandler("/", info)
+	root, err := NewHandler("/", Dependencies{Overview: info})
 	require.NoError(t, err)
 	assertWelcomeOverviewAndCSS(t, root, "/", "/static/bulma.min.css")
 
-	prefixed, err := NewWelcomeHandler("/zamazka/", info)
+	prefixed, err := NewHandler("/zamazka/", Dependencies{Overview: info})
 	require.NoError(t, err)
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		redir := doWelcomeRequest(t, prefixed, method, "/zamazka")
@@ -227,7 +298,7 @@ func TestWelcomeHandlerRoutes(t *testing.T) {
 func TestWelcomeHandlerNotFoundAndMethodNotAllowed(t *testing.T) {
 	info := sampleWelcomeInfo()
 
-	root, err := NewWelcomeHandler("", info)
+	root, err := NewHandler("", Dependencies{Overview: info})
 	require.NoError(t, err)
 	for _, path := range []string{"/unknown", "/static/", "/static/BULMA-LICENSE", "/templates/", "/templates/welcome.html"} {
 		require.Equal(t, http.StatusNotFound, doWelcomeRequest(t, root, http.MethodGet, path).Code, path)
@@ -236,7 +307,7 @@ func TestWelcomeHandlerNotFoundAndMethodNotAllowed(t *testing.T) {
 		require.Equal(t, http.StatusMethodNotAllowed, doWelcomeRequest(t, root, http.MethodPost, path).Code, path)
 	}
 
-	prefixed, err := NewWelcomeHandler("/zamazka", info)
+	prefixed, err := NewHandler("/zamazka", Dependencies{Overview: info})
 	require.NoError(t, err)
 	for _, path := range []string{
 		"/", "/static/bulma.min.css", "/zamazka/unknown", "/zamazka/static/",
@@ -260,7 +331,10 @@ func TestWelcomeHandlerRenderErrorReturns500WithoutPartialHTMLOrRawDetails(t *te
 
 	var logBuf bytes.Buffer
 	info := sampleWelcomeInfo()
-	handler, err := newWelcomeHandler("/zamazka", &info, &welcomePage{tmpl: brokenTmpl}, slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	handler, err := newHandler("/zamazka", &Dependencies{
+		Overview: info,
+		Logger:   slog.New(slog.NewJSONHandler(&logBuf, nil)),
+	}, &pageTemplates{welcome: brokenTmpl})
 	require.NoError(t, err)
 
 	rec := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/")
