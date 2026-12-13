@@ -1,0 +1,264 @@
+package downloads
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"zamazka/internal/domain"
+)
+
+// Categories задаёт имена категорий qBittorrent для необработанных загрузок каждого типа контента.
+type Categories struct {
+	SeriesPending string
+	MoviePending  string
+	AnimePending  string
+}
+
+// Options задаёт конфигурационные параметры прикладного сервиса списков загрузок.
+type Options struct {
+	Categories Categories
+	RemuxTag   string
+}
+
+// Torrent представляет загрузку, полученную от торрент-клиента.
+type Torrent struct {
+	Hash     string
+	Name     string
+	Category string
+	SavePath string
+	Size     int64
+	NumFiles int
+	State    string
+	Progress float64
+	Tags     []string
+}
+
+// Item представляет элемент списка необработанных загрузок для отображения и действий.
+type Item struct {
+	Hash            string
+	Name            string
+	ContentType     domain.DownloadCategory
+	Size            int64
+	NumFiles        int
+	State           string
+	Progress        float64
+	AnimeStatus     domain.AnimeProcessingStatus
+	ProcessingError string
+	CanAnalyze      bool
+	CanRetry        bool
+	CanDelete       bool
+}
+
+// TorrentClient — потребительский интерфейс торрент-клиента для сервиса списков загрузок.
+type TorrentClient interface {
+	ListByCategory(ctx context.Context, category string) ([]Torrent, error)
+	Delete(ctx context.Context, hash string, deleteFiles bool) error
+}
+
+// HistoryStore — потребительский интерфейс хранилища истории для статусов аниме и очистки попыток.
+type HistoryStore interface {
+	ListAnimeStatesByHashes(ctx context.Context, hashes []string) (map[string]domain.AnimeHistoryState, error)
+	DeletePendingByHash(ctx context.Context, contentType domain.DownloadCategory, hash string) error
+}
+
+// Service реализует сценарии получения списков необработанных загрузок и их безопасного удаления.
+type Service struct {
+	client  TorrentClient
+	history HistoryStore
+	opts    Options
+}
+
+// NewService создаёт прикладной сервис списков загрузок.
+func NewService(client TorrentClient, history HistoryStore, opts Options) *Service {
+	opts.Categories.SeriesPending = strings.TrimSpace(opts.Categories.SeriesPending)
+	opts.Categories.MoviePending = strings.TrimSpace(opts.Categories.MoviePending)
+	opts.Categories.AnimePending = strings.TrimSpace(opts.Categories.AnimePending)
+	opts.RemuxTag = strings.TrimSpace(opts.RemuxTag)
+
+	return &Service{
+		client:  client,
+		history: history,
+		opts:    opts,
+	}
+}
+
+// List возвращает список необработанных загрузок для указанного типа контента.
+func (s *Service) List(ctx context.Context, contentType domain.DownloadCategory) ([]Item, error) {
+	category, err := s.categoryFor(contentType)
+	if err != nil {
+		return nil, err
+	}
+	if s.client == nil {
+		return nil, ErrQBittorrentUnavailable
+	}
+	if category == "" {
+		return nil, fmt.Errorf("%w: %s", ErrCategoryNotConfigured, contentType)
+	}
+
+	torrents, err := s.client.ListByCategory(ctx, category)
+	if err != nil {
+		return nil, fmt.Errorf("list downloads for %s: %w", contentType, err)
+	}
+	if len(torrents) == 0 {
+		return []Item{}, nil
+	}
+
+	if contentType != domain.CategoryAnime {
+		items := make([]Item, 0, len(torrents))
+		for _, t := range torrents {
+			items = append(items, Item{
+				Hash:        t.Hash,
+				Name:        t.Name,
+				ContentType: contentType,
+				Size:        t.Size,
+				NumFiles:    t.NumFiles,
+				State:       t.State,
+				Progress:    t.Progress,
+				CanAnalyze:  true,
+				CanDelete:   true,
+			})
+		}
+		return items, nil
+	}
+
+	return s.buildAnimeItems(ctx, torrents)
+}
+
+// GetDeleteCandidate проверяет, что загрузка принадлежит выбранному типу и доступна для удаления.
+// Если аниме находится в состоянии активной переупаковки, возвращает элемент вместе с ErrAnimeProcessingActive.
+func (s *Service) GetDeleteCandidate(ctx context.Context, contentType domain.DownloadCategory, hash string) (Item, error) {
+	if _, err := s.categoryFor(contentType); err != nil {
+		return Item{}, err
+	}
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		return Item{}, ErrDownloadNotFound
+	}
+
+	items, err := s.List(ctx, contentType)
+	if err != nil {
+		return Item{}, err
+	}
+
+	for _, item := range items {
+		if item.Hash != hash {
+			continue
+		}
+		if item.ContentType == domain.CategoryAnime && item.AnimeStatus == domain.StatusProcessing {
+			return item, ErrAnimeProcessingActive
+		}
+		return item, nil
+	}
+
+	return Item{}, ErrDownloadNotFound
+}
+
+// Delete подтверждённо удаляет необработанную загрузку вместе с файлами и очищает незавершённую запись попытки.
+func (s *Service) Delete(ctx context.Context, contentType domain.DownloadCategory, hash string) error {
+	item, err := s.GetDeleteCandidate(ctx, contentType, hash)
+	if err != nil {
+		return err
+	}
+
+	if err := s.client.Delete(ctx, item.Hash, true); err != nil {
+		return fmt.Errorf("delete download %s: %w", item.Hash, err)
+	}
+
+	if s.history != nil {
+		if err := s.history.DeletePendingByHash(ctx, contentType, item.Hash); err != nil {
+			return fmt.Errorf("delete pending history for %s: %w", item.Hash, err)
+		}
+	}
+
+	return nil
+}
+
+func (s *Service) categoryFor(contentType domain.DownloadCategory) (string, error) {
+	switch contentType {
+	case domain.CategorySerial:
+		return s.opts.Categories.SeriesPending, nil
+	case domain.CategoryKino:
+		return s.opts.Categories.MoviePending, nil
+	case domain.CategoryAnime:
+		return s.opts.Categories.AnimePending, nil
+	default:
+		return "", fmt.Errorf("%w: %q", ErrInvalidContentType, contentType)
+	}
+}
+
+func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent) ([]Item, error) {
+	candidates := make([]Torrent, 0, len(torrents))
+	hashes := make([]string, 0, len(torrents))
+	for _, t := range torrents {
+		if s.hasRemuxTag(t.Tags) {
+			continue
+		}
+		candidates = append(candidates, t)
+		hashes = append(hashes, t.Hash)
+	}
+	if len(candidates) == 0 {
+		return []Item{}, nil
+	}
+
+	var states map[string]domain.AnimeHistoryState
+	if s.history != nil {
+		var err error
+		states, err = s.history.ListAnimeStatesByHashes(ctx, hashes)
+		if err != nil {
+			return nil, fmt.Errorf("list anime states: %w", err)
+		}
+	}
+
+	items := make([]Item, 0, len(candidates))
+	for _, t := range candidates {
+		st, hasState := states[t.Hash]
+		if hasState && (st.Applied || st.ProcessingStatus == domain.StatusCompleted) {
+			continue
+		}
+
+		item := Item{
+			Hash:        t.Hash,
+			Name:        t.Name,
+			ContentType: domain.CategoryAnime,
+			Size:        t.Size,
+			NumFiles:    t.NumFiles,
+			State:       t.State,
+			Progress:    t.Progress,
+			CanAnalyze:  true,
+			CanDelete:   true,
+		}
+
+		if hasState {
+			switch st.ProcessingStatus {
+			case domain.StatusProcessing:
+				item.AnimeStatus = domain.StatusProcessing
+				item.CanAnalyze = false
+				item.CanRetry = false
+				item.CanDelete = false
+			case domain.StatusFailed:
+				item.AnimeStatus = domain.StatusFailed
+				item.ProcessingError = st.ProcessingError
+				item.CanAnalyze = true
+				item.CanRetry = true
+				item.CanDelete = true
+			}
+		}
+
+		items = append(items, item)
+	}
+
+	return items, nil
+}
+
+func (s *Service) hasRemuxTag(tags []string) bool {
+	if s.opts.RemuxTag == "" {
+		return false
+	}
+	for _, tag := range tags {
+		if strings.EqualFold(strings.TrimSpace(tag), s.opts.RemuxTag) {
+			return true
+		}
+	}
+	return false
+}

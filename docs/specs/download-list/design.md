@@ -64,7 +64,7 @@
 
 ### Architecture Pattern & Boundary Map
 
-Используется слоистая архитектура с инверсией зависимостей (Hexagonal / Clean boundaries на уровне потребительских интерфейсов в `usecase`). Тонкий адаптер в `cmd/zamazka` транслирует вызовы и ошибки `qbtypes.Client` в контракт `downloads.TorrentClient`, а `db.Repository` удовлетворяет `downloads.HistoryStore` напрямую через `internal/domain`.
+Используется слоистая архитектура с инверсией зависимостей на потребительских интерфейсах в `usecase`. Тонкий адаптер в `cmd/zamazka` транслирует вызовы и ошибки `qbtypes.Client` в контракт `downloads.TorrentClient`, а `db.Repository` удовлетворяет `downloads.HistoryStore` напрямую через `internal/domain`.
 
 ```mermaid
 flowchart LR
@@ -111,7 +111,6 @@ internal/
 ├── usecase/
 │   └── downloads/
 │       ├── errors.go                      # Sentinel-ошибки сценариев (ErrQBittorrentUnavailable и др.)
-│       ├── ports.go                       # Потребительские интерфейсы TorrentClient, HistoryStore и типы Torrent, Item
 │       └── service_test.go                # Unit-тесты списков, фильтрации аниме и удаления
 ├── infra/
 │   └── db/
@@ -132,7 +131,7 @@ cmd/zamazka/
 ### Изменяемые файлы
 
 - `internal/domain/entity.go` — добавить поле `ProcessingError string` в `domain.Anime`.
-- `internal/usecase/downloads/service.go` — перепроектировать `Service` на потребительские интерфейсы, добавить `List`, `GetDeleteCandidate`, `Delete`, проверку непустых категорий, фильтрацию аниме и защиту удаления.
+- `internal/usecase/downloads/service.go` — перепроектировать `Service` с потребительскими интерфейсами `TorrentClient`, `HistoryStore` и типами `Torrent`, `Item`, добавить `List`, `GetDeleteCandidate`, `Delete`, проверку непустых категорий, фильтрацию аниме и защиту удаления.
 - `internal/infra/qbittorrent/types/downloads.go` — добавить поле `Tags string` (`json:"tags"`) в `Download`.
 - `internal/infra/qbittorrent/v3/downloads.go` и `internal/infra/qbittorrent/v3/client_test.go` — исправить баг логирования при `err == nil`, безопасную обрезку тела ответа, обработку `MaxRetries <= 0`, отправку form body в `Delete`; покрыть тестами `GetDownloads` (включая `tags`) и `Delete`.
 - `internal/infra/db/migrations/001_init.up.sql` и `internal/infra/db/repository.go` — добавить колонку `processing_error TEXT NOT NULL DEFAULT ''` в таблицу `anime`, обновить чтение/запись `anime` с её учётом, добавить `ListAnimeStatesByHashes` и `DeletePendingByHash`.
