@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"zamazka/internal/infra/config"
-	"zamazka/internal/usecase/environment"
 	"zamazka/internal/web"
 )
 
@@ -23,7 +22,8 @@ const (
 	webShutdownTimeout   = 5 * time.Second
 )
 
-func runWelcomeWebServer(ctx context.Context, cfg config.WebConfig, info *environment.Info, appLogger, webLogger *slog.Logger) error {
+//nolint:gocritic // hugeParam: Dependencies передаётся один раз при старте веб-сервера
+func runWebServer(ctx context.Context, cfg config.WebConfig, deps web.Dependencies, appLogger *slog.Logger) error {
 	if ctx.Err() != nil {
 		appLogger.Info("shutting down gracefully")
 		return nil
@@ -32,10 +32,12 @@ func runWelcomeWebServer(ctx context.Context, cfg config.WebConfig, info *enviro
 		return fmt.Errorf("failed to start web UI: invalid port %d (must be between %d and %d)", cfg.Port, minWebPort, maxWebPort)
 	}
 
-	handler, err := web.NewHandler(cfg.BasePath, web.Dependencies{
-		Overview: *info,
-		Logger:   webLogger,
-	})
+	webLogger := deps.Logger
+	if webLogger == nil {
+		webLogger = slog.Default()
+		deps.Logger = webLogger
+	}
+	handler, err := web.NewHandler(cfg.BasePath, deps)
 	if err != nil {
 		return fmt.Errorf("failed to start web UI: %w", err)
 	}

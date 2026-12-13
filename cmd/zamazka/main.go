@@ -17,6 +17,8 @@ import (
 	"zamazka/internal/infra/qbittorrent"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/logger"
+	"zamazka/internal/usecase/downloads"
+	"zamazka/internal/web"
 )
 
 var appVersion string = "dev"
@@ -142,7 +144,24 @@ func run(ctx context.Context) error {
 	}
 
 	info := buildWelcomeInfo(appVersion, cfg, connection, "")
-	return runWelcomeWebServer(ctx, cfg.Web, &info, appLogger, logger.New("web"))
+	repo := db.NewRepository(store, logger.New("repository"))
+	downloadsSvc := downloads.NewService(
+		newQBDownloadsAdapter(connection.Client),
+		repo,
+		downloads.Options{
+			Categories: downloads.Categories{
+				SeriesPending: cfg.QBittorrent.CategorySeriesPending,
+				MoviePending:  cfg.QBittorrent.CategoryMoviePending,
+				AnimePending:  cfg.QBittorrent.CategoryAnimePending,
+			},
+			RemuxTag: cfg.AnimeProcessing.RemuxTag,
+		},
+	)
+	return runWebServer(ctx, cfg.Web, web.Dependencies{
+		Overview:  info,
+		Downloads: downloadsSvc,
+		Logger:    logger.New("web"),
+	}, appLogger)
 }
 
 func runCommand(ctx context.Context, args []string, stdout io.Writer) error {

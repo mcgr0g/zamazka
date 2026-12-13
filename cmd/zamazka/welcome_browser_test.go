@@ -400,7 +400,8 @@ func inspectWelcomeInIsolatedBrowser(t *testing.T, port int, basePath string, re
 	}
 
 	dom, err = chromedp.Run(actionCtx, chromedp.Evaluate[welcomeBrowserDOM](`(() => {
-		const sheet = document.styleSheets[0];
+		const linkSheets = document.querySelectorAll('link[rel="stylesheet"]');
+		const sheet = linkSheets[0]?.sheet || document.styleSheets[0];
 		const box = document.querySelector(".box");
 		const boxStyle = box ? getComputedStyle(box) : null;
 		const diag = document.querySelector('[aria-labelledby="diagnostics-heading"]');
@@ -410,7 +411,7 @@ func inspectWelcomeInIsolatedBrowser(t *testing.T, port int, basePath string, re
 			bodyText: document.body?.innerText || "",
 			diagnosticsText: diag ? diag.innerText : "",
 			interactiveCount: document.querySelectorAll("form, input, textarea, select, button, script").length,
-			stylesheetCount: document.styleSheets.length,
+			stylesheetCount: linkSheets.length,
 			stylesheetHref: sheet?.href || "",
 			stylesheetRuleLen: sheet ? sheet.cssRules.length : 0,
 			boxPaddingTop: boxStyle ? boxStyle.paddingTop : "",

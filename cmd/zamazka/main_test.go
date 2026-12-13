@@ -24,6 +24,7 @@ import (
 
 	"zamazka/internal/infra/config"
 	"zamazka/internal/usecase/environment"
+	"zamazka/internal/web"
 )
 
 func TestRunReturnsLogDirectoryError(t *testing.T) {
@@ -348,7 +349,10 @@ func TestRunWelcomeWebServerCanceledBeforeListenDoesNotBind(t *testing.T) {
 	appLogger := slog.New(slog.NewJSONHandler(&appLogs, nil))
 	webLogger := slog.New(slog.NewJSONHandler(&webLogs, nil))
 
-	err = runWelcomeWebServer(ctx, config.WebConfig{Port: addr.Port, BasePath: "/zamazka"}, &environment.Info{}, appLogger, webLogger)
+	err = runWebServer(ctx, config.WebConfig{Port: addr.Port, BasePath: "/zamazka"}, web.Dependencies{
+		Overview: environment.Info{},
+		Logger:   webLogger,
+	}, appLogger)
 	require.NoError(t, err)
 	require.Contains(t, appLogs.String(), "shutting down gracefully")
 	require.NotContains(t, appLogs.String(), "application ready")

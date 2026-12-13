@@ -1,9 +1,9 @@
 {
   "feature_name": "download-list",
   "created_at": "2026-11-23T11:43:06Z",
-  "updated_at": "2026-12-14T00:04:00Z",
+  "updated_at": "2026-12-14T01:40:00Z",
   "language": "ru",
-  "phase": "tasks-generated",
+  "phase": "implemented",
   "approvals": {
     "requirements": {
       "generated": true,
