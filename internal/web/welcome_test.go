@@ -31,15 +31,17 @@ func renderWelcomeDoc(t *testing.T, basePrefix string, info *environment.Info) (
 
 func sampleWelcomeInfo() environment.Info {
 	return environment.Info{
-		Version:              "v1.4.2",
-		QBittorrentAddress:   "http://127.0.0.1:8080/qb",
-		QBittorrentTLSIgnore: false,
-		SeriesCategories:     environment.CategoryPair{ForAnalysis: "tv-pending", AfterEnrichment: "tv-enriched"},
-		MovieCategories:      environment.CategoryPair{ForAnalysis: "movies-pending", AfterEnrichment: "movies-enriched"},
-		AnimeCategories:      environment.CategoryPair{ForAnalysis: "anime-pending", AfterEnrichment: "anime-enriched"},
-		AnimeStrategy:        domain.StrategyFlatRename,
-		AnimeTargetDir:       "/media/anime-ready",
-		ConnectionStatus:     environment.ConnectionConnected,
+		Version:               "v1.4.2",
+		QBittorrentAddress:    "http://127.0.0.1:8080/qb",
+		QBittorrentTLSIgnore:  false,
+		SeriesCategories:      environment.CategoryPair{ForAnalysis: "tv-pending", AfterEnrichment: "tv-enriched"},
+		MovieCategories:       environment.CategoryPair{ForAnalysis: "movies-pending", AfterEnrichment: "movies-enriched"},
+		AnimeCategories:       environment.CategoryPair{ForAnalysis: "anime-pending", AfterEnrichment: "anime-enriched"},
+		AnimeStrategy:         domain.StrategyFlatRename,
+		AnimeRemuxTag:         "zamazano",
+		RedownloadStrategy:    domain.RedownloadManual,
+		ExternalLookupEnabled: false,
+		ConnectionStatus:      environment.ConnectionConnected,
 	}
 }
 
@@ -66,11 +68,12 @@ func TestWelcomeTemplateRendersAllSettingsAndReadOnlyMarkers(t *testing.T) {
 		"Сериалы", "tv-pending", "tv-enriched",
 		"Фильмы", "movies-pending", "movies-enriched",
 		"Аниме", "anime-pending", "anime-enriched",
-		"flat-rename", "/media/anime-ready",
-		"Целевой каталог предназначен для результатов работы стратегий с переупаковкой.",
+		"flat-rename", "zamazano",
+		"ручной выбор (manual)", "Выключен",
 	} {
 		require.Contains(t, raw, want)
 	}
+	require.NotContains(t, raw, "Целевой каталог")
 	for _, forbidden := range []string{"идея на будущее", "запись доступна", "сохранение доступно", "запись возможна"} {
 		require.NotContains(t, strings.ToLower(raw), forbidden)
 	}
@@ -80,15 +83,20 @@ func TestWelcomeTemplateTLSRemuxEmptyCategoryAndRootPrefix(t *testing.T) {
 	info := sampleWelcomeInfo()
 	info.QBittorrentTLSIgnore = true
 	info.AnimeStrategy = domain.StrategyRemux
-	info.AnimeTargetDir = "/srv/anime-remux"
+	info.AnimeRemuxTag = "custom-remux-tag"
+	info.RedownloadStrategy = domain.RedownloadAuto
+	info.ExternalLookupEnabled = true
+	info.ExternalLookupProvider = "openserp"
+	info.ExternalLookupEndpoint = "http://127.0.0.1:7000"
 	info.MovieCategories.AfterEnrichment = ""
 
 	raw, doc := renderWelcomeDoc(t, "", &info)
 	href, _ := doc.Find(`link[rel="stylesheet"]`).Attr("href")
 	require.Equal(t, "/static/bulma.min.css", href)
 	for _, want := range []string{
-		"Да", "переупаковка (remux)", "/srv/anime-remux",
-		"Целевой каталог предназначен для результатов работы стратегий с переупаковкой.", emptyValueLabel,
+		"Да", "переупаковка (remux)", "custom-remux-tag",
+		"автоматическое применение (auto)", "Включён", "openserp", "http://127.0.0.1:7000",
+		emptyValueLabel,
 	} {
 		require.Contains(t, raw, want)
 	}
@@ -138,7 +146,10 @@ func TestWelcomeTemplateEscapesUntrustedStrings(t *testing.T) {
 	info.Version = xss
 	info.QBittorrentAddress = xss
 	info.SeriesCategories.ForAnalysis = xss
-	info.AnimeTargetDir = xss
+	info.AnimeRemuxTag = xss
+	info.ExternalLookupEnabled = true
+	info.ExternalLookupProvider = xss
+	info.ExternalLookupEndpoint = xss
 	info.ConnectionStatus = environment.ConnectionFailed
 	info.ConnectionFailure = xss
 	info.ConfigWriteFailure = xss
@@ -146,7 +157,7 @@ func TestWelcomeTemplateEscapesUntrustedStrings(t *testing.T) {
 	raw, doc := renderWelcomeDoc(t, "/", &info)
 	require.NotContains(t, raw, xss)
 	require.Zero(t, doc.Find("script").Length())
-	require.Equal(t, 6, strings.Count(raw, escaped))
+	require.Equal(t, 8, strings.Count(raw, escaped))
 }
 
 func TestNewWelcomeHandlerBasePathValidation(t *testing.T) {

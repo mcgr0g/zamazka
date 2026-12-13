@@ -21,7 +21,6 @@ var welcomeTemplateSource string
 
 const (
 	emptyValueLabel   = "Не задана"
-	emptyTargetLabel  = "Не задан"
 	staticBulmaSuffix = "/static/bulma.min.css"
 )
 
@@ -146,21 +145,28 @@ type welcomeCategoryRow struct {
 }
 
 type welcomeViewData struct {
-	StylesheetURL         string
-	Version               string
-	QBittorrentAddress    string
-	TLSIgnoreLabel        string
-	TLSIgnoreTagClass     string
-	ConnectionLabel       string
-	ConnectionBannerClass string
-	ConnectionNote        string
-	HasConnectionFailure  bool
-	ConnectionFailure     string
-	HasConfigWriteFailure bool
-	ConfigWriteFailure    string
-	Categories            []welcomeCategoryRow
-	AnimeStrategy         string
-	AnimeTargetDir        string
+	StylesheetURL             string
+	Version                   string
+	QBittorrentAddress        string
+	TLSIgnoreLabel            string
+	TLSIgnoreTagClass         string
+	ConnectionLabel           string
+	ConnectionBannerClass     string
+	ConnectionNote            string
+	HasConnectionFailure      bool
+	ConnectionFailure         string
+	HasConfigWriteFailure     bool
+	ConfigWriteFailure        string
+	Categories                []welcomeCategoryRow
+	AnimeStrategy             string
+	AnimeRemuxTag             string
+	RedownloadStrategy        string
+	ExternalLookupEnabled     bool
+	ExternalLookupLabel       string
+	ExternalLookupTagClass    string
+	HasExternalLookupProvider bool
+	ExternalLookupProvider    string
+	ExternalLookupEndpoint    string
 }
 
 func newWelcomePage() (*welcomePage, error) {
@@ -203,8 +209,20 @@ func buildWelcomeViewData(basePrefix string, info *environment.Info) welcomeView
 				AfterEnrichment: nonEmptyOr(info.AnimeCategories.AfterEnrichment, emptyValueLabel),
 			},
 		},
-		AnimeStrategy:  formatAnimeStrategy(info.AnimeStrategy),
-		AnimeTargetDir: nonEmptyOr(info.AnimeTargetDir, emptyTargetLabel),
+		AnimeStrategy:             formatAnimeStrategy(info.AnimeStrategy),
+		AnimeRemuxTag:             nonEmptyOr(info.AnimeRemuxTag, emptyValueLabel),
+		RedownloadStrategy:        formatRedownloadStrategy(info.RedownloadStrategy),
+		ExternalLookupEnabled:     info.ExternalLookupEnabled,
+		ExternalLookupLabel:       "Выключен",
+		ExternalLookupTagClass:    "is-light",
+		HasExternalLookupProvider: info.ExternalLookupEnabled && info.ExternalLookupProvider != "",
+		ExternalLookupProvider:    info.ExternalLookupProvider,
+		ExternalLookupEndpoint:    nonEmptyOr(info.ExternalLookupEndpoint, environment.UnavailableAddressText),
+	}
+
+	if info.ExternalLookupEnabled {
+		data.ExternalLookupLabel = "Включён"
+		data.ExternalLookupTagClass = "is-info is-light"
 	}
 
 	if info.QBittorrentTLSIgnore {
@@ -238,6 +256,17 @@ func formatAnimeStrategy(strategy domain.AnimeStrategy) string {
 		return "flat-rename"
 	case domain.StrategyRemux:
 		return "переупаковка (remux)"
+	default:
+		return nonEmptyOr(string(strategy), emptyValueLabel)
+	}
+}
+
+func formatRedownloadStrategy(strategy domain.RedownloadStrategy) string {
+	switch strategy {
+	case domain.RedownloadManual:
+		return "ручной выбор (manual)"
+	case domain.RedownloadAuto:
+		return "автоматическое применение (auto)"
 	default:
 		return nonEmptyOr(string(strategy), emptyValueLabel)
 	}

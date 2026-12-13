@@ -8,7 +8,7 @@
 </head>
 <body>
   <main class="section">
-    <div class="container">
+    <div class="container is-max-tablet">
       <header class="mb-5">
         <h1 class="title is-3">zamazka — обзор состояния и настроек</h1>
         <p class="subtitle is-6 has-text-grey">Режим только для чтения: просмотр действующих настроек и сведений о запуске без изменения конфигурации.</p>
@@ -85,10 +85,31 @@
               <td><code>{{.AnimeStrategy}}</code></td>
             </tr>
             <tr>
-              <th scope="row">Целевой каталог готового контента</th>
+              <th scope="row">Служебный тег переупаковки</th>
+              <td><code>{{.AnimeRemuxTag}}</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="box mb-5" aria-labelledby="extra-heading">
+        <h2 id="extra-heading" class="title is-5">Дополнительные настройки</h2>
+        <table class="table is-fullwidth is-striped">
+          <tbody>
+            <tr>
+              <th scope="row">Стратегия перезагрузки</th>
+              <td><code>{{.RedownloadStrategy}}</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Внешний поиск названия</th>
               <td>
-                <code>{{.AnimeTargetDir}}</code>
-                <p class="help">Целевой каталог предназначен для результатов работы стратегий с переупаковкой.</p>
+                <span class="tag is-medium {{.ExternalLookupTagClass}}">{{.ExternalLookupLabel}}</span>
+                {{- if .ExternalLookupEnabled}}
+                {{- if .HasExternalLookupProvider}}
+                <p class="mt-2 is-size-7">Провайдер: <code>{{.ExternalLookupProvider}}</code></p>
+                {{- end}}
+                <p class="mt-1 is-size-7">Адрес: <code>{{.ExternalLookupEndpoint}}</code></p>
+                {{- end}}
               </td>
             </tr>
           </tbody>

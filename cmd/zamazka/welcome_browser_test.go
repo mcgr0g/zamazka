@@ -455,8 +455,9 @@ func assertCommonWelcomeDOM(
 		"e2e-movies-pending", "e2e-movies-enriched",
 		"e2e-anime-pending", "e2e-anime-enriched",
 		strategyLabel,
-		"не задан",
-		"Целевой каталог предназначен для результатов работы стратегий с переупаковкой.",
+		"zamazano",
+		"ручной выбор (manual)",
+		"Выключен",
 	} {
 		require.Contains(t, snap.BodyText, want)
 	}

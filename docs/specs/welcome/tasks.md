@@ -59,3 +59,20 @@
   - _Boundary: сквозная проверка cmd/zamazka и Web UI_
   - _Depends: 1.2, 1.3, 4_
   - _Requirements: 1.1, 1.2, 2.1, 2.2, 3.1, 3.2, 4.1, 4.2, 4.4, 5.1, 6.1, 7.1, 7.2, 7.3, 7.4_
+
+- [x] 6. Синхронизировать обзор с обновлённой конфигурацией (`Existing Spec Update`)
+- [x] 6.1 Обновить снимок `environment.Info` и проекцию в `cmd/zamazka`
+  - В `internal/usecase/environment/info.go`: удалить `AnimeTargetDir`; добавить `AnimeRemuxTag`, `RedownloadStrategy`, `ExternalLookupEnabled`, `ExternalLookupProvider`, `ExternalLookupEndpoint`.
+  - В `cmd/zamazka/welcome_info.go`: заполнять новые поля из `cfg` (адрес `ExternalLookup.Endpoint` нормализовать через `FormatDisplayAddress` только при `Enabled`; `APIKey` в снимок не передавать).
+  - Обновить тесты в `cmd/zamazka/welcome_info_test.go` (включая проверку отсутствия утечки `external_lookup.api_key` и секретов в URL внешнего поиска).
+  - _Boundary: internal/usecase/environment, cmd/zamazka_
+  - _Depends: 5_
+  - _Requirements: 7.2, 7.5, 8.1, 8.2, 8.3_
+
+- [x] 6.2 Обновить шаблон обзора, HTTP-рендер, тесты и документацию
+  - В `internal/web/welcome.go` и `internal/web/templates/welcome.html`: убрать `AnimeTargetDir` и пояснение к нему; добавить отображение служебного тега переупаковки (`AnimeRemuxTag`), стратегии перезагрузки (`manual`/`auto`) и состояния внешнего поиска (`Выключен` / `Включён` + провайдер + адрес); оформить контейнер в одну центрированную колонку (`container is-max-tablet`).
+  - Обновить тесты в `internal/web/welcome_test.go` и `cmd/zamazka/welcome_browser_test.go` (убрать устаревшие проверки `target_dir` и добавить проверки новых полей и экранирования).
+  - Синхронизировать `docs/specs/welcome/brief.md` (`Current State` и `Planned Follow-up Updates`), `docs/design/screen-map.md` (убрать упоминание `./media/anime` в секции «Экран „Обзор“: категории») и отметить пункт `welcome` в `docs/steering/roadmap.md`.
+  - _Boundary: internal/web, cmd/zamazka, docs/specs/welcome/brief.md, docs/design/screen-map.md, docs/steering/roadmap.md (интеграция)_
+  - _Depends: 6.1_
+  - _Requirements: 1.1, 7.2, 7.5, 8.1, 8.2, 8.3_

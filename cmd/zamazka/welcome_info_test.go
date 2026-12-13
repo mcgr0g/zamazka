@@ -51,6 +51,15 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 			Strategy: domain.StrategyRemux,
 			RemuxTag: "zamazano",
 		},
+		Redownload: config.RedownloadConfig{
+			Strategy: domain.RedownloadAuto,
+		},
+		ExternalLookup: config.ExternalLookupConfig{
+			Enabled:  true,
+			Provider: "openserp",
+			Endpoint: "https://lookup-user:lookup-pass@search.internal:7000/api?key=lookup-query#lookup-frag",
+			APIKey:   "private-lookup-api-key",
+		},
 	}
 
 	info := buildWelcomeInfo("v1.2.3", cfg, startupConnection{Client: stubStartupClient{}}, "")
@@ -62,12 +71,19 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 	require.Equal(t, environment.CategoryPair{ForAnalysis: "movies-pending", AfterEnrichment: "movies-enriched"}, info.MovieCategories)
 	require.Equal(t, environment.CategoryPair{ForAnalysis: "anime-pending", AfterEnrichment: ""}, info.AnimeCategories)
 	require.Equal(t, domain.StrategyRemux, info.AnimeStrategy)
-	require.Empty(t, info.AnimeTargetDir)
+	require.Equal(t, "zamazano", info.AnimeRemuxTag)
+	require.Equal(t, domain.RedownloadAuto, info.RedownloadStrategy)
+	require.True(t, info.ExternalLookupEnabled)
+	require.Equal(t, "openserp", info.ExternalLookupProvider)
+	require.Equal(t, "https://search.internal:7000/api", info.ExternalLookupEndpoint)
 	require.Equal(t, environment.ConnectionConnected, info.ConnectionStatus)
 	require.Empty(t, info.ConnectionFailure)
 
 	serialized := fmt.Sprintf("%+v", info)
-	for _, secret := range []string{"secret-user", "secret-pass", "secret-query", "secret-frag", "private-admin", "private-password"} {
+	for _, secret := range []string{
+		"secret-user", "secret-pass", "secret-query", "secret-frag", "private-admin", "private-password",
+		"lookup-user", "lookup-pass", "lookup-query", "lookup-frag", "private-lookup-api-key",
+	} {
 		require.NotContains(t, serialized, secret)
 	}
 }
@@ -81,7 +97,16 @@ func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 		},
 		AnimeProcessing: config.AnimeProcessingConfig{
 			Strategy: domain.StrategyFlatRename,
-			RemuxTag: "zamazano",
+			RemuxTag: "custom-tag",
+		},
+		Redownload: config.RedownloadConfig{
+			Strategy: domain.RedownloadManual,
+		},
+		ExternalLookup: config.ExternalLookupConfig{
+			Enabled:  false,
+			Provider: "ignored-when-disabled",
+			Endpoint: "http://ignored.internal:7000",
+			APIKey:   "ignored-secret",
 		},
 	}
 
@@ -94,7 +119,11 @@ func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 		require.Equal(t, reason, info.ConnectionFailure)
 		require.Equal(t, "config directory is read-only", info.ConfigWriteFailure)
 		require.Equal(t, domain.StrategyFlatRename, info.AnimeStrategy)
-		require.Empty(t, info.AnimeTargetDir)
+		require.Equal(t, "custom-tag", info.AnimeRemuxTag)
+		require.Equal(t, domain.RedownloadManual, info.RedownloadStrategy)
+		require.False(t, info.ExternalLookupEnabled)
+		require.Empty(t, info.ExternalLookupProvider)
+		require.Empty(t, info.ExternalLookupEndpoint)
 	})
 
 	t.Run("unknown startup status never derives connected from config or address", func(t *testing.T) {

@@ -27,6 +27,13 @@ func buildWelcomeInfo(version string, cfg *config.Config, conn startupConnection
 			AfterEnrichment: cfg.QBittorrent.CategoryAnimeEnriched,
 		}
 		info.AnimeStrategy = cfg.AnimeProcessing.Strategy
+		info.AnimeRemuxTag = cfg.AnimeProcessing.RemuxTag
+		info.RedownloadStrategy = cfg.Redownload.Strategy
+		info.ExternalLookupEnabled = cfg.ExternalLookup.Enabled
+		if cfg.ExternalLookup.Enabled {
+			info.ExternalLookupProvider = cfg.ExternalLookup.Provider
+			info.ExternalLookupEndpoint = environment.FormatDisplayAddress(cfg.ExternalLookup.Endpoint)
+		}
 	}
 
 	switch {
