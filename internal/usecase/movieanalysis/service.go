@@ -52,6 +52,8 @@ func NewService(reader TorrentReader, parser *mediaparse.MovieParser) *Service {
 }
 
 // AnalyzeMovie анализирует выбранную загрузку фильма (первично или после ручного пересчёта) без мутаций.
+//
+//nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
 func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
 	if req.ManualSubmitted && strings.TrimSpace(req.Pattern) == "" {
 		return domain.MovieAnalysisResult{}, ErrEmptyPattern
@@ -80,8 +82,8 @@ func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequ
 	}
 
 	classified := s.parser.ClassifyMovieFiles(paths)
-	outcome := s.parseVideos(classified.VideoFiles, req)
-	editablePattern := resolveEditablePattern(req, outcome, s.parser.DefaultMoviePattern())
+	outcome := s.parseVideos(classified.VideoFiles, &req)
+	editablePattern := resolveEditablePattern(&req, &outcome, s.parser.DefaultMoviePattern())
 	sampleFile := pickSampleFile(classified.VideoFiles, paths, dl.Name)
 
 	result := domain.MovieAnalysisResult{
@@ -122,10 +124,10 @@ func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequ
 		return result, nil
 	}
 
-	selectedMain := resolveSelectedMain(req, outcome.MatchedVideos, sizeByPath)
+	selectedMain := resolveSelectedMain(&req, outcome.MatchedVideos, sizeByPath)
 	result.SelectedMainFile = selectedMain
 
-	title, year, version := resolveMetadata(req, outcome.MatchedVideos, selectedMain)
+	title, year, version := resolveMetadata(&req, outcome.MatchedVideos, selectedMain)
 	result.Title = title
 	result.Year = year
 	result.Version = version
@@ -134,13 +136,13 @@ func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequ
 	result.RecognizedVideos = recognizedEntries
 	result.AllFiles = collectAllFiles(recognizedEntries, unrecEntries, auxEntries, nonMediaEntries)
 
-	result.Warnings, result.Conflicts = collectIssues(outcome, title, year, selectedMain)
+	result.Warnings, result.Conflicts = collectIssues(&outcome, title, year, selectedMain)
 
-	plan, unavailableReason := buildRenamePlan(dl.Hash, selectedMain, title, year, version, outcome)
+	plan, unavailableReason := buildRenamePlan(dl.Hash, selectedMain, title, year, version, &outcome)
 	result.Plan = plan
 	result.PlanUnavailableReason = unavailableReason
 
-	if isCleanSuccess(outcome, title, year, selectedMain, plan) {
+	if isCleanSuccess(&outcome, title, year, selectedMain, plan) {
 		result.State = domain.MovieAnalysisStateSuccess
 	} else {
 		result.State = domain.MovieAnalysisStateConflicts
@@ -150,6 +152,8 @@ func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequ
 }
 
 // BuildMovieSnapshot формирует санитизированный диагностический снимок загрузки фильма без секретов qBittorrent.
+//
+//nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
 func (s *Service) BuildMovieSnapshot(ctx context.Context, req domain.MovieAnalysisRequest) (domain.MovieDiagnosticSnapshot, error) {
 	analysis, err := s.AnalyzeMovie(ctx, req)
 	if err != nil {
@@ -200,7 +204,7 @@ func (s *Service) BuildMovieSnapshot(ctx context.Context, req domain.MovieAnalys
 	}, nil
 }
 
-func (s *Service) parseVideos(videoFiles []string, req domain.MovieAnalysisRequest) mediaparse.MovieParseOutcome {
+func (s *Service) parseVideos(videoFiles []string, req *domain.MovieAnalysisRequest) mediaparse.MovieParseOutcome {
 	if req.ManualSubmitted {
 		return s.parser.ParseMovieWithPattern(videoFiles, req.Pattern)
 	}
@@ -218,7 +222,7 @@ func indexFiles(files []TorrentFile) (paths []string, sizeByPath map[string]int6
 	return paths, sizeByPath, totalSize
 }
 
-func resolveEditablePattern(req domain.MovieAnalysisRequest, outcome mediaparse.MovieParseOutcome, defaultPattern string) string {
+func resolveEditablePattern(req *domain.MovieAnalysisRequest, outcome *mediaparse.MovieParseOutcome, defaultPattern string) string {
 	if req.ManualSubmitted {
 		return strings.TrimSpace(req.Pattern)
 	}
@@ -238,7 +242,7 @@ func pickSampleFile(videoFiles, allPaths []string, fallback string) string {
 	return fallback
 }
 
-func resolveSelectedMain(req domain.MovieAnalysisRequest, matched []mediaparse.MovieVideoMatch, sizeByPath map[string]int64) string {
+func resolveSelectedMain(req *domain.MovieAnalysisRequest, matched []mediaparse.MovieVideoMatch, sizeByPath map[string]int64) string {
 	requested := strings.TrimSpace(req.SelectedMainFile)
 	if requested == "" && len(req.SelectedMainFiles) == 1 {
 		requested = strings.TrimSpace(req.SelectedMainFiles[0])
@@ -265,7 +269,7 @@ func resolveSelectedMain(req domain.MovieAnalysisRequest, matched []mediaparse.M
 	return bestPath
 }
 
-func resolveMetadata(req domain.MovieAnalysisRequest, matched []mediaparse.MovieVideoMatch, selectedMain string) (title, year, version string) {
+func resolveMetadata(req *domain.MovieAnalysisRequest, matched []mediaparse.MovieVideoMatch, selectedMain string) (title, year, version string) {
 	chosen := matched[0]
 	for _, m := range matched {
 		if m.Path == selectedMain {
@@ -340,7 +344,7 @@ func collectAllFiles(groups ...[]domain.MovieFileEntry) []domain.MovieFileEntry 
 	return all
 }
 
-func collectIssues(outcome mediaparse.MovieParseOutcome, title, year, selectedMain string) (warnings, conflicts []string) {
+func collectIssues(outcome *mediaparse.MovieParseOutcome, title, year, selectedMain string) (warnings, conflicts []string) {
 	if len(outcome.MatchedVideos) >= 2 {
 		conflicts = append(conflicts, "Найдено несколько видеофайлов фильма — выберите один основной файл или пропустите лишние.")
 	}
@@ -359,7 +363,7 @@ func collectIssues(outcome mediaparse.MovieParseOutcome, title, year, selectedMa
 	return warnings, conflicts
 }
 
-func buildRenamePlan(hash, selectedMain, title, year, version string, outcome mediaparse.MovieParseOutcome) (*domain.MovieRenamePlan, string) {
+func buildRenamePlan(hash, selectedMain, title, year, version string, outcome *mediaparse.MovieParseOutcome) (plan *domain.MovieRenamePlan, unavailableReason string) {
 	if selectedMain == "" || selectedMain == skipAllSentinel {
 		return nil, "Выберите один основной видеофайл для формирования плана."
 	}
@@ -392,7 +396,7 @@ func buildRenamePlan(hash, selectedMain, title, year, version string, outcome me
 	}, ""
 }
 
-func isCleanSuccess(outcome mediaparse.MovieParseOutcome, title, year, selectedMain string, plan *domain.MovieRenamePlan) bool {
+func isCleanSuccess(outcome *mediaparse.MovieParseOutcome, title, year, selectedMain string, plan *domain.MovieRenamePlan) bool {
 	return len(outcome.MatchedVideos) == 1 &&
 		len(outcome.UnrecognizedVideos) == 0 &&
 		title != "" &&

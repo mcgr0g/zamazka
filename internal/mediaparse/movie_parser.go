@@ -158,7 +158,7 @@ func (p *MovieParser) ParseMovieWithStrategies(videoFiles []string) MovieParseOu
 }
 
 // ParseMovieWithPattern разбирает все видеофайлы по заданному вручную паттерну.
-func (p *MovieParser) ParseMovieWithPattern(videoFiles []string, pattern string) MovieParseOutcome {
+func (*MovieParser) ParseMovieWithPattern(videoFiles []string, pattern string) MovieParseOutcome {
 	trimmed := strings.TrimSpace(pattern)
 	if len(videoFiles) == 0 || trimmed == "" {
 		return MovieParseOutcome{

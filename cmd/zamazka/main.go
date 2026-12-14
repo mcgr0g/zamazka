@@ -17,7 +17,9 @@ import (
 	"zamazka/internal/infra/qbittorrent"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/logger"
+	"zamazka/internal/mediaparse"
 	"zamazka/internal/usecase/downloads"
+	"zamazka/internal/usecase/movieanalysis"
 	"zamazka/internal/web"
 )
 
@@ -157,11 +159,33 @@ func run(ctx context.Context) error {
 			RemuxTag: cfg.AnimeProcessing.RemuxTag,
 		},
 	)
+	movieAnalysisSvc := movieanalysis.NewService(
+		newQBMovieAnalysisAdapter(connection.Client, cfg.QBittorrent.CategoryMoviePending),
+		newMovieParserFromConfig(cfg),
+	)
 	return runWebServer(ctx, cfg.Web, web.Dependencies{
-		Overview:  info,
-		Downloads: downloadsSvc,
-		Logger:    logger.New("web"),
+		Overview:      info,
+		Downloads:     downloadsSvc,
+		MovieAnalysis: movieAnalysisSvc,
+		Logger:        logger.New("web"),
 	}, appLogger)
+}
+
+func newMovieParserFromConfig(cfg *config.Config) *mediaparse.MovieParser {
+	strategies := make([]mediaparse.ParseStrategy, 0, len(cfg.Kino.Strategies))
+	for _, st := range cfg.Kino.Strategies {
+		strategies = append(strategies, mediaparse.ParseStrategy{
+			Name:          st.Name,
+			HasRootFolder: st.HasRootFolder,
+			FolderPattern: st.FolderPattern,
+			FilePattern:   st.FilePattern,
+		})
+	}
+	return mediaparse.NewMovieParser(strategies, mediaparse.MediaExtensions{
+		Video:     cfg.Extensions.Extensions.Video,
+		Audio:     cfg.Extensions.Extensions.Audio,
+		Subtitles: cfg.Extensions.Extensions.Subtitles,
+	})
 }
 
 func runCommand(ctx context.Context, args []string, stdout io.Writer) error {

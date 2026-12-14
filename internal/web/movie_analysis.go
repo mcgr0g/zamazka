@@ -29,41 +29,41 @@ type movieFileView struct {
 }
 
 type movieAnalysisViewData struct {
-	StylesheetURL       string
-	BackURL             string
-	RetryURL            string
-	FormActionURL       string
-	ApplyActionURL      string
-	SnapshotURL         string
-	ErrorMessage        string
-	CanRetry            bool
-	TorrentHash         string
-	TorrentName         string
-	Category            string
-	TotalSizeLabel      string
-	TotalFiles          int
-	IsSuccess           bool
-	IsConflicts         bool
-	MatchedStrategyName string
-	MatchedPattern      string
-	EditablePattern     string
-	SampleFile          string
-	Title               string
-	Year                string
-	Version             string
-	Warnings            []string
-	Conflicts           []string
-	ValidationError     string
-	ShowConflictSelector bool
-	SelectedMainFile    string
-	RecognizedVideos    []movieFileView
-	UnrecognizedVideos  []movieFileView
-	AllFiles            []movieFileView
-	Placeholders        []moviePlaceholderView
-	HasPlan             bool
-	PlanTargetName      string
-	PlanMainSource      string
-	PlanSkippedFiles    []string
+	StylesheetURL         string
+	BackURL               string
+	RetryURL              string
+	FormActionURL         string
+	ApplyActionURL        string
+	SnapshotURL           string
+	ErrorMessage          string
+	CanRetry              bool
+	TorrentHash           string
+	TorrentName           string
+	Category              string
+	TotalSizeLabel        string
+	TotalFiles            int
+	IsSuccess             bool
+	IsConflicts           bool
+	MatchedStrategyName   string
+	MatchedPattern        string
+	EditablePattern       string
+	SampleFile            string
+	Title                 string
+	Year                  string
+	Version               string
+	Warnings              []string
+	Conflicts             []string
+	ValidationError       string
+	ShowConflictSelector  bool
+	SelectedMainFile      string
+	RecognizedVideos      []movieFileView
+	UnrecognizedVideos    []movieFileView
+	AllFiles              []movieFileView
+	Placeholders          []moviePlaceholderView
+	HasPlan               bool
+	PlanTargetName        string
+	PlanMainSource        string
+	PlanSkippedFiles      []string
 	PlanUnavailableReason string
 }
 
@@ -82,11 +82,14 @@ func (h *appHandler) handleMovieAnalysisGet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	data := h.buildMovieAnalysisViewData(res, "")
+	data := h.buildMovieAnalysisViewData(&res, "")
 	h.renderTemplate(w, r, http.StatusOK, h.pages.movieAnalysis, data, "movie_analysis")
 }
 
+const maxMovieFormBytes = 1 << 20
+
 func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
 	if err := r.ParseForm(); err != nil {
 		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные формы анализа фильма.")
 		return
@@ -111,14 +114,14 @@ func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Requ
 	res, err := h.movieAnalysis.AnalyzeMovie(r.Context(), req)
 	if err != nil {
 		if validationMsg := movieValidationMessage(err); validationMsg != "" {
-			h.renderMovieValidationError(w, r, req, validationMsg)
+			h.renderMovieValidationError(w, r, &req, validationMsg)
 			return
 		}
 		h.renderMovieAnalysisError(w, r, hash, err)
 		return
 	}
 
-	data := h.buildMovieAnalysisViewData(res, "")
+	data := h.buildMovieAnalysisViewData(&res, "")
 	h.renderTemplate(w, r, http.StatusOK, h.pages.movieAnalysis, data, "movie_analysis")
 }
 
@@ -161,6 +164,7 @@ func (h *appHandler) handleMovieSnapshotGet(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
 	if err := r.ParseForm(); err != nil {
 		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные подтверждения плана.")
 		return
@@ -204,7 +208,7 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 	h.renderTemplate(w, r, http.StatusNotImplemented, h.pages.handoffUnavailable, data, "handoff_unavailable")
 }
 
-func (h *appHandler) renderMovieValidationError(w http.ResponseWriter, r *http.Request, req domain.MovieAnalysisRequest, validationMsg string) {
+func (h *appHandler) renderMovieValidationError(w http.ResponseWriter, r *http.Request, req *domain.MovieAnalysisRequest, validationMsg string) {
 	res, err := h.movieAnalysis.AnalyzeMovie(r.Context(), domain.MovieAnalysisRequest{
 		TorrentHash: req.TorrentHash,
 	})
@@ -224,7 +228,7 @@ func (h *appHandler) renderMovieValidationError(w http.ResponseWriter, r *http.R
 		res.Version = v
 	}
 
-	data := h.buildMovieAnalysisViewData(res, validationMsg)
+	data := h.buildMovieAnalysisViewData(&res, validationMsg)
 	h.renderTemplate(w, r, http.StatusUnprocessableEntity, h.pages.movieAnalysis, data, "movie_analysis")
 }
 
@@ -272,7 +276,7 @@ func (h *appHandler) renderMovieUnavailableHandoff(w http.ResponseWriter, r *htt
 	h.renderTemplate(w, r, http.StatusNotImplemented, h.pages.handoffUnavailable, data, "handoff_unavailable")
 }
 
-func (h *appHandler) buildMovieAnalysisViewData(res domain.MovieAnalysisResult, validationErr string) movieAnalysisViewData {
+func (h *appHandler) buildMovieAnalysisViewData(res *domain.MovieAnalysisResult, validationErr string) movieAnalysisViewData {
 	recognized := make([]movieFileView, 0, len(res.RecognizedVideos))
 	for i, f := range res.RecognizedVideos {
 		recognized = append(recognized, movieFileView{
@@ -306,35 +310,35 @@ func (h *appHandler) buildMovieAnalysisViewData(res domain.MovieAnalysisResult, 
 	}
 
 	data := movieAnalysisViewData{
-		StylesheetURL:        h.prefix + staticBulmaSuffix,
-		BackURL:              h.downloadsListURL(domain.CategoryKino),
-		RetryURL:             h.movieAnalysisURL(res.TorrentHash),
-		FormActionURL:        h.prefix + "/analysis",
-		ApplyActionURL:       h.prefix + "/analysis/apply",
-		SnapshotURL:          h.movieSnapshotURL(res.TorrentHash),
-		TorrentHash:          res.TorrentHash,
-		TorrentName:          res.TorrentName,
-		Category:             res.Category,
-		TotalSizeLabel:       formatSize(res.TotalSize),
-		TotalFiles:           res.TotalFiles,
-		IsSuccess:            res.State == domain.MovieAnalysisStateSuccess,
-		IsConflicts:          res.State == domain.MovieAnalysisStateConflicts,
-		MatchedStrategyName:  res.MatchedStrategyName,
-		MatchedPattern:       res.MatchedPattern,
-		EditablePattern:      res.EditablePattern,
-		SampleFile:           res.SampleFile,
-		Title:                res.Title,
-		Year:                 res.Year,
-		Version:              res.Version,
-		Warnings:             res.Warnings,
-		Conflicts:            res.Conflicts,
-		ValidationError:      validationErr,
-		ShowConflictSelector: len(recognized) > 1 || len(unrecognized) > 0,
-		SelectedMainFile:     res.SelectedMainFile,
-		RecognizedVideos:     recognized,
-		UnrecognizedVideos:   unrecognized,
-		AllFiles:             allFiles,
-		Placeholders:         defaultMoviePlaceholders(),
+		StylesheetURL:         h.prefix + staticBulmaSuffix,
+		BackURL:               h.downloadsListURL(domain.CategoryKino),
+		RetryURL:              h.movieAnalysisURL(res.TorrentHash),
+		FormActionURL:         h.prefix + "/analysis",
+		ApplyActionURL:        h.prefix + "/analysis/apply",
+		SnapshotURL:           h.movieSnapshotURL(res.TorrentHash),
+		TorrentHash:           res.TorrentHash,
+		TorrentName:           res.TorrentName,
+		Category:              res.Category,
+		TotalSizeLabel:        formatSize(res.TotalSize),
+		TotalFiles:            res.TotalFiles,
+		IsSuccess:             res.State == domain.MovieAnalysisStateSuccess,
+		IsConflicts:           res.State == domain.MovieAnalysisStateConflicts,
+		MatchedStrategyName:   res.MatchedStrategyName,
+		MatchedPattern:        res.MatchedPattern,
+		EditablePattern:       res.EditablePattern,
+		SampleFile:            res.SampleFile,
+		Title:                 res.Title,
+		Year:                  res.Year,
+		Version:               res.Version,
+		Warnings:              res.Warnings,
+		Conflicts:             res.Conflicts,
+		ValidationError:       validationErr,
+		ShowConflictSelector:  len(recognized) > 1 || len(unrecognized) > 0,
+		SelectedMainFile:      res.SelectedMainFile,
+		RecognizedVideos:      recognized,
+		UnrecognizedVideos:    unrecognized,
+		AllFiles:              allFiles,
+		Placeholders:          defaultMoviePlaceholders(),
 		PlanUnavailableReason: res.PlanUnavailableReason,
 	}
 

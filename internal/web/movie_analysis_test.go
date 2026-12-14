@@ -22,10 +22,12 @@ type fakeMovieAnalysisService struct {
 	snapshotFn func(ctx context.Context, req domain.MovieAnalysisRequest) (domain.MovieDiagnosticSnapshot, error)
 }
 
+//nolint:gocritic // hugeParam: реализация интерфейса MovieAnalysisService
 func (f *fakeMovieAnalysisService) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
 	return f.analyzeFn(ctx, req)
 }
 
+//nolint:gocritic // hugeParam: реализация интерфейса MovieAnalysisService
 func (f *fakeMovieAnalysisService) BuildMovieSnapshot(ctx context.Context, req domain.MovieAnalysisRequest) (domain.MovieDiagnosticSnapshot, error) {
 	return f.snapshotFn(ctx, req)
 }
@@ -119,7 +121,7 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 	t.Run("success state renders under basePath with back link and no bottom nav", func(t *testing.T) {
 		t.Parallel()
 
-		req := httptest.NewRequest(http.MethodGet, "/zamazka/analysis?type=kino&hash=ok", http.NoBody)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=kino&hash=ok", http.NoBody)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 
@@ -136,7 +138,7 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 	t.Run("conflicts state renders selector and sample file", func(t *testing.T) {
 		t.Parallel()
 
-		req := httptest.NewRequest(http.MethodGet, "/zamazka/analysis?type=kino&hash=conf", http.NoBody)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=kino&hash=conf", http.NoBody)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 
@@ -152,7 +154,7 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 	t.Run("unrecognized state hides plan and shows default pattern", func(t *testing.T) {
 		t.Parallel()
 
-		req := httptest.NewRequest(http.MethodGet, "/zamazka/analysis?type=kino&hash=unrec", http.NoBody)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=kino&hash=unrec", http.NoBody)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 
@@ -167,7 +169,7 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 	t.Run("serial handoff remains 501 Not Implemented", func(t *testing.T) {
 		t.Parallel()
 
-		req := httptest.NewRequest(http.MethodGet, "/zamazka/analysis?type=serial&hash=s1", http.NoBody)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=serial&hash=s1", http.NoBody)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 
@@ -232,7 +234,7 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 	t.Run("qbittorrent unavailable renders 503 without plan", func(t *testing.T) {
 		t.Parallel()
 
-		req := httptest.NewRequest(http.MethodGet, "/zamazka/analysis?type=kino&hash=unavail", http.NoBody)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=kino&hash=unavail", http.NoBody)
 		rec := httptest.NewRecorder()
 		hNoApply.ServeHTTP(rec, req)
 
@@ -243,7 +245,7 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 	t.Run("missing download renders 404 with back link", func(t *testing.T) {
 		t.Parallel()
 
-		req := httptest.NewRequest(http.MethodGet, "/zamazka/analysis?type=kino&hash=missing", http.NoBody)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=kino&hash=missing", http.NoBody)
 		rec := httptest.NewRecorder()
 		hNoApply.ServeHTTP(rec, req)
 
@@ -261,7 +263,7 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 			"title":   {"Матрица"},
 			"year":    {"1999"},
 		}
-		req := httptest.NewRequest(http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()
 		hNoApply.ServeHTTP(rec, req)
@@ -285,7 +287,7 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 			"video_path_1": {"b.mkv"},
 			"role_1":       {"main"},
 		}
-		req := httptest.NewRequest(http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()
 		hNoApply.ServeHTTP(rec, req)
@@ -297,7 +299,7 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 	t.Run("GET snapshot returns JSON attachment without secrets", func(t *testing.T) {
 		t.Parallel()
 
-		req := httptest.NewRequest(http.MethodGet, "/zamazka/analysis/snapshot?type=kino&hash=deadbeef1234", http.NoBody)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis/snapshot?type=kino&hash=deadbeef1234", http.NoBody)
 		rec := httptest.NewRecorder()
 		hNoApply.ServeHTTP(rec, req)
 
@@ -315,13 +317,13 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 			"target_name": {"Матрица (1999).mkv"},
 		}
 
-		req1 := httptest.NewRequest(http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		req1 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
 		req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec1 := httptest.NewRecorder()
 		hNoApply.ServeHTTP(rec1, req1)
 		require.Equal(t, http.StatusNotImplemented, rec1.Code)
 
-		req2 := httptest.NewRequest(http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
 		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec2 := httptest.NewRecorder()
 		hWithApply.ServeHTTP(rec2, req2)
