@@ -24,13 +24,14 @@ const (
 
 // MovieAnalysisRequest содержит входные параметры первичного анализа или ручного пересчёта.
 type MovieAnalysisRequest struct {
-	TorrentHash      string
-	ManualSubmitted  bool
-	Pattern          string
-	Title            string
-	Year             string
-	Version          string
-	SelectedMainFile string
+	TorrentHash       string
+	ManualSubmitted   bool
+	Pattern           string
+	Title             string
+	Year              string
+	Version           string
+	SelectedMainFile  string
+	SelectedMainFiles []string
 }
 
 // MovieFileEntry описывает отдельный файл раздачи с его ролью и извлечёнными сведениями.
