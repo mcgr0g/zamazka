@@ -130,31 +130,16 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		return nil, err
 	}
 
-	var cfg Config
-	cfg.Logging = LoggingConfig{
-		Level:        v.GetString("LOG_LEVEL_GLOBAL"),
-		File:         v.GetString("LOG_FILE"),
-		ModuleLevels: make(map[string]string),
-	}
-	for _, key := range v.AllKeys() {
-		if module, ok := strings.CutPrefix(key, "log_level_"); ok && module != "global" {
-			cfg.Logging.ModuleLevels[module] = v.GetString(key)
-		}
+	cfg := Config{
+		Logging: decodeLoggingConfig(v),
 	}
 
-	if err := applyEnvironment(v); err != nil {
-		return nil, err
+	if envErr := applyEnvironment(v); envErr != nil {
+		return nil, envErr
 	}
 
-	if err := v.Unmarshal(&cfg, func(decoder *mapstructure.DecoderConfig) {
-		decoder.IgnoreUntaggedFields = true
-	}); err != nil {
-		var field *mapstructure.DecodeError
-		key := ""
-		if errors.As(err, &field) {
-			key = knownDecodeKey(field.Name())
-		}
-		return nil, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: err}
+	if unmarshalErr := unmarshalConfig(v, source, &cfg); unmarshalErr != nil {
+		return nil, unmarshalErr
 	}
 	if cfg.QBittorrent.Timeout, err = decodeDuration(v, source, "qbittorrent.timeout"); err != nil {
 		return nil, err
@@ -228,33 +213,62 @@ func knownDecodeKey(path string) string {
 	return path
 }
 
-func readSource(configDir, localDir, systemDir string) ([]byte, string, error) {
+func decodeLoggingConfig(v *viper.Viper) LoggingConfig {
+	logging := LoggingConfig{
+		Level:        v.GetString("LOG_LEVEL_GLOBAL"),
+		File:         v.GetString("LOG_FILE"),
+		ModuleLevels: make(map[string]string),
+	}
+	for _, key := range v.AllKeys() {
+		if module, ok := strings.CutPrefix(key, "log_level_"); ok && module != "global" {
+			logging.ModuleLevels[module] = v.GetString(key)
+		}
+	}
+	return logging
+}
+
+func unmarshalConfig(v *viper.Viper, source string, cfg *Config) error {
+	if err := v.Unmarshal(cfg, func(decoder *mapstructure.DecoderConfig) {
+		decoder.IgnoreUntaggedFields = true
+	}); err != nil {
+		var field *mapstructure.DecodeError
+		key := ""
+		if errors.As(err, &field) {
+			key = knownDecodeKey(field.Name())
+		}
+		return &LoadError{Stage: StageDecode, Source: source, Key: key, Err: err}
+	}
+	return nil
+}
+
+func readSource(configDir, localDir, systemDir string) (contents []byte, source string, err error) {
 	for _, dir := range [...]string{configDir, localDir, systemDir} {
 		if dir == "" {
 			continue
 		}
 		path := filepath.Join(dir, "config.toml")
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
+		info, statErr := os.Lstat(path)
+		if errors.Is(statErr, os.ErrNotExist) {
 			continue
 		}
-		if err != nil {
-			return nil, path, err
+		if statErr != nil {
+			return nil, path, statErr
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			info, err = os.Stat(path)
-			if err != nil {
-				return nil, path, err
+			info, statErr = os.Stat(path)
+			if statErr != nil {
+				return nil, path, statErr
 			}
 		}
 		if !info.Mode().IsRegular() {
 			return nil, path, errNotRegular
 		}
-		contents, err := os.ReadFile(path)
-		if err != nil {
-			return nil, path, err
+		//nolint:gosec // G304: путь к config.toml вычисляется из доверенных каталогов конфигурации
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil, path, readErr
 		}
-		return contents, path, nil
+		return data, path, nil
 	}
 	return defaultConfigFile, EmbeddedSource, nil
 }

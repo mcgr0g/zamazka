@@ -31,7 +31,7 @@ type startupConnection struct {
 	Failure string
 }
 
-func connectQBittorrent(ctx context.Context, cfg *config.QBittorrentConfig, logger *slog.Logger) startupConnection {
+func connectQBittorrent(ctx context.Context, cfg *config.QBittorrentConfig, appLog *slog.Logger) startupConnection {
 	if ctx.Err() != nil {
 		return startupConnection{}
 	}
@@ -39,7 +39,7 @@ func connectQBittorrent(ctx context.Context, cfg *config.QBittorrentConfig, logg
 	attemptCtx, cancel := startupLoginContext(ctx, settings.Timeout)
 	defer cancel()
 
-	client, err := qbittorrent.New(&settings, logger)
+	client, err := qbittorrent.New(&settings, appLog)
 	if err == nil {
 		err = client.Login(attemptCtx)
 	}
@@ -91,12 +91,17 @@ func startupConnectionFailure(err error) string {
 }
 
 func main() {
+	os.Exit(runMain())
+}
+
+func runMain() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runCommand(ctx, os.Args[1:], os.Stdout); err != nil {
 		log.Printf("Application failed: %v", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func run(ctx context.Context) error {

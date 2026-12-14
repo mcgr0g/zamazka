@@ -80,13 +80,17 @@ func checkWritable(ctx context.Context, db *sql.DB) (err error) {
 	if err != nil {
 		return fmt.Errorf("acquire history connection: %w", err)
 	}
-	defer conn.Close()
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close history connection: %w", closeErr))
+		}
+	}()
 
 	// modernc BeginTx defaults to BEGIN (deferred). Its _txlock option affects
 	// all consumer transactions, so reserve a write transaction only here, on
 	// one pinned connection, without changing data or the pool's transaction mode.
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return fmt.Errorf("begin history write transaction: %w", err)
+	if _, execErr := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); execErr != nil {
+		return fmt.Errorf("begin history write transaction: %w", execErr)
 	}
 	defer func() {
 		// Cleanup must still run if the readiness context expires or writing fails.

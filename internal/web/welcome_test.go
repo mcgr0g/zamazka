@@ -19,12 +19,12 @@ import (
 	"zamazka/internal/usecase/environment"
 )
 
-func renderWelcomeDoc(t *testing.T, basePrefix string, info *environment.Info, showNavigation bool) (string, *goquery.Document) {
+func renderWelcomeDoc(t *testing.T, basePrefix string, info *environment.Info, _ bool) (string, *goquery.Document) {
 	t.Helper()
 	tmpl, err := template.New("welcome.html").Parse(welcomeTemplateSource)
 	require.NoError(t, err)
 	var buf bytes.Buffer
-	require.NoError(t, tmpl.Execute(&buf, buildWelcomeViewData(basePrefix, info, showNavigation)))
+	require.NoError(t, tmpl.Execute(&buf, buildWelcomeViewData(basePrefix, info, false)))
 	raw := buf.String()
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(raw))
 	require.NoError(t, err)

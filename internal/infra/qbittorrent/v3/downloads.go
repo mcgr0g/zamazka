@@ -63,11 +63,12 @@ func (c *client) getDownloadsAttempt(ctx context.Context, params url.Values) ([]
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		const maxBodyPreview = 200
 		body, _ := io.ReadAll(resp.Body)
 		c.logger.Debug(
 			"qBittorrent API error response",
 			"status_code", resp.StatusCode,
-			"body_preview", string(body[:min(len(body), 200)]),
+			"body_preview", string(body[:min(len(body), maxBodyPreview)]),
 			"url", "/api/v2/torrents/info",
 		)
 		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))

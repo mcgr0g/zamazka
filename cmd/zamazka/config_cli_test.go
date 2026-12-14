@@ -47,11 +47,12 @@ func TestRunCommandExampleAndInvalidFile(t *testing.T) {
 		}
 		example = append([]byte(nil), stdout.Bytes()...)
 		actual := parseCLITOML(t, example)
-		if actual.GetString("qbittorrent.password") != "CHANGE_ME" {
+		const testPlaceholderPassword = "CHANGE_ME"
+		if actual.GetString("qbittorrent.password") != testPlaceholderPassword {
 			t.Fatal("example must replace the qBittorrent password with CHANGE_ME")
 		}
 		expected := parseCLITOML(t, fixture.defaults)
-		expected.Set("qbittorrent.password", "CHANGE_ME")
+		expected.Set("qbittorrent.password", testPlaceholderPassword)
 		if !reflect.DeepEqual(actual.AllSettings(), expected.AllSettings()) {
 			t.Fatal("stdout must contain only the complete embedded example with its password replaced")
 		}
@@ -213,8 +214,8 @@ func TestRunCommandValidFileDoesNotRequireUpdate(t *testing.T) {
 	if requests.Load() != 1 {
 		t.Fatalf("ordinary startup must attempt login exactly once, got %d", requests.Load())
 	}
-	if err := <-historyCheck; err != nil {
-		t.Fatalf("history must support reading and writing before login: %v", err)
+	if histErr := <-historyCheck; histErr != nil {
+		t.Fatalf("history must support reading and writing before login: %v", histErr)
 	}
 	assertCLIContains(t, logs, "qBittorrent authentication failed", "application ready", "shutting down gracefully")
 	assertCLINoUpdate(t, logs+stdout.String())
@@ -270,8 +271,9 @@ func newCLIConfigFixture(t *testing.T, address string, missingRequiredKey bool) 
 	contents = fmt.Sprintf("LOG_FILE = %q\n", logPath) + contents
 	parseCLITOML(t, []byte(contents))
 	path := filepath.Join(dir, "config.toml")
-	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-		t.Fatal(err)
+	//nolint:gosec // G703: тестовый файл в t.TempDir()
+	if writeErr := os.WriteFile(path, []byte(contents), 0600); writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	before, err := os.Stat(path)
 	if err != nil {
@@ -309,7 +311,7 @@ func parseCLITOML(t *testing.T, contents []byte) *viper.Viper {
 	return v
 }
 
-func (f cliConfigFixture) assertUnchanged(t *testing.T) {
+func (f *cliConfigFixture) assertUnchanged(t *testing.T) {
 	t.Helper()
 	contents, err := os.ReadFile(f.path)
 	if err != nil {
@@ -324,7 +326,7 @@ func (f cliConfigFixture) assertUnchanged(t *testing.T) {
 	}
 }
 
-func (f cliConfigFixture) assertNoRuntimeFiles(t *testing.T) {
+func (f *cliConfigFixture) assertNoRuntimeFiles(t *testing.T) {
 	t.Helper()
 	assertCLIPathAbsent(t, f.history)
 	assertCLIPathAbsent(t, filepath.Dir(f.log))

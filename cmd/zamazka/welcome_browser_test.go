@@ -251,6 +251,7 @@ func writeE2EConfigFixture(
 	configPath := filepath.Join(configDir, "config.toml")
 	raw := []byte(content)
 
+	//nolint:gosec // G703: тестовый config.toml в t.TempDir()
 	require.NoError(t, os.WriteFile(configPath, raw, 0600))
 	stat, err := os.Stat(configPath)
 	require.NoError(t, err)
@@ -374,9 +375,10 @@ func inspectWelcomeInIsolatedBrowser(t *testing.T, port int, basePath string, re
 		netMu    sync.Mutex
 		requests []string
 	)
+	const aboutBlankURL = "about:blank"
 	require.NoError(t, chromedp.Listen(browserCtx, func(ev any) {
 		reqEv, ok := ev.(*network.EventRequestWillBeSent)
-		if !ok || reqEv.Request == nil || reqEv.Request.URL == "about:blank" {
+		if !ok || reqEv.Request == nil || reqEv.Request.URL == aboutBlankURL {
 			return
 		}
 		netMu.Lock()

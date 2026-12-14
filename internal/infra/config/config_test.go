@@ -50,25 +50,31 @@ func TestLoadLoggingFromSelectedTOML(t *testing.T) {
 				t.Fatal("LOG_LEVEL_QBIT must not alias qbittorrent")
 			}
 			if tc.keys != "" {
-				closer, err := logger.Init(cfg.Logging.Level, cfg.Logging.File, cfg.Logging.ModuleLevels)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = closer.Close() })
-				logger.New("worker").Debug("selected module")
-				logger.New("ordinary").Info("filtered global")
-				logger.New("ordinary").Warn("selected global")
-				logger.New("qbittorrent").Warn("no alias")
-				logger.New("qbit").Warn("filtered module")
-				data, err := os.ReadFile(logFile)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if lines := strings.Split(strings.TrimSpace(string(data)), "\n"); len(lines) != 3 || !strings.Contains(string(data), "selected module") || !strings.Contains(string(data), "selected global") || !strings.Contains(string(data), "no alias") {
-					t.Fatalf("unexpected selected-source log records: %s", data)
-				}
+				assertSelectedLogRecords(t, cfg, logFile)
 			}
 		})
+	}
+}
+
+func assertSelectedLogRecords(t *testing.T, cfg *Config, logFile string) {
+	t.Helper()
+	closer, err := logger.Init(cfg.Logging.Level, cfg.Logging.File, cfg.Logging.ModuleLevels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+	logger.New("worker").Debug("selected module")
+	logger.New("ordinary").Info("filtered global")
+	logger.New("ordinary").Warn("selected global")
+	logger.New("qbittorrent").Warn("no alias")
+	logger.New("qbit").Warn("filtered module")
+	//nolint:gosec // G304: logFile создан в t.TempDir()
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(data)), "\n"); len(lines) != 3 || !strings.Contains(string(data), "selected module") || !strings.Contains(string(data), "selected global") || !strings.Contains(string(data), "no alias") {
+		t.Fatalf("unexpected selected-source log records: %s", data)
 	}
 }
 

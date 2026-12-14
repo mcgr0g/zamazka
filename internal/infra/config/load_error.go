@@ -54,45 +54,57 @@ func (e *LoadError) Error() string {
 func (e *LoadError) reason() string {
 	switch e.Stage {
 	case StageRead:
-		switch {
-		case errors.Is(e.Err, os.ErrPermission):
-			return "permission denied"
-		case errors.Is(e.Err, os.ErrNotExist):
-			return "file or link target not found"
-		case errors.Is(e.Err, errNotRegular):
-			return errNotRegular.Error()
-		default:
-			return "cannot read file"
-		}
+		return e.readReason()
 	case StageParse:
 		return "invalid TOML syntax"
 	case StageDecode:
-		switch {
-		case e.Source == "WEB_PORT" && errors.Is(e.Err, strconv.ErrRange):
-			return "integer out of range"
-		case e.Source == "WEB_PORT":
-			return "expected an integer"
-		case e.Key == "qbittorrent.timeout" || e.Key == "qbittorrent.retry_delay" || e.Key == "external_lookup.timeout":
-			return "expected a duration string such as 30s"
-		case errors.Is(e.Err, errExpectedText):
-			return errExpectedText.Error()
-		default:
-			return "incompatible setting type or format"
-		}
+		return e.decodeReason()
 	case StageValidate:
-		switch {
-		case errors.Is(e.Err, errAnimeStrategy):
-			return errAnimeStrategy.Error()
-		case errors.Is(e.Err, errRemuxTag):
-			return errRemuxTag.Error()
-		case errors.Is(e.Err, errRedownloadStrategy):
-			return errRedownloadStrategy.Error()
-		case errors.Is(e.Err, errPositiveDuration):
-			return errPositiveDuration.Error()
-		default:
-			return errRequiredValue.Error()
-		}
+		return e.validateReason()
 	default:
 		return "configuration error"
+	}
+}
+
+func (e *LoadError) readReason() string {
+	switch {
+	case errors.Is(e.Err, os.ErrPermission):
+		return "permission denied"
+	case errors.Is(e.Err, os.ErrNotExist):
+		return "file or link target not found"
+	case errors.Is(e.Err, errNotRegular):
+		return errNotRegular.Error()
+	default:
+		return "cannot read file"
+	}
+}
+
+func (e *LoadError) decodeReason() string {
+	switch {
+	case e.Source == "WEB_PORT" && errors.Is(e.Err, strconv.ErrRange):
+		return "integer out of range"
+	case e.Source == "WEB_PORT":
+		return "expected an integer"
+	case e.Key == "qbittorrent.timeout" || e.Key == "qbittorrent.retry_delay" || e.Key == "external_lookup.timeout":
+		return "expected a duration string such as 30s"
+	case errors.Is(e.Err, errExpectedText):
+		return errExpectedText.Error()
+	default:
+		return "incompatible setting type or format"
+	}
+}
+
+func (e *LoadError) validateReason() string {
+	switch {
+	case errors.Is(e.Err, errAnimeStrategy):
+		return errAnimeStrategy.Error()
+	case errors.Is(e.Err, errRemuxTag):
+		return errRemuxTag.Error()
+	case errors.Is(e.Err, errRedownloadStrategy):
+		return errRedownloadStrategy.Error()
+	case errors.Is(e.Err, errPositiveDuration):
+		return errPositiveDuration.Error()
+	default:
+		return errRequiredValue.Error()
 	}
 }

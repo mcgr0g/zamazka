@@ -35,6 +35,7 @@ func (stubStartupClient) GetFiles(context.Context, string) ([]qbtypes.File, erro
 func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 	cfg := &config.Config{
 
+		//nolint:gosec // G101: тестовые учётные данные для проверки редактирования URL
 		QBittorrent: config.QBittorrentConfig{
 			Address:                "https://secret-user:secret-pass@qbit.internal:8443/sub/qb?token=secret-query#secret-frag",
 			SSLIgnore:              true,
@@ -54,6 +55,7 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 		Redownload: config.RedownloadConfig{
 			Strategy: domain.RedownloadAuto,
 		},
+		//nolint:gosec // G101: тестовые учётные данные для проверки редактирования URL
 		ExternalLookup: config.ExternalLookupConfig{
 			Enabled:  true,
 			Provider: "openserp",

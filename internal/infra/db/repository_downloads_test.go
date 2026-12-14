@@ -65,8 +65,8 @@ func TestRepositoryAnimeProcessingErrorRoundTrip(t *testing.T) {
 	anime.ProcessingStatus = string(domain.StatusCompleted)
 	anime.ProcessingError = ""
 	anime.Applied = true
-	if err := repo.SaveAnime(ctx, anime); err != nil {
-		t.Fatalf("SaveAnime update: %v", err)
+	if saveErr := repo.SaveAnime(ctx, anime); saveErr != nil {
+		t.Fatalf("SaveAnime update: %v", saveErr)
 	}
 
 	updated, err := repo.GetAnimeByHash(ctx, anime.TorrentHash)
@@ -128,8 +128,8 @@ func TestRepositoryListAnimeStatesByHashes(t *testing.T) {
 		},
 	}
 	for _, a := range fixtures {
-		if err := repo.SaveAnime(ctx, a); err != nil {
-			t.Fatalf("SaveAnime(%s): %v", a.TorrentHash, err)
+		if saveErr := repo.SaveAnime(ctx, a); saveErr != nil {
+			t.Fatalf("SaveAnime(%s): %v", a.TorrentHash, saveErr)
 		}
 	}
 
@@ -137,6 +137,11 @@ func TestRepositoryListAnimeStatesByHashes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAnimeStatesByHashes: %v", err)
 	}
+	assertAnimeStatesMap(t, states)
+}
+
+func assertAnimeStatesMap(t *testing.T, states map[string]domain.AnimeHistoryState) {
+	t.Helper()
 	if len(states) != 3 {
 		t.Fatalf("expected 3 states, got %d: %+v", len(states), states)
 	}
@@ -158,47 +163,7 @@ func TestRepositoryListAnimeStatesByHashes(t *testing.T) {
 func TestRepositoryDeletePendingByHash(t *testing.T) {
 	repo := openTestRepository(t)
 	ctx := t.Context()
-
-	if err := repo.SaveSerial(ctx, &domain.Serial{
-		ID: "s-pending", TorrentHash: "hs-pending", Title: "Pending Serial",
-		DetectedParts: []string{"01"}, Mode: "auto", Applied: false, SavePath: "/dl/s1",
-	}); err != nil {
-		t.Fatalf("SaveSerial pending: %v", err)
-	}
-	if err := repo.SaveSerial(ctx, &domain.Serial{
-		ID: "s-applied", TorrentHash: "hs-applied", Title: "Applied Serial",
-		DetectedParts: []string{"01"}, Mode: "auto", Applied: true, SavePath: "/dl/s2",
-	}); err != nil {
-		t.Fatalf("SaveSerial applied: %v", err)
-	}
-
-	if err := repo.SaveKino(ctx, &domain.Kino{
-		ID: "k-pending", TorrentHash: "hk-pending", Title: "Pending Movie",
-		DetectedParts: []string{"2024"}, Mode: "auto", Applied: false, SavePath: "/dl/k1",
-	}); err != nil {
-		t.Fatalf("SaveKino pending: %v", err)
-	}
-	if err := repo.SaveKino(ctx, &domain.Kino{
-		ID: "k-applied", TorrentHash: "hk-applied", Title: "Applied Movie",
-		DetectedParts: []string{"2024"}, Mode: "auto", Applied: true, SavePath: "/dl/k2",
-	}); err != nil {
-		t.Fatalf("SaveKino applied: %v", err)
-	}
-
-	if err := repo.SaveAnime(ctx, &domain.Anime{
-		ID: "a-pending", TorrentHash: "ha-pending", Title: "Pending Anime", Season: 1,
-		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
-		ProcessingStatus: string(domain.StatusFailed), ProcessingError: "boom", Applied: false, SavePath: "/dl/a1",
-	}); err != nil {
-		t.Fatalf("SaveAnime pending: %v", err)
-	}
-	if err := repo.SaveAnime(ctx, &domain.Anime{
-		ID: "a-applied", TorrentHash: "ha-applied", Title: "Applied Anime", Season: 1,
-		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
-		ProcessingStatus: string(domain.StatusCompleted), Applied: true, SavePath: "/dl/a2",
-	}); err != nil {
-		t.Fatalf("SaveAnime applied: %v", err)
-	}
+	seedPendingAndAppliedRecords(t, repo)
 
 	for _, tc := range []struct {
 		category domain.DownloadCategory
@@ -243,5 +208,48 @@ func TestRepositoryDeletePendingByHash(t *testing.T) {
 
 	if err := repo.DeletePendingByHash(ctx, domain.DownloadCategory("unknown"), "any"); err == nil {
 		t.Fatal("expected error for unsupported content type")
+	}
+}
+
+func seedPendingAndAppliedRecords(t *testing.T, repo *Repository) {
+	t.Helper()
+	ctx := t.Context()
+	if err := repo.SaveSerial(ctx, &domain.Serial{
+		ID: "s-pending", TorrentHash: "hs-pending", Title: "Pending Serial",
+		DetectedParts: []string{"01"}, Mode: "auto", Applied: false, SavePath: "/dl/s1",
+	}); err != nil {
+		t.Fatalf("SaveSerial pending: %v", err)
+	}
+	if err := repo.SaveSerial(ctx, &domain.Serial{
+		ID: "s-applied", TorrentHash: "hs-applied", Title: "Applied Serial",
+		DetectedParts: []string{"01"}, Mode: "auto", Applied: true, SavePath: "/dl/s2",
+	}); err != nil {
+		t.Fatalf("SaveSerial applied: %v", err)
+	}
+	if err := repo.SaveKino(ctx, &domain.Kino{
+		ID: "k-pending", TorrentHash: "hk-pending", Title: "Pending Movie",
+		DetectedParts: []string{"2024"}, Mode: "auto", Applied: false, SavePath: "/dl/k1",
+	}); err != nil {
+		t.Fatalf("SaveKino pending: %v", err)
+	}
+	if err := repo.SaveKino(ctx, &domain.Kino{
+		ID: "k-applied", TorrentHash: "hk-applied", Title: "Applied Movie",
+		DetectedParts: []string{"2024"}, Mode: "auto", Applied: true, SavePath: "/dl/k2",
+	}); err != nil {
+		t.Fatalf("SaveKino applied: %v", err)
+	}
+	if err := repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-pending", TorrentHash: "ha-pending", Title: "Pending Anime", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusFailed), ProcessingError: "boom", Applied: false, SavePath: "/dl/a1",
+	}); err != nil {
+		t.Fatalf("SaveAnime pending: %v", err)
+	}
+	if err := repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-applied", TorrentHash: "ha-applied", Title: "Applied Anime", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusCompleted), Applied: true, SavePath: "/dl/a2",
+	}); err != nil {
+		t.Fatalf("SaveAnime applied: %v", err)
 	}
 }

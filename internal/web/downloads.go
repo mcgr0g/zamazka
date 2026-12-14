@@ -105,12 +105,14 @@ func (h *appHandler) handleDownloadsList(w http.ResponseWriter, r *http.Request)
 	}
 
 	data.Items = make([]downloadItemView, 0, len(items))
-	for _, it := range items {
-		data.Items = append(data.Items, h.toDownloadItemView(it))
+	for i := range items {
+		data.Items = append(data.Items, h.toDownloadItemView(&items[i]))
 	}
 
 	h.renderTemplate(w, r, http.StatusOK, h.pages.downloads, data, "downloads")
 }
+
+const dangerBannerClass = "is-danger is-light"
 
 func (h *appHandler) handleDownloadDeleteForm(w http.ResponseWriter, r *http.Request) {
 	contentType, err := parseContentType(r.URL.Query().Get("type"), false)
@@ -118,7 +120,7 @@ func (h *appHandler) handleDownloadDeleteForm(w http.ResponseWriter, r *http.Req
 	if err != nil || hash == "" {
 		data := h.baseDeleteViewData(contentType, hash)
 		data.ErrorMessage = "Не указана загрузка для удаления."
-		data.ErrorBannerClass = "is-danger is-light"
+		data.ErrorBannerClass = dangerBannerClass
 		h.renderTemplate(w, r, http.StatusBadRequest, h.pages.downloadDelete, data, "download_delete")
 		return
 	}
@@ -149,10 +151,11 @@ func (h *appHandler) handleDownloadDeleteForm(w http.ResponseWriter, r *http.Req
 }
 
 func (h *appHandler) handleDownloadDeleteSubmit(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
 	if err := r.ParseForm(); err != nil {
 		data := h.baseDeleteViewData("", "")
 		data.ErrorMessage = "Некорректные данные формы удаления."
-		data.ErrorBannerClass = "is-danger is-light"
+		data.ErrorBannerClass = dangerBannerClass
 		h.renderTemplate(w, r, http.StatusBadRequest, h.pages.downloadDelete, data, "download_delete")
 		return
 	}
@@ -162,7 +165,7 @@ func (h *appHandler) handleDownloadDeleteSubmit(w http.ResponseWriter, r *http.R
 	if err != nil || hash == "" {
 		data := h.baseDeleteViewData(contentType, hash)
 		data.ErrorMessage = "Не указана загрузка для удаления."
-		data.ErrorBannerClass = "is-danger is-light"
+		data.ErrorBannerClass = dangerBannerClass
 		h.renderTemplate(w, r, http.StatusBadRequest, h.pages.downloadDelete, data, "download_delete")
 		return
 	}
@@ -223,6 +226,7 @@ func (h *appHandler) handleAnalysisHandoff(w http.ResponseWriter, r *http.Reques
 func (h *appHandler) handleAnimeRetryHandoff(w http.ResponseWriter, r *http.Request) {
 	var hash string
 	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
 		_ = r.ParseForm()
 		hash = strings.TrimSpace(r.PostFormValue("hash"))
 	}
@@ -289,7 +293,7 @@ func (h *appHandler) baseDeleteViewData(contentType domain.DownloadCategory, has
 	}
 }
 
-func (h *appHandler) toDownloadItemView(item downloads.Item) downloadItemView {
+func (h *appHandler) toDownloadItemView(item *downloads.Item) downloadItemView {
 	q := url.Values{
 		"type": {string(item.ContentType)},
 		"hash": {item.Hash},
@@ -368,7 +372,7 @@ func listErrorMessage(err error) string {
 	}
 }
 
-func deleteErrorResponse(err error) (status int, message string, bannerClass string) {
+func deleteErrorResponse(err error) (status int, message, bannerClass string) {
 	switch {
 	case errors.Is(err, downloads.ErrAnimeProcessingActive):
 		return http.StatusConflict,
@@ -377,27 +381,27 @@ func deleteErrorResponse(err error) (status int, message string, bannerClass str
 	case errors.Is(err, downloads.ErrDownloadNotFound):
 		return http.StatusNotFound,
 			"Загрузка не найдена в списке необработанных.",
-			"is-danger is-light"
+			dangerBannerClass
 	case errors.Is(err, downloads.ErrQBittorrentAuth):
 		return http.StatusServiceUnavailable,
 			"Не удалось подключиться к qBittorrent: требуется повторная авторизация. Загрузка не удалена, история не изменялась.",
-			"is-danger is-light"
+			dangerBannerClass
 	case errors.Is(err, downloads.ErrQBittorrentUnavailable):
 		return http.StatusServiceUnavailable,
 			"Не удалось подключиться к qBittorrent. Загрузка не удалена, история не изменялась.",
-			"is-danger is-light"
+			dangerBannerClass
 	case errors.Is(err, downloads.ErrDeleteFailed):
 		return http.StatusBadGateway,
 			"qBittorrent отклонил удаление загрузки. История не изменялась.",
-			"is-danger is-light"
+			dangerBannerClass
 	case errors.Is(err, downloads.ErrCategoryNotConfigured):
 		return http.StatusServiceUnavailable,
 			"Категория qBittorrent для выбранного типа контента не настроена.",
-			"is-danger is-light"
+			dangerBannerClass
 	default:
 		return http.StatusInternalServerError,
 			"Не удалось выполнить удаление загрузки. Подробности записаны в журнал.",
-			"is-danger is-light"
+			dangerBannerClass
 	}
 }
 
@@ -405,8 +409,9 @@ func formatSize(bytes int64) string {
 	if bytes < 0 {
 		return "0 Б"
 	}
-	const unit = 1024.0
-	if bytes < 1024 {
+	const bytesPerKiB = 1024
+	const unit = float64(bytesPerKiB)
+	if bytes < bytesPerKiB {
 		return fmt.Sprintf("%d Б", bytes)
 	}
 	units := []string{"КБ", "МБ", "ГБ", "ТБ"}
@@ -426,5 +431,6 @@ func formatProgress(progress float64) string {
 	if progress > 1 {
 		progress = 1
 	}
-	return fmt.Sprintf("%.0f%%", progress*100)
+	const percentMultiplier = 100
+	return fmt.Sprintf("%.0f%%", progress*percentMultiplier)
 }

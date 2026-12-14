@@ -194,7 +194,7 @@ func (h *appHandler) handleOverview(w http.ResponseWriter, r *http.Request) {
 	h.renderTemplate(w, r, http.StatusOK, h.pages.welcome, data, "welcome")
 }
 
-func (h *appHandler) handleCSS(w http.ResponseWriter, r *http.Request) {
+func (*appHandler) handleCSS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", strconv.Itoa(len(bulmaCSS)))

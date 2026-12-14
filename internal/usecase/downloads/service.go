@@ -106,7 +106,8 @@ func (s *Service) List(ctx context.Context, contentType domain.DownloadCategory)
 
 	if contentType != domain.CategoryAnime {
 		items := make([]Item, 0, len(torrents))
-		for _, t := range torrents {
+		for i := range torrents {
+			t := &torrents[i]
 			items = append(items, Item{
 				Hash:        t.Hash,
 				Name:        t.Name,
@@ -141,14 +142,15 @@ func (s *Service) GetDeleteCandidate(ctx context.Context, contentType domain.Dow
 		return Item{}, err
 	}
 
-	for _, item := range items {
+	for i := range items {
+		item := &items[i]
 		if item.Hash != hash {
 			continue
 		}
 		if item.ContentType == domain.CategoryAnime && item.AnimeStatus == domain.StatusProcessing {
-			return item, ErrAnimeProcessingActive
+			return *item, ErrAnimeProcessingActive
 		}
-		return item, nil
+		return *item, nil
 	}
 
 	return Item{}, ErrDownloadNotFound
@@ -190,11 +192,12 @@ func (s *Service) categoryFor(contentType domain.DownloadCategory) (string, erro
 func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent) ([]Item, error) {
 	candidates := make([]Torrent, 0, len(torrents))
 	hashes := make([]string, 0, len(torrents))
-	for _, t := range torrents {
+	for i := range torrents {
+		t := &torrents[i]
 		if s.hasRemuxTag(t.Tags) {
 			continue
 		}
-		candidates = append(candidates, t)
+		candidates = append(candidates, *t)
 		hashes = append(hashes, t.Hash)
 	}
 	if len(candidates) == 0 {
@@ -211,7 +214,8 @@ func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent) ([]It
 	}
 
 	items := make([]Item, 0, len(candidates))
-	for _, t := range candidates {
+	for i := range candidates {
+		t := &candidates[i]
 		st, hasState := states[t.Hash]
 		if hasState && (st.Applied || st.ProcessingStatus == domain.StatusCompleted) {
 			continue

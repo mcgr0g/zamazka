@@ -14,8 +14,10 @@ import (
 
 	"zamazka/internal/infra/config"
 	"zamazka/internal/infra/qbittorrent/types"
-	"zamazka/internal/infra/qbittorrent/v3"
+	v3 "zamazka/internal/infra/qbittorrent/v3"
 )
+
+const testLoginPath = "/api/v2/auth/login"
 
 func TestLoginWithUntrustedCertificate(t *testing.T) {
 	for _, tc := range []struct {
@@ -28,7 +30,7 @@ func TestLoginWithUntrustedCertificate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var logins atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/auth/login" {
+				if r.Method != http.MethodPost || r.URL.Path != testLoginPath {
 					http.NotFound(w, r)
 					return
 				}
@@ -69,7 +71,7 @@ func TestLoginWithUntrustedCertificate(t *testing.T) {
 
 func TestLoginWithIncompatibleTLSVersion(t *testing.T) {
 	var logins atomic.Int32
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		logins.Add(1)
 		http.SetCookie(w, &http.Cookie{Name: "SID", Value: "test-session", Path: "/", Secure: true})
 	}))
@@ -148,7 +150,7 @@ func TestGetDownloadsDecodesTagsAndRunsAtLeastOnce(t *testing.T) {
 }
 
 func TestGetDownloadsShortErrorBodyDoesNotPanic(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = io.WriteString(w, "err")
 	}))
@@ -178,6 +180,7 @@ func TestDeleteSendsFormBody(t *testing.T) {
 		gotPath = r.URL.Path
 		gotQuery = r.URL.RawQuery
 		gotContentType = r.Header.Get("Content-Type")
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if err := r.ParseForm(); err != nil {
 			t.Errorf("ParseForm: %v", err)
 		}
@@ -215,7 +218,7 @@ func TestDeleteSendsFormBody(t *testing.T) {
 }
 
 func TestDeleteForbiddenReturnsAuthError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer server.Close()

@@ -22,6 +22,7 @@ func TestInitExplicitSettings(t *testing.T) {
 	New("ordinary").Warn("global threshold")
 	New("quiet").Warn("filtered module")
 	New("empty").Info("empty override")
+	//nolint:gosec // G304: файл лога в t.TempDir()
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)

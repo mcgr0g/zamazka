@@ -74,7 +74,9 @@ func applyMigration(ctx context.Context, db *sql.DB, version int, content []byte
 	if err != nil {
 		return fmt.Errorf("begin migration transaction: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() {
+		_ = tx.Rollback()
+	}()
 
 	if _, err := tx.ExecContext(ctx, string(content)); err != nil {
 		return fmt.Errorf("execute migration SQL: %w", err)

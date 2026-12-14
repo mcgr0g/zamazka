@@ -15,7 +15,7 @@ import (
 	"zamazka/internal/infra/config"
 	"zamazka/internal/infra/qbittorrent"
 	"zamazka/internal/infra/qbittorrent/types"
-	"zamazka/internal/infra/qbittorrent/v3"
+	v3 "zamazka/internal/infra/qbittorrent/v3"
 )
 
 func loginClient(t *testing.T, address string, timeout time.Duration) types.Client {
@@ -67,6 +67,7 @@ func TestLoginSession(t *testing.T) {
 		{name: "server failure", status: 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			const wantCookie = "private-cookie"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == tc.prefix+"/api/v2/auth/login" {
 					if r.Method != http.MethodPost || r.Header.Get("Cookie") != "" {
@@ -81,7 +82,7 @@ func TestLoginSession(t *testing.T) {
 				}
 				cookie, err := r.Cookie("server_session_478")
 				if tc.valid {
-					if err != nil || cookie.Value != "private-cookie" {
+					if err != nil || cookie.Value != wantCookie {
 						t.Error("subsequent request did not send the server cookie name and value")
 					}
 				} else if r.Header.Get("Cookie") != "" {
@@ -101,7 +102,7 @@ func TestLoginSession(t *testing.T) {
 				if !errors.As(err, &authErr) {
 					t.Fatalf("expected authentication error, got %v", err)
 				}
-				assertSafeLoginError(t, err, server.URL, "private-response", "private-password", "private-cookie")
+				assertSafeLoginError(t, err, server.URL, "private-response", "private-password", wantCookie)
 				if strings.Contains(err.Error(), "invalid username or password") {
 					t.Fatal("server rejection must not diagnose invalid credentials")
 				}
@@ -118,7 +119,7 @@ func TestFailedReloginClearsSession(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			logins := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v2/auth/login" {
+				if r.URL.Path == testLoginPath {
 					logins++
 					if r.Header.Get("Cookie") != "" {
 						t.Error("relogin sent the old session")
@@ -157,7 +158,7 @@ func TestFailedReloginClearsSession(t *testing.T) {
 }
 
 func TestLoginTransportFailures(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		<-r.Context().Done()
 	}))
@@ -193,13 +194,14 @@ func TestLoginTransportFailures(t *testing.T) {
 		})
 	}
 	t.Run("network refusal", func(t *testing.T) {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		var lc net.ListenConfig
+		listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		address := "http://" + listener.Addr().String()
-		if err := listener.Close(); err != nil {
-			t.Fatal(err)
+		if closeErr := listener.Close(); closeErr != nil {
+			t.Fatal(closeErr)
 		}
 		err = loginClient(t, address, time.Second).Login(t.Context())
 		var connectionErr *types.ConnectionError
@@ -225,7 +227,7 @@ func TestAdapterSelectionFailure(t *testing.T) {
 func TestLoginCanceledDuringRequest(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		close(entered)
 		select {
@@ -315,7 +317,7 @@ func TestLoginDoesNotAcceptIntermediateResponseCookie(t *testing.T) {
 }
 
 func TestLoginHTTPSAgainstHTTPServer(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		t.Error("HTTP handler must not receive a successful TLS login")
 	}))
 	defer server.Close()
@@ -347,7 +349,7 @@ func TestLoginSessionRespectsRedirectHostAndScheme(t *testing.T) {
 				target = strings.Replace(target, "127.0.0.1", "localhost", 1)
 			}
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v2/auth/login" {
+				if r.URL.Path == testLoginPath {
 					http.SetCookie(w, &http.Cookie{Name: "scoped_session", Value: "private-cookie", Path: "/", Domain: "127.0.0.1", Secure: secure})
 					return
 				}

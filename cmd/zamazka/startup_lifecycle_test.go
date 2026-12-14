@@ -29,12 +29,12 @@ func checkStartupHistory(ctx context.Context, history string) error {
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	tx, err := store.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO kino (id, torrent_hash, title, mode, save_path) VALUES ('startup-probe', 'startup-probe', 'startup history', 'manual', '/startup')`); err != nil {
 		return fmt.Errorf("write history before login: %w", err)
 	}
@@ -50,11 +50,12 @@ func checkStartupHistory(ctx context.Context, history string) error {
 
 // Observe a production log before checking that the command stays alive and
 // stops only when canceled.
-func observeRunLog(t *testing.T, logPath, message string, operation func(context.Context) error) (error, string) {
+//
+//nolint:staticcheck // ST1008: устоявшийся порядок (err, logs) в тестах запуска
+func observeRunLog(t *testing.T, logPath, message string, operation func(context.Context) error) (runErr error, logs string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	finished := make(chan struct{})
-	var runErr error
 	go func() {
 		runErr = operation(ctx)
 		close(finished)
@@ -78,6 +79,7 @@ func observeRunLog(t *testing.T, logPath, message string, operation func(context
 		case <-deadline.C:
 			t.Fatalf("startup did not log %q", message)
 		case <-ticker.C:
+			//nolint:gosec // G304: logPath создан в t.TempDir()
 			logs, err := os.ReadFile(logPath)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -99,11 +101,12 @@ func observeRunLog(t *testing.T, logPath, message string, operation func(context
 			case <-deadline.C:
 				t.Fatal("ready application did not stop after cancellation")
 			}
-			logs, err = os.ReadFile(logPath)
+			//nolint:gosec // G304: logPath создан в t.TempDir()
+			rawLogs, err := os.ReadFile(logPath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return runErr, string(logs)
+			return runErr, string(rawLogs)
 		}
 	}
 }
@@ -113,7 +116,7 @@ func TestRunConnectsOnceAfterHistoryIsReadableAndWritable(t *testing.T) {
 	historyCheck := make(chan error, 1)
 	history := filepath.Join(t.TempDir(), "history")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/auth/login" {
+		if r.Method != http.MethodPost || r.URL.Path != testQBLoginPath {
 			t.Errorf("startup must not fetch downloads: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -134,8 +137,8 @@ func TestRunConnectsOnceAfterHistoryIsReadableAndWritable(t *testing.T) {
 	if logins.Load() != 1 {
 		t.Fatalf("got %d login attempts, want one", logins.Load())
 	}
-	if err := <-historyCheck; err != nil {
-		t.Fatal(err)
+	if histErr := <-historyCheck; histErr != nil {
+		t.Fatal(histErr)
 	}
 	assertCLIContains(t, logs, "qBittorrent authentication successful", "application ready", "shutting down gracefully")
 	assertCLINoSecrets(t, logs, err, cliEnvPassword, "private-session")
@@ -145,71 +148,79 @@ func TestRunConnectsOnceAfterHistoryIsReadableAndWritable(t *testing.T) {
 func TestRunHistoryFailurePreventsEveryNetworkRequest(t *testing.T) {
 	for _, kind := range []string{"file instead of directory", "unwritable history"} {
 		t.Run(kind, func(t *testing.T) {
-			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				requests.Add(1)
-				w.WriteHeader(http.StatusForbidden)
-			}))
-			defer server.Close()
-			fixture := newCLIConfigFixture(t, server.URL, false)
-			history := filepath.Join(t.TempDir(), "history")
-			if kind == "file instead of directory" {
-				if err := os.WriteFile(history, nil, 0600); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				store, err := db.New(history, startupTestLogger(io.Discard))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := store.Close(); err != nil {
-					t.Fatal(err)
-				}
-				protectStartupDirectory(t, history)
-				if err := checkStartupHistory(t.Context(), history); err == nil {
-					t.Fatal("fixture must really reject SQLite history writes")
-				}
-			}
-			t.Setenv("DATA_DIR", history)
-			err := run(t.Context())
-			if err == nil || !strings.Contains(err.Error(), "failed to initialize database") {
-				t.Fatalf("history failure must remain fatal with a reason: %v", err)
-			}
-			if errors.Unwrap(err) == nil {
-				t.Fatal("history failure must preserve its cause")
-			}
-			if kind == "file instead of directory" {
-				var pathErr *os.PathError
-				if !errors.As(err, &pathErr) || pathErr.Path != history {
-					t.Fatalf("history failure must identify the inaccessible directory: %v", err)
-				}
-			}
-			if requests.Load() != 0 {
-				t.Fatalf("history failure caused %d network requests", requests.Load())
-			}
-			logs, readErr := os.ReadFile(fixture.log)
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
-			if strings.Contains(string(logs), "application ready") {
-				t.Fatal("application must not report readiness without history")
-			}
-			fixture.assertUnchanged(t)
+			runHistoryFailureCase(t, kind)
 		})
 	}
 }
 
+func runHistoryFailureCase(t *testing.T, kind string) {
+	t.Helper()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	fixture := newCLIConfigFixture(t, server.URL, false)
+	history := filepath.Join(t.TempDir(), "history")
+	if kind == "file instead of directory" {
+		if err := os.WriteFile(history, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		store, err := db.New(history, startupTestLogger(io.Discard))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		protectStartupDirectory(t, history)
+		if err := checkStartupHistory(t.Context(), history); err == nil {
+			t.Fatal("fixture must really reject SQLite history writes")
+		}
+	}
+	t.Setenv("DATA_DIR", history)
+	err := run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "failed to initialize database") {
+		t.Fatalf("history failure must remain fatal with a reason: %v", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Fatal("history failure must preserve its cause")
+	}
+	if kind == "file instead of directory" {
+		var pathErr *os.PathError
+		if !errors.As(err, &pathErr) || pathErr.Path != history {
+			t.Fatalf("history failure must identify the inaccessible directory: %v", err)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("history failure caused %d network requests", requests.Load())
+	}
+	logs, readErr := os.ReadFile(fixture.log)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if strings.Contains(string(logs), "application ready") {
+		t.Fatal("application must not report readiness without history")
+	}
+	fixture.assertUnchanged(t)
+}
+
 func protectStartupDirectory(t *testing.T, dir string) {
 	t.Helper()
+	//nolint:gosec // G302: для проверки отказа записи требуется read-only каталог 0500
 	if err := os.Chmod(dir, 0500); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		//nolint:gosec // G302: восстановление прав каталога теста 0700 для очистки t.TempDir()
 		if err := os.Chmod(dir, 0700); err != nil {
 			t.Error(err)
 		}
 	})
 	probe := filepath.Join(dir, "write-permission-probe")
+	//nolint:gosec // G304: probe в t.TempDir()
 	f, err := os.OpenFile(probe, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err == nil {
 		_ = f.Close()
@@ -341,8 +352,8 @@ func TestRunConnectionFailureLogsNoSecretsAndRemainsAlive(t *testing.T) {
 	address.User = url.UserPassword("private-url-user", "private-url-password")
 	fixture := newCLIConfigFixture(t, address.String(), false)
 	contents := append([]byte("LOG_LEVEL_APP = \"ERROR\"\n"), fixture.contents...)
-	if err := os.WriteFile(fixture.path, contents, 0600); err != nil {
-		t.Fatal(err)
+	if writeErr := os.WriteFile(fixture.path, contents, 0600); writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	var standardLogs bytes.Buffer
 	previousOutput := log.Writer()

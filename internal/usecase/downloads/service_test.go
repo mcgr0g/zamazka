@@ -99,23 +99,26 @@ func TestListSeriesAndMoviesUseConfiguredCategoryWithoutHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List(serial): %v", err)
 	}
-	if len(series) != 1 || series[0].Hash != "s1" || series[0].ContentType != domain.CategorySerial || !series[0].CanAnalyze || !series[0].CanDelete || series[0].CanRetry {
-		t.Fatalf("unexpected series items: %+v", series)
-	}
+	assertBasicDownloadItem(t, series, "s1", domain.CategorySerial)
 
 	movies, err := svc.List(t.Context(), domain.CategoryKino)
 	if err != nil {
 		t.Fatalf("List(kino): %v", err)
 	}
-	if len(movies) != 1 || movies[0].Hash != "m1" || movies[0].ContentType != domain.CategoryKino || !movies[0].CanAnalyze || !movies[0].CanDelete {
-		t.Fatalf("unexpected movie items: %+v", movies)
-	}
+	assertBasicDownloadItem(t, movies, "m1", domain.CategoryKino)
 
 	if len(client.listCalls) != 2 || client.listCalls[0] != "sonarr" || client.listCalls[1] != "radarr" {
 		t.Fatalf("unexpected category calls: %+v", client.listCalls)
 	}
 	if len(history.listCalls) != 0 {
 		t.Fatalf("history must not be queried for series/movies, got %+v", history.listCalls)
+	}
+}
+
+func assertBasicDownloadItem(t *testing.T, items []downloads.Item, wantHash string, wantType domain.DownloadCategory) {
+	t.Helper()
+	if len(items) != 1 || items[0].Hash != wantHash || items[0].ContentType != wantType || !items[0].CanAnalyze || !items[0].CanDelete || items[0].CanRetry {
+		t.Fatalf("unexpected %s items: %+v", wantType, items)
 	}
 }
 
@@ -218,20 +221,28 @@ func TestListAnimeFilteringAndStates(t *testing.T) {
 	for _, it := range items {
 		byHash[it.Hash] = it
 	}
+	assertVisibleAnimeStates(t, byHash)
+}
 
-	proc, ok := byHash["h-processing"]
-	if !ok || proc.AnimeStatus != domain.StatusProcessing || proc.CanAnalyze || proc.CanRetry || proc.CanDelete {
-		t.Fatalf("unexpected processing item: %+v", proc)
+func assertVisibleAnimeStates(t *testing.T, byHash map[string]downloads.Item) {
+	t.Helper()
+	expected := []struct {
+		hash       string
+		status     domain.AnimeProcessingStatus
+		errText    string
+		canAnalyze bool
+		canRetry   bool
+		canDelete  bool
+	}{
+		{hash: "h-processing", status: domain.StatusProcessing},
+		{hash: "h-failed", status: domain.StatusFailed, errText: "mkvmerge: disk full", canAnalyze: true, canRetry: true, canDelete: true},
+		{hash: "h-ready", status: "", canAnalyze: true, canRetry: false, canDelete: true},
 	}
-
-	failed, ok := byHash["h-failed"]
-	if !ok || failed.AnimeStatus != domain.StatusFailed || failed.ProcessingError != "mkvmerge: disk full" || !failed.CanAnalyze || !failed.CanRetry || !failed.CanDelete {
-		t.Fatalf("unexpected failed item: %+v", failed)
-	}
-
-	ready, ok := byHash["h-ready"]
-	if !ok || ready.AnimeStatus != "" || !ready.CanAnalyze || ready.CanRetry || !ready.CanDelete {
-		t.Fatalf("unexpected ready item: %+v", ready)
+	for _, want := range expected {
+		got, ok := byHash[want.hash]
+		if !ok || got.AnimeStatus != want.status || got.ProcessingError != want.errText || got.CanAnalyze != want.canAnalyze || got.CanRetry != want.canRetry || got.CanDelete != want.canDelete {
+			t.Fatalf("unexpected %s item: %+v", want.hash, got)
+		}
 	}
 }
 
@@ -253,33 +264,7 @@ func TestListAnimeReturnsErrorWhenHistoryFails(t *testing.T) {
 
 func TestGetDeleteCandidateAndDelete(t *testing.T) {
 	t.Run("rejects active anime processing without touching qbittorrent or history", func(t *testing.T) {
-		client := &fakeTorrentClient{
-			torrentsByCategory: map[string][]downloads.Torrent{
-				"ani-raw": {{Hash: "h-proc", Name: "Frieren"}},
-			},
-		}
-		history := &fakeHistoryStore{
-			animeStates: map[string]domain.AnimeHistoryState{
-				"h-proc": {TorrentHash: "h-proc", ProcessingStatus: domain.StatusProcessing},
-			},
-		}
-		svc := downloads.NewService(client, history, defaultOptions())
-
-		cand, err := svc.GetDeleteCandidate(t.Context(), domain.CategoryAnime, "h-proc")
-		if !errors.Is(err, downloads.ErrAnimeProcessingActive) {
-			t.Fatalf("GetDeleteCandidate err = %v, want ErrAnimeProcessingActive", err)
-		}
-		if cand.Name != "Frieren" {
-			t.Fatalf("candidate name = %q, want Frieren", cand.Name)
-		}
-
-		err = svc.Delete(t.Context(), domain.CategoryAnime, "h-proc")
-		if !errors.Is(err, downloads.ErrAnimeProcessingActive) {
-			t.Fatalf("Delete err = %v, want ErrAnimeProcessingActive", err)
-		}
-		if len(client.deleteCalls) != 0 || len(history.deleteCalls) != 0 {
-			t.Fatalf("no external delete calls allowed for active processing")
-		}
+		assertActiveAnimeDeleteRejected(t)
 	})
 
 	t.Run("successful delete removes torrent with files then cleans pending history", func(t *testing.T) {
@@ -344,4 +329,35 @@ func TestGetDeleteCandidateAndDelete(t *testing.T) {
 			t.Fatalf("no delete calls expected when torrent is not found")
 		}
 	})
+}
+
+func assertActiveAnimeDeleteRejected(t *testing.T) {
+	t.Helper()
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"ani-raw": {{Hash: "h-proc", Name: "Frieren"}},
+		},
+	}
+	history := &fakeHistoryStore{
+		animeStates: map[string]domain.AnimeHistoryState{
+			"h-proc": {TorrentHash: "h-proc", ProcessingStatus: domain.StatusProcessing},
+		},
+	}
+	svc := downloads.NewService(client, history, defaultOptions())
+
+	cand, err := svc.GetDeleteCandidate(t.Context(), domain.CategoryAnime, "h-proc")
+	if !errors.Is(err, downloads.ErrAnimeProcessingActive) {
+		t.Fatalf("GetDeleteCandidate err = %v, want ErrAnimeProcessingActive", err)
+	}
+	if cand.Name != "Frieren" {
+		t.Fatalf("candidate name = %q, want Frieren", cand.Name)
+	}
+
+	err = svc.Delete(t.Context(), domain.CategoryAnime, "h-proc")
+	if !errors.Is(err, downloads.ErrAnimeProcessingActive) {
+		t.Fatalf("Delete err = %v, want ErrAnimeProcessingActive", err)
+	}
+	if len(client.deleteCalls) != 0 || len(history.deleteCalls) != 0 {
+		t.Fatalf("no external delete calls allowed for active processing")
+	}
 }

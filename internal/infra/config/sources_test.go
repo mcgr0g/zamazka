@@ -172,6 +172,7 @@ remux_tag = "zamazano"
 strategy = "manual"
 `)
 			wantDir, wantPort := "./file-history", 12345
+			//nolint:gosec // G101: тестовые фиктивные учётные данные
 			wantAddress, wantUser, wantPassword := "https://file.invalid", "file-user", "file-password"
 			values := []string{filepath.Join(t.TempDir(), "independent-history"), "31234", "https://environment.invalid", "environment-user", "environment-password"}
 			if state == "nonempty" {
@@ -179,9 +180,10 @@ strategy = "manual"
 				wantAddress, wantUser, wantPassword = values[2], values[3], values[4]
 			}
 			for i, name := range sourceOverrideNames {
-				if state == "empty" {
+				switch state {
+				case "empty":
 					t.Setenv(name, "")
-				} else if state == "nonempty" {
+				case "nonempty":
 					t.Setenv(name, values[i])
 				}
 			}

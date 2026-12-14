@@ -38,8 +38,9 @@ func TestRunReturnsLogDirectoryError(t *testing.T) {
 		t.Fatal(err)
 	}
 	contents := append([]byte(fmt.Sprintf("LOG_FILE = %q\n", filepath.Join(history, "app.log"))), defaults...)
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), contents, 0600); err != nil {
-		t.Fatal(err)
+	//nolint:gosec // G703: тестовый config.toml в t.TempDir()
+	if writeErr := os.WriteFile(filepath.Join(dir, "config.toml"), contents, 0600); writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	t.Setenv("CONFIG_DIR", dir)
 	t.Setenv("DATA_DIR", history)
@@ -71,6 +72,7 @@ func TestRunStopsOnInvalidConfigBeforeOpeningHistoryOrConnecting(t *testing.T) {
 		t.Fatal("could not invalidate the anime remux tag in the fixture")
 	}
 	fixture := fmt.Sprintf("LOG_FILE = %q\n", filepath.Join(history, "app.log")) + invalid
+	//nolint:gosec // G703: тестовый config.toml в t.TempDir()
 	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
 		t.Fatal(err)
 	}

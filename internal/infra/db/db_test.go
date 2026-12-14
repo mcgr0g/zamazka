@@ -21,19 +21,19 @@ func TestNewPreparesHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 
 	if _, err := os.Stat(filepath.Join(dir, "zamazka.db")); err != nil {
 		t.Fatal(err)
 	}
 	var count int
-	if err := store.QueryRow("SELECT COUNT(*) FROM kino").Scan(&count); err != nil {
+	if err := store.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM kino").Scan(&count); err != nil {
 		t.Fatalf("read migrated history: %v", err)
 	}
 	if count != 0 {
 		t.Fatalf("readiness check left %d history rows", count)
 	}
-	if _, err := store.Exec(`INSERT INTO kino (id, torrent_hash, title, mode, save_path)
+	if _, err := store.ExecContext(t.Context(), `INSERT INTO kino (id, torrent_hash, title, mode, save_path)
 		VALUES ('first', 'hash', 'Title', 'manual', '/media')`); err != nil {
 		t.Fatalf("write migrated history: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestNewRejectsFileAsHistoryDirectory(t *testing.T) {
 	}
 	store, err := New(path, slog.Default())
 	if store != nil {
-		defer store.Close()
+		_ = store.Close()
 		t.Fatal("opened history using a regular file as its directory")
 	}
 	var cause *os.PathError
@@ -61,28 +61,28 @@ func TestNewReopensHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Exec(`INSERT INTO kino (id, torrent_hash, title, mode, save_path)
-		VALUES ('existing', 'hash', 'Saved title', 'manual', '/media')`); err != nil {
-		store.Close()
-		t.Fatal(err)
+	if _, execErr := store.ExecContext(t.Context(), `INSERT INTO kino (id, torrent_hash, title, mode, save_path)
+		VALUES ('existing', 'hash', 'Saved title', 'manual', '/media')`); execErr != nil {
+		_ = store.Close()
+		t.Fatal(execErr)
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
+	if closeErr := store.Close(); closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	store, err = New(dir, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 	var title string
-	if err := store.QueryRow("SELECT title FROM kino WHERE id = 'existing'").Scan(&title); err != nil || title != "Saved title" {
+	if err := store.QueryRowContext(t.Context(), "SELECT title FROM kino WHERE id = 'existing'").Scan(&title); err != nil || title != "Saved title" {
 		t.Fatalf("reopened history: title=%q, error=%v", title, err)
 	}
-	if _, err := store.Exec("UPDATE kino SET title = 'Updated' WHERE id = 'existing'"); err != nil {
+	if _, err := store.ExecContext(t.Context(), "UPDATE kino SET title = 'Updated' WHERE id = 'existing'"); err != nil {
 		t.Fatalf("write reopened history: %v", err)
 	}
 	var count int
-	if err := store.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil || count != 1 {
+	if err := store.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("migration versions: count=%d, error=%v", count, err)
 	}
 }
@@ -100,7 +100,7 @@ func openFixtureDB(t *testing.T, dsn string) *sql.DB {
 
 func TestMigrationsRollBackWhenVersionWriteFails(t *testing.T) {
 	db := openFixtureDB(t, filepath.Join(t.TempDir(), "fixture.db"))
-	if _, err := db.Exec(`CREATE TABLE schema_migrations (
+	if _, err := db.ExecContext(t.Context(), `CREATE TABLE schema_migrations (
 		version INTEGER PRIMARY KEY, applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
 	CREATE TRIGGER reject_version BEFORE INSERT ON schema_migrations
@@ -112,13 +112,13 @@ func TestMigrationsRollBackWhenVersionWriteFails(t *testing.T) {
 		t.Fatalf("expected version write failure, got %v", err)
 	}
 	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('kino', 'serial', 'anime')").Scan(&count); err != nil || count != 0 {
+	if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('kino', 'serial', 'anime')").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("migration DDL survived rollback: count=%d, error=%v", count, err)
 	}
-	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil || count != 0 {
+	if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("version survived rollback: count=%d, error=%v", count, err)
 	}
-	if _, err := db.Exec("DROP TRIGGER reject_version"); err != nil {
+	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER reject_version"); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyMigrations(db); err != nil {
@@ -157,7 +157,7 @@ func TestMigrationsPreserveSQLFailureAndRollBack(t *testing.T) {
 		t.Fatalf("expected contextual SQL error, got %v", err)
 	}
 	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name = 'partial'").Scan(&count); err != nil || count != 0 {
+	if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sqlite_master WHERE name = 'partial'").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("partial SQL survived rollback: count=%d, error=%v", count, err)
 	}
 }
@@ -173,7 +173,7 @@ func TestWriteReadinessRejectsReadOnlySQLite(t *testing.T) {
 	}
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
 	db := openFixtureDB(t, uri.String())
-	if err := db.Ping(); err != nil {
+	if err := db.PingContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyMigrations(db); err != nil {
@@ -186,7 +186,7 @@ func TestWriteReadinessRejectsReadOnlySQLite(t *testing.T) {
 	if err := initializeDB(context.Background(), db); err == nil {
 		t.Fatal("initialized a read-only history database")
 	}
-	if err := db.Ping(); err == nil {
+	if err := db.PingContext(t.Context()); err == nil {
 		t.Fatal("failed initialization left the database open")
 	}
 }
@@ -197,33 +197,33 @@ func TestWriteReadinessReleasesTransaction(t *testing.T) {
 	if err := applyMigrations(db); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("PRAGMA main.user_version = 37"); err != nil {
+	if _, err := db.ExecContext(t.Context(), "PRAGMA main.user_version = 37"); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkWritable(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
 	var userVersion int
-	if err := db.QueryRow("PRAGMA main.user_version").Scan(&userVersion); err != nil || userVersion != 37 {
+	if err := db.QueryRowContext(t.Context(), "PRAGMA main.user_version").Scan(&userVersion); err != nil || userVersion != 37 {
 		t.Fatalf("readiness changed user_version: version=%d, error=%v", userVersion, err)
 	}
 	var count int
-	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM kino) +
+	if err := db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM kino) +
 		(SELECT COUNT(*) FROM serial) + (SELECT COUNT(*) FROM anime) +
 		(SELECT COUNT(*) FROM schema_migrations)`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("readiness added service rows: count=%d, error=%v", count, err)
 	}
 	other := openFixtureDB(t, path)
-	if _, err := other.Exec("INSERT INTO schema_migrations (version) VALUES (2)"); err != nil {
+	if _, err := other.ExecContext(t.Context(), "INSERT INTO schema_migrations (version) VALUES (2)"); err != nil {
 		t.Fatalf("readiness check retained a write lock: %v", err)
 	}
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("readiness check retained a transaction: %v", err)
 	}
-	defer tx.Rollback()
+	t.Cleanup(func() { _ = tx.Rollback() })
 	// Consumer transactions remain deferred: another connection can still write.
-	if _, err := other.Exec("DELETE FROM schema_migrations WHERE version = 2"); err != nil {
+	if _, err := other.ExecContext(t.Context(), "DELETE FROM schema_migrations WHERE version = 2"); err != nil {
 		t.Fatalf("changed consumer transaction locking: %v", err)
 	}
 }
@@ -235,7 +235,7 @@ func TestInitializeDBClosesAfterPingFailure(t *testing.T) {
 	if err := initializeDB(ctx, db); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected canceled ping, got %v", err)
 	}
-	if err := db.Ping(); err == nil || !strings.Contains(err.Error(), "closed") {
+	if err := db.PingContext(t.Context()); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("failed initialization left the database open: %v", err)
 	}
 }
@@ -244,7 +244,7 @@ func TestNewRejectsMigrationFailure(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "zamazka.db")
 	fixture := openFixtureDB(t, path)
-	if _, err := fixture.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+	if _, err := fixture.ExecContext(t.Context(), `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
 		CREATE TRIGGER reject_version BEFORE INSERT ON schema_migrations
 		BEGIN SELECT RAISE(ABORT, 'version write denied'); END;`); err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestNewRejectsMigrationFailure(t *testing.T) {
 	}
 	store, err := New(dir, slog.Default())
 	if store != nil {
-		store.Close()
+		_ = store.Close()
 		t.Fatal("returned history after migration failure")
 	}
 	if err == nil || !strings.Contains(err.Error(), "version write denied") {
@@ -264,7 +264,7 @@ func TestNewRejectsMigrationFailure(t *testing.T) {
 	if err := initializeDB(context.Background(), db); err == nil || !strings.Contains(err.Error(), "version write denied") {
 		t.Fatalf("expected migration failure, got %v", err)
 	}
-	if err := db.Ping(); err == nil || !strings.Contains(err.Error(), "closed") {
+	if err := db.PingContext(t.Context()); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("migration failure left database open: %v", err)
 	}
 }
@@ -274,52 +274,60 @@ func TestNewRejectsUnwritableJournalDirectory(t *testing.T) {
 		t.Skip("requires Unix directory permissions")
 	}
 	dir := t.TempDir()
-	store, err := New(dir, slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Exec("PRAGMA journal_mode = DELETE"); err != nil {
-		store.Close()
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "zamazka.db")
-	if err := os.Chmod(path, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0500); err != nil {
-		t.Fatal(err)
+	path := prepareDeleteJournalSQLite(t, dir)
+	//nolint:gosec // G302: для проверки отказа записи SQLite-журнала требуется read-only каталог 0500
+	if chmodErr := os.Chmod(dir, 0500); chmodErr != nil {
+		t.Fatal(chmodErr)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Errorf("restore directory permissions: %v", err)
+		//nolint:gosec // G302: восстановление прав каталога теста 0700 для очистки t.TempDir()
+		if restoreErr := os.Chmod(dir, 0700); restoreErr != nil {
+			t.Errorf("restore directory permissions: %v", restoreErr)
 		}
 	})
 	probe := filepath.Join(dir, "permission-probe")
-	if err := os.WriteFile(probe, nil, 0600); err == nil {
-		if err := os.Remove(probe); err != nil {
-			t.Fatal(err)
+	if writeErr := os.WriteFile(probe, nil, 0600); writeErr == nil {
+		if removeErr := os.Remove(probe); removeErr != nil {
+			t.Fatal(removeErr)
 		}
 		t.Skip("directory write permission is bypassed, for example when running as root")
-	} else if !os.IsPermission(err) {
-		t.Fatalf("unexpected directory write error: %v", err)
+	} else if !os.IsPermission(writeErr) {
+		t.Fatalf("unexpected directory write error: %v", writeErr)
 	}
 	db := openFixtureDB(t, path)
 	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM kino").Scan(&count); err != nil {
-		t.Fatalf("existing history must remain readable: %v", err)
+	if queryErr := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM kino").Scan(&count); queryErr != nil {
+		t.Fatalf("existing history must remain readable: %v", queryErr)
 	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
 	}
-	store, err = New(dir, slog.Default())
+	store, err := New(dir, slog.Default())
 	if store != nil {
-		store.Close()
+		_ = store.Close()
 		t.Fatal("opened history without permission to create its SQLite journal")
 	}
 	if err == nil || !strings.Contains(err.Error(), "history database is not writable") {
 		t.Fatalf("expected history write readiness failure, got %v", err)
 	}
+}
+
+func prepareDeleteJournalSQLite(t *testing.T, dir string) string {
+	t.Helper()
+	store, err := New(dir, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, execErr := store.ExecContext(t.Context(), "PRAGMA journal_mode = DELETE"); execErr != nil {
+		_ = store.Close()
+		t.Fatal(execErr)
+	}
+	if closeErr := store.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	path := filepath.Join(dir, "zamazka.db")
+	if chmodErr := os.Chmod(path, 0600); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	return path
 }

@@ -14,6 +14,7 @@ func TestFormatDisplayAddress(t *testing.T) {
 	}{
 		{name: "plain http host and port", raw: "http://127.0.0.1:8080", want: "http://127.0.0.1:8080"},
 
+		//nolint:gosec // G101: тестовый URL с user:pass для проверки редактирования
 		{name: "strips userinfo query and fragment", raw: "HTTPS://secret-user:secret-pass@qbit.local:8443/qb/sub?token=abc#frag", want: "https://qbit.local:8443/qb/sub"},
 		{name: "preserves ipv6 host and port", raw: "http://admin:pw@[::1]:8080/webui/", want: "http://[::1]:8080/webui/"},
 		{name: "empty address", raw: "   ", want: UnavailableAddressText},

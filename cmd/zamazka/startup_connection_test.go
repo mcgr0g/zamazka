@@ -36,11 +36,12 @@ func TestConnectQBittorrentKeepsSessionAndSettings(t *testing.T) {
 	var logins, downloads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v2/auth/login":
+		case testQBLoginPath:
 			logins.Add(1)
 			if r.Method != http.MethodPost {
 				t.Errorf("login method = %s, want POST", r.Method)
 			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 			if err := r.ParseForm(); err != nil {
 				t.Error(err)
 			}
@@ -183,59 +184,69 @@ func TestConnectQBittorrentFailureCategories(t *testing.T) {
 func TestConnectQBittorrentCancellationAndAttemptTimeout(t *testing.T) {
 	for _, mode := range []string{"parent cancellation", "parent deadline", "attempt deadline"} {
 		t.Run(mode, func(t *testing.T) {
-			started := make(chan struct{})
-			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
-				_, _ = io.Copy(io.Discard, r.Body)
-				close(started)
-				<-r.Context().Done()
-			}))
-			defer server.Close()
-			parent, cancel := context.WithCancel(t.Context())
-			if mode == "parent deadline" {
-				cancel()
-				parent, cancel = context.WithTimeout(t.Context(), 250*time.Millisecond)
-			}
-			defer cancel()
-			cfg := startupTestConfig(server.URL)
-			if mode == "attempt deadline" {
-				cfg.Timeout = 100 * time.Millisecond
-			}
-			var logs bytes.Buffer
-			finished := make(chan startupConnection, 1)
-			go func() {
-				finished <- connectQBittorrent(parent, &cfg, startupTestLogger(&logs))
-			}()
-			select {
-			case <-started:
-			case <-time.After(2 * time.Second):
-				cancel()
-				t.Fatal("login did not reach the local server")
-			}
-			if mode == "parent cancellation" {
-				cancel()
-			}
-			select {
-			case result := <-finished:
-				if result.Client != nil {
-					t.Fatal("an interrupted login returned a client")
-				}
-				if mode == "attempt deadline" {
-					if parent.Err() != nil || !strings.Contains(result.Failure, "timed out") {
-						t.Fatalf("expected an attempt timeout with a live parent, got %+v", result)
-					}
-				} else if result.Failure != "" || logs.Len() != 0 {
-					t.Fatalf("process shutdown must not be reported as a connection failure: %+v; logs: %s", result, &logs)
-				}
-			case <-time.After(2 * time.Second):
-				cancel()
-				t.Fatal("login did not stop after cancellation or timeout")
-			}
-			if requests.Load() != 1 {
-				t.Fatalf("got %d login requests, want exactly one", requests.Load())
-			}
+			runCancellationOrTimeoutCase(t, mode)
 		})
+	}
+}
+
+func runCancellationOrTimeoutCase(t *testing.T, mode string) {
+	t.Helper()
+	started := make(chan struct{})
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	parent, cancel := context.WithCancel(t.Context())
+	if mode == "parent deadline" {
+		cancel()
+		parent, cancel = context.WithTimeout(t.Context(), 250*time.Millisecond)
+	}
+	defer cancel()
+	cfg := startupTestConfig(server.URL)
+	if mode == "attempt deadline" {
+		cfg.Timeout = 100 * time.Millisecond
+	}
+	var logs bytes.Buffer
+	finished := make(chan startupConnection, 1)
+	go func() {
+		finished <- connectQBittorrent(parent, &cfg, startupTestLogger(&logs))
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("login did not reach the local server")
+	}
+	if mode == "parent cancellation" {
+		cancel()
+	}
+	assertCancellationResult(t, mode, parent, finished, cancel, &logs)
+	if requests.Load() != 1 {
+		t.Fatalf("got %d login requests, want exactly one", requests.Load())
+	}
+}
+
+func assertCancellationResult(t *testing.T, mode string, parent context.Context, finished <-chan startupConnection, cancel context.CancelFunc, logs *bytes.Buffer) {
+	t.Helper()
+	select {
+	case result := <-finished:
+		if result.Client != nil {
+			t.Fatal("an interrupted login returned a client")
+		}
+		if mode == "attempt deadline" {
+			if parent.Err() != nil || !strings.Contains(result.Failure, "timed out") {
+				t.Fatalf("expected an attempt timeout with a live parent, got %+v", result)
+			}
+		} else if result.Failure != "" || logs.Len() != 0 {
+			t.Fatalf("process shutdown must not be reported as a connection failure: %+v; logs: %s", result, logs)
+		}
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("login did not stop after cancellation or timeout")
 	}
 }
 
@@ -284,6 +295,7 @@ func TestStartupLoginContextDeadline(t *testing.T) {
 }
 
 func TestStartupConnectionFailureNeverRetainsRawErrors(t *testing.T) {
+	//nolint:gosec // G101: тестовый шаблон сырого секрета для проверки редактирования
 	secret := "https://raw-user:raw-password@private-host/ cookie=raw-cookie raw-response"
 	for _, err := range []error{
 		errors.New(secret),
@@ -321,9 +333,10 @@ func TestConnectQBittorrentDoesNotFollowLoginRedirects(t *testing.T) {
 			defer destination.Close()
 			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				sourceRequests.Add(1)
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/auth/login" {
+				if r.Method != http.MethodPost || r.URL.Path != testQBLoginPath {
 					t.Errorf("unexpected initial login request: %s %s", r.Method, r.URL.Path)
 				}
+				r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 				if err := r.ParseForm(); err != nil {
 					t.Error(err)
 				}

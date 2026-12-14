@@ -99,6 +99,12 @@ func requireValidationLoadError(t *testing.T, cfg *Config, err error, want LoadE
 	if got.Err == nil || errors.Unwrap(got) == nil || !errors.Is(errors.Unwrap(got), got.Err) || !errors.Is(err, got.Err) {
 		t.Fatal("load error must preserve its original cause through Unwrap and errors.Is")
 	}
+	assertValidationDiagnostics(t, err, want, forbidden...)
+	return got
+}
+
+func assertValidationDiagnostics(t *testing.T, err error, want LoadError, forbidden ...string) {
+	t.Helper()
 	message := err.Error()
 	if !strings.Contains(message, want.Source) {
 		t.Fatal("safe diagnostic must identify its source")
@@ -112,7 +118,6 @@ func requireValidationLoadError(t *testing.T, cfg *Config, err error, want LoadE
 			t.Fatal("diagnostic exposes an input value or file fragment")
 		}
 	}
-	return got
 }
 
 func TestLoadRejectsEachMissingOrEmptyRequiredSetting(t *testing.T) {
@@ -127,7 +132,7 @@ func TestLoadRejectsEachMissingOrEmptyRequiredSetting(t *testing.T) {
 				}
 				writeSource(t, dir, validationReplace(t, setting.line, replacement))
 				cfg, err := load(dir, absent, absent)
-				requireValidationLoadError(t, cfg, err, LoadError{
+				_ = requireValidationLoadError(t, cfg, err, LoadError{
 					Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: setting.key,
 				})
 			})
@@ -156,7 +161,7 @@ func TestLoadDecodeErrorsIdentifyKnownKeyWithoutInput(t *testing.T) {
 			dir, absent := t.TempDir(), t.TempDir()
 			writeSource(t, dir, validationReplace(t, tc.line, tc.replacement))
 			cfg, err := load(dir, absent, absent)
-			requireValidationLoadError(t, cfg, err, LoadError{
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
 				Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: tc.key,
 			}, "private-invalid-input-7391", "private_field", tc.replacement)
 		})
@@ -177,7 +182,7 @@ func TestLoadIgnoresUnknownKeysForManuallyDecodedSettings(t *testing.T) {
 	fixture = strings.Replace(fixture, `port = 20260`, `port = ["not-an-integer"]`, 1)
 	writeSource(t, dir, fixture)
 	cfg, err = load(dir, absent, absent)
-	requireValidationLoadError(t, cfg, err, LoadError{Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: "web.port"}, marker)
+	_ = requireValidationLoadError(t, cfg, err, LoadError{Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: "web.port"}, marker)
 }
 
 func TestLoadRejectsUnknownAnimeProcessingStrategy(t *testing.T) {
@@ -187,7 +192,7 @@ func TestLoadRejectsUnknownAnimeProcessingStrategy(t *testing.T) {
 			dir, absent := t.TempDir(), t.TempDir()
 			writeSource(t, dir, validationReplace(t, `strategy = "flat_rename"`, fmt.Sprintf("strategy = %q", strategy)))
 			cfg, err := load(dir, absent, absent)
-			requireValidationLoadError(t, cfg, err, LoadError{
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
 				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "anime_processing.strategy",
 			}, strategy)
 		})
@@ -235,7 +240,7 @@ func TestLoadRejectsInvalidAnimeRemuxTag(t *testing.T) {
 			dir, absent := t.TempDir(), t.TempDir()
 			writeSource(t, dir, validationReplace(t, `remux_tag = "zamazano"`, fmt.Sprintf("remux_tag = %q", tag)))
 			cfg, err := load(dir, absent, absent)
-			requireValidationLoadError(t, cfg, err, LoadError{
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
 				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "anime_processing.remux_tag",
 			}, tag, "private-tag", "tag1", "tag2")
 		})
@@ -262,7 +267,7 @@ func TestLoadRedownloadStrategies(t *testing.T) {
 			dir, absent := t.TempDir(), t.TempDir()
 			writeSource(t, dir, validationReplace(t, `strategy = "manual"`, fmt.Sprintf("strategy = %q", bad)))
 			cfg, err := load(dir, absent, absent)
-			requireValidationLoadError(t, cfg, err, LoadError{
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
 				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "redownload.strategy",
 			}, bad)
 		})
@@ -299,28 +304,13 @@ func TestLoadExternalLookupOptionalAndValidatedWhenEnabled(t *testing.T) {
 		dir, absent := t.TempDir(), t.TempDir()
 		writeSource(t, dir, validationConfig+"\n[external_lookup]\nenabled = false\ntimeout = \"private-bad-duration-7391\"\napi_key = \"private-api-key-7391\"\n")
 		cfg, err := load(dir, absent, absent)
-		requireValidationLoadError(t, cfg, err, LoadError{
+		_ = requireValidationLoadError(t, cfg, err, LoadError{
 			Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: "external_lookup.timeout",
 		}, "private-bad-duration-7391", "private-api-key-7391")
 	})
 
 	t.Run("enabled_valid", func(t *testing.T) {
-		dir, absent := t.TempDir(), t.TempDir()
-		writeSource(t, dir, validationConfig+`
-[external_lookup]
-enabled = true
-provider = "openserp"
-endpoint = "http://127.0.0.1:7000"
-timeout = "5s"
-api_key = "private-api-key-7391"
-`)
-		cfg, err := load(dir, absent, absent)
-		if err != nil || cfg == nil {
-			t.Fatalf("valid enabled external_lookup must load: %v", err)
-		}
-		if !cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Provider != "openserp" || cfg.ExternalLookup.Endpoint != "http://127.0.0.1:7000" || cfg.ExternalLookup.Timeout != 5*time.Second || cfg.ExternalLookup.APIKey != "private-api-key-7391" {
-			t.Fatalf("unexpected external_lookup settings: %#v", cfg.ExternalLookup)
-		}
+		assertExternalLookupEnabledValid(t)
 	})
 
 	for _, tc := range []struct {
@@ -364,10 +354,30 @@ api_key = "private-api-key-7391"
 			dir, absent := t.TempDir(), t.TempDir()
 			writeSource(t, dir, validationConfig+tc.section)
 			cfg, err := load(dir, absent, absent)
-			requireValidationLoadError(t, cfg, err, LoadError{
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
 				Stage: tc.stage, Source: filepath.Join(dir, "config.toml"), Key: tc.key,
 			}, "private-api-key-7391", "private-bad-duration-7391")
 		})
+	}
+}
+
+func assertExternalLookupEnabledValid(t *testing.T) {
+	t.Helper()
+	dir, absent := t.TempDir(), t.TempDir()
+	writeSource(t, dir, validationConfig+`
+[external_lookup]
+enabled = true
+provider = "openserp"
+endpoint = "http://127.0.0.1:7000"
+timeout = "5s"
+api_key = "private-api-key-7391"
+`)
+	cfg, err := load(dir, absent, absent)
+	if err != nil || cfg == nil {
+		t.Fatalf("valid enabled external_lookup must load: %v", err)
+	}
+	if !cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Provider != "openserp" || cfg.ExternalLookup.Endpoint != "http://127.0.0.1:7000" || cfg.ExternalLookup.Timeout != 5*time.Second || cfg.ExternalLookup.APIKey != "private-api-key-7391" {
+		t.Fatalf("unexpected external_lookup settings: %#v", cfg.ExternalLookup)
 	}
 }
 
@@ -443,10 +453,10 @@ func TestLoadEnvironmentRepairsOtherwiseUnusableFile(t *testing.T) {
 		{"address", "qbittorrent.address", `address = "http://private-qbit.example:8080"`, `address = ""`, "QBIT_ADDRESS", "http://env-qbit.invalid:8080", func(c *Config) string { return c.QBittorrent.Address }},
 		{"username", "qbittorrent.username", `username = "private-user-7391"`, `username = ""`, "QBIT_USERNAME", "env-user", func(c *Config) string { return c.QBittorrent.Username }},
 		{"password", "qbittorrent.password", `password = "private-password-7391"`, `password = ""`, "QBIT_PASSWORD", "env-password", func(c *Config) string { return c.QBittorrent.Password }},
-		{"port", "web.port", `port = 20260`, `port = "private-invalid-port-7391"`, "WEB_PORT", "23456", func(c *Config) string { return strconv.Itoa(c.Web.Port) }},
+		{"port", "web.port", `port = 20260`, `port = "private-invalid-port-7391"`, testWebPortEnv, "23456", func(c *Config) string { return strconv.Itoa(c.Web.Port) }},
 	} {
 		for _, state := range []string{"missing", "invalid"} {
-			if tc.env == "WEB_PORT" && state == "missing" {
+			if tc.env == testWebPortEnv && state == "missing" {
 				continue
 			}
 			t.Run(tc.name+"/"+state, func(t *testing.T) {
@@ -458,11 +468,11 @@ func TestLoadEnvironmentRepairsOtherwiseUnusableFile(t *testing.T) {
 				fixture := validationReplace(t, tc.line, replacement)
 				writeSource(t, dir, fixture)
 				want := LoadError{Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: tc.key}
-				if tc.env == "WEB_PORT" {
+				if tc.env == testWebPortEnv {
 					want.Stage = StageDecode
 				}
 				cfg, err := load(dir, absent, absent)
-				requireValidationLoadError(t, cfg, err, want, "private-invalid-port-7391")
+				_ = requireValidationLoadError(t, cfg, err, want, "private-invalid-port-7391")
 				t.Setenv(tc.env, tc.value)
 				cfg, err = load(dir, absent, absent)
 				if err != nil || cfg == nil {
@@ -471,6 +481,7 @@ func TestLoadEnvironmentRepairsOtherwiseUnusableFile(t *testing.T) {
 				if tc.get(cfg) != tc.value {
 					t.Fatal("repaired settings must reach the consumer")
 				}
+				//nolint:gosec // G304: тестовый config.toml в t.TempDir()
 				contents, readErr := os.ReadFile(filepath.Join(dir, "config.toml"))
 				if readErr != nil || string(contents) != fixture {
 					t.Fatal("loading or repairing settings must not rewrite the selected file")
@@ -511,9 +522,11 @@ func TestLoadParseErrorDoesNotExposeFileFragmentsOrInventKey(t *testing.T) {
 	writeSource(t, dir, fragment+"\n[qbittorrent\npassword = \"private-password-7391\"\n")
 	t.Setenv("QBIT_PASSWORD", "private-env-password-7391")
 	cfg, err := load("selected", t.TempDir(), t.TempDir())
-	requireValidationLoadError(t, cfg, err, LoadError{Stage: StageParse, Source: filepath.Join(dir, "config.toml")},
+	_ = requireValidationLoadError(t, cfg, err, LoadError{Stage: StageParse, Source: filepath.Join(dir, "config.toml")},
 		fragment, "private_input_marker", "private-fragment-7391", "private-env-password-7391", "[qbittorrent")
 }
+
+const testWebPortEnv = "WEB_PORT"
 
 func TestLoadInvalidEnvironmentPortPreservesOriginalCauseAndRedactsValue(t *testing.T) {
 	sourceEnvironment(t)
@@ -524,10 +537,10 @@ func TestLoadInvalidEnvironmentPortPreservesOriginalCauseAndRedactsValue(t *test
 				if !embedded {
 					writeSource(t, dir, validationConfig)
 				}
-				t.Setenv("WEB_PORT", value)
+				t.Setenv(testWebPortEnv, value)
 				cfg, err := load(dir, absent, absent)
 				got := requireValidationLoadError(t, cfg, err, LoadError{
-					Stage: StageDecode, Source: "WEB_PORT", Key: "web.port",
+					Stage: StageDecode, Source: testWebPortEnv, Key: "web.port",
 				}, value)
 				var cause *strconv.NumError
 				if !errors.As(got, &cause) || cause.Num != value {
@@ -547,12 +560,13 @@ func TestLoadInvalidEnvironmentPortPreservesOriginalCauseAndRedactsValue(t *test
 
 func TestLoadErrorSafeMessageAndWrappingContract(t *testing.T) {
 	cause := errors.New("private-original-cause-7391: password = private-password-7391")
-	for _, source := range []string{filepath.Join(t.TempDir(), "config.toml"), EmbeddedSource, "WEB_PORT"} {
+	for _, source := range []string{filepath.Join(t.TempDir(), "config.toml"), EmbeddedSource, testWebPortEnv} {
 		loadErr := &LoadError{Stage: StageDecode, Source: source, Key: "web.port", Err: cause}
 		wrapped := fmt.Errorf("configuration caller: %w", loadErr)
 		got := requireValidationLoadError(t, nil, wrapped, LoadError{
 			Stage: StageDecode, Source: source, Key: "web.port",
 		}, "private-original-cause-7391", cause.Error())
+		//nolint:errorlint // проверяется точное сохранение ссылки на cause
 		if got != loadErr || errors.Unwrap(loadErr) != cause || !errors.Is(wrapped, cause) {
 			t.Fatal("LoadError must preserve identity and the exact original cause through caller wrapping")
 		}
