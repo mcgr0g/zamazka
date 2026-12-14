@@ -29,11 +29,22 @@ type AnalysisHandler func(w http.ResponseWriter, r *http.Request, selection doma
 // AnimeRetryHandler принимает хеш сбойной переупаковки аниме для прямого повтора.
 type AnimeRetryHandler func(w http.ResponseWriter, r *http.Request, hash string)
 
+// MovieAnalysisService — минимальный потребительский интерфейс прикладного сервиса анализа фильма.
+type MovieAnalysisService interface {
+	AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error)
+	BuildMovieSnapshot(ctx context.Context, req domain.MovieAnalysisRequest) (domain.MovieDiagnosticSnapshot, error)
+}
+
+// MovieApplyHandler принимает подтверждённый план переименования фильма для передачи на этап применения.
+type MovieApplyHandler func(w http.ResponseWriter, r *http.Request, plan domain.MovieRenamePlan)
+
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview          environment.Info
 	Downloads         DownloadsService
+	MovieAnalysis     MovieAnalysisService
 	AnalysisHandler   AnalysisHandler
+	MovieApplyHandler MovieApplyHandler
 	AnimeRetryHandler AnimeRetryHandler
 	Logger            *slog.Logger
 }
@@ -43,13 +54,16 @@ type pageTemplates struct {
 	downloads          *template.Template
 	downloadDelete     *template.Template
 	handoffUnavailable *template.Template
+	movieAnalysis      *template.Template
 }
 
 type appHandler struct {
 	prefix            string
 	overview          environment.Info
 	downloads         DownloadsService
+	movieAnalysis     MovieAnalysisService
 	analysisHandler   AnalysisHandler
+	movieApplyHandler MovieApplyHandler
 	animeRetryHandler AnimeRetryHandler
 	logger            *slog.Logger
 	pages             *pageTemplates
@@ -84,11 +98,16 @@ func loadPageTemplates() (*pageTemplates, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse handoff_unavailable template: %w", err)
 	}
+	movieTmpl, err := template.New("movie_analysis.html").Parse(movieAnalysisTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse movie_analysis template: %w", err)
+	}
 	return &pageTemplates{
 		welcome:            welcomeTmpl,
 		downloads:          dlTmpl,
 		downloadDelete:     delTmpl,
 		handoffUnavailable: handoffTmpl,
+		movieAnalysis:      movieTmpl,
 	}, nil
 }
 
@@ -112,7 +131,9 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		prefix:            prefix,
 		overview:          deps.Overview,
 		downloads:         deps.Downloads,
+		movieAnalysis:     deps.MovieAnalysis,
 		analysisHandler:   deps.AnalysisHandler,
+		movieApplyHandler: deps.MovieApplyHandler,
 		animeRetryHandler: deps.AnimeRetryHandler,
 		logger:            log,
 		pages:             pages,
@@ -138,7 +159,6 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 	if h.downloads != nil {
 		downloadsPath := prefix + "/downloads"
 		deletePath := prefix + "/downloads/delete"
-		analysisPath := prefix + "/analysis"
 		retryPath := prefix + "/anime/retry"
 
 		mux.HandleFunc("GET "+downloadsPath, h.handleDownloadsList)
@@ -148,12 +168,22 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		mux.HandleFunc("HEAD "+deletePath, h.handleDownloadDeleteForm)
 		mux.HandleFunc("POST "+deletePath, h.handleDownloadDeleteSubmit)
 
-		mux.HandleFunc("GET "+analysisPath, h.handleAnalysisHandoff)
-		mux.HandleFunc("HEAD "+analysisPath, h.handleAnalysisHandoff)
-
 		mux.HandleFunc("GET "+retryPath, h.handleAnimeRetryHandoff)
 		mux.HandleFunc("HEAD "+retryPath, h.handleAnimeRetryHandoff)
 		mux.HandleFunc("POST "+retryPath, h.handleAnimeRetryHandoff)
+	}
+
+	if h.downloads != nil || h.movieAnalysis != nil {
+		analysisPath := prefix + "/analysis"
+		snapshotPath := prefix + "/analysis/snapshot"
+		applyPath := prefix + "/analysis/apply"
+
+		mux.HandleFunc("GET "+analysisPath, h.handleAnalysisHandoff)
+		mux.HandleFunc("HEAD "+analysisPath, h.handleAnalysisHandoff)
+		mux.HandleFunc("POST "+analysisPath, h.handleMovieAnalysisPost)
+		mux.HandleFunc("GET "+snapshotPath, h.handleMovieSnapshotGet)
+		mux.HandleFunc("HEAD "+snapshotPath, h.handleMovieSnapshotGet)
+		mux.HandleFunc("POST "+applyPath, h.handleMovieApplyPost)
 	}
 
 	return mux, nil

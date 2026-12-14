@@ -199,6 +199,10 @@ func (h *appHandler) handleAnalysisHandoff(w http.ResponseWriter, r *http.Reques
 		ContentType: contentType,
 		Hash:        hash,
 	}
+	if contentType == domain.CategoryKino && h.movieAnalysis != nil {
+		h.handleMovieAnalysisGet(w, r, hash)
+		return
+	}
 	if h.analysisHandler != nil {
 		h.analysisHandler(w, r, selection)
 		return
