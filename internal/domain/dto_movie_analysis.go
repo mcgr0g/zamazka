@@ -1,0 +1,132 @@
+package domain
+
+import "time"
+
+// MovieAnalysisState задаёт одно из трёх состояний анализа фильма.
+type MovieAnalysisState string
+
+const (
+	MovieAnalysisStateSuccess      MovieAnalysisState = "success"
+	MovieAnalysisStateConflicts    MovieAnalysisState = "conflicts"
+	MovieAnalysisStateUnrecognized MovieAnalysisState = "unrecognized"
+)
+
+// MovieFileRole описывает роль файла раздачи после классификации и разбора.
+type MovieFileRole string
+
+const (
+	MovieFileRoleMain            MovieFileRole = "main"
+	MovieFileRoleSkip            MovieFileRole = "skip"
+	MovieFileRoleUnrecognized    MovieFileRole = "unrecognized"
+	MovieFileRoleIgnoredNonMedia MovieFileRole = "ignored_non_media"
+	MovieFileRoleAuxiliaryMedia  MovieFileRole = "auxiliary_media"
+)
+
+// MovieAnalysisRequest содержит входные параметры первичного анализа или ручного пересчёта.
+type MovieAnalysisRequest struct {
+	TorrentHash      string
+	ManualSubmitted  bool
+	Pattern          string
+	Title            string
+	Year             string
+	Version          string
+	SelectedMainFile string
+}
+
+// MovieFileEntry описывает отдельный файл раздачи с его ролью и извлечёнными сведениями.
+type MovieFileEntry struct {
+	Path             string
+	Size             int64
+	Role             MovieFileRole
+	RoleReason       string
+	ExtractedTitle   string
+	ExtractedYear    string
+	ExtractedVersion string
+}
+
+// MovieRenameChange задаёт одно переименование файла в предварительном плане.
+type MovieRenameChange struct {
+	SourcePath string
+	TargetPath string
+}
+
+// MovieRenamePlan содержит подготовленный план переименования фильма без побочных эффектов.
+type MovieRenamePlan struct {
+	TorrentHash    string
+	MainSourceFile string
+	TargetName     string
+	Changes        []MovieRenameChange
+	SkippedFiles   []string
+}
+
+// MovieAnalysisResult представляет полный результат анализа загрузки фильма для UI.
+type MovieAnalysisResult struct {
+	State                 MovieAnalysisState
+	TorrentHash           string
+	TorrentName           string
+	Category              string
+	TotalSize             int64
+	TotalFiles            int
+	Title                 string
+	Year                  string
+	Version               string
+	MatchedStrategyName   string
+	MatchedPattern        string
+	EditablePattern       string
+	SampleFile            string
+	Warnings              []string
+	Conflicts             []string
+	RecognizedVideos      []MovieFileEntry
+	UnrecognizedVideos    []MovieFileEntry
+	AuxiliaryMediaFiles   []MovieFileEntry
+	IgnoredNonMediaFiles  []MovieFileEntry
+	AllFiles              []MovieFileEntry
+	SelectedMainFile      string
+	Plan                  *MovieRenamePlan
+	PlanUnavailableReason string
+}
+
+// MovieSnapshotStrategy описывает правило разбора фильма в диагностическом снимке.
+type MovieSnapshotStrategy struct {
+	Name          string `json:"name"`
+	HasRootFolder bool   `json:"has_root_folder"`
+	FolderPattern string `json:"folder_pattern,omitempty"`
+	FilePattern   string `json:"file_pattern"`
+}
+
+// MovieSnapshotExtensions описывает настроенные расширения медиафайлов в снимке.
+type MovieSnapshotExtensions struct {
+	Video     []string `json:"video"`
+	Audio     []string `json:"audio"`
+	Subtitles []string `json:"subtitles"`
+}
+
+// MovieSnapshotRules фиксирует действующие правила разбора без секретных полей.
+type MovieSnapshotRules struct {
+	Strategies     []MovieSnapshotStrategy `json:"strategies"`
+	Extensions     MovieSnapshotExtensions `json:"extensions"`
+	ActivePattern  string                  `json:"active_pattern,omitempty"`
+	MatchedPattern string                  `json:"matched_pattern,omitempty"`
+}
+
+// MovieSnapshotFile описывает файл загрузки в диагностическом снимке.
+type MovieSnapshotFile struct {
+	Path string        `json:"path"`
+	Size int64         `json:"size"`
+	Role MovieFileRole `json:"role"`
+}
+
+// MovieDiagnosticSnapshot представляет санитизированный диагностический снимок загрузки фильма.
+type MovieDiagnosticSnapshot struct {
+	GeneratedAt           time.Time           `json:"generated_at"`
+	TorrentHash           string              `json:"torrent_hash"`
+	TorrentName           string              `json:"torrent_name"`
+	Category              string              `json:"category"`
+	State                 MovieAnalysisState  `json:"state"`
+	Files                 []MovieSnapshotFile `json:"files"`
+	Rules                 MovieSnapshotRules  `json:"rules"`
+	Warnings              []string            `json:"warnings,omitempty"`
+	Conflicts             []string            `json:"conflicts,omitempty"`
+	Errors                []string            `json:"errors,omitempty"`
+	PlanUnavailableReason string              `json:"plan_unavailable_reason,omitempty"`
+}
