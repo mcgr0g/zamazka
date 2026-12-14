@@ -32,7 +32,7 @@ run = "test -z \"$(gofmt -l .)\""
 
 [tasks.check]
 description = "Единый шлюз проверки: форматирование, vet, тесты, lint и сборка"
-run = "mise run fmt-check && mise run vet && mise run test-quiet && mise run lint && mise run build"
+depends = ["fmt-check", "vet", "test-quiet", "lint", "build"]
 
 [tasks.build]
 description = "build the app"

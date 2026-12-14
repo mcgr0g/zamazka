@@ -312,6 +312,7 @@ func startE2EBinary(t *testing.T, binPath, configDir, dataDir string) *e2eProces
 	return proc
 }
 
+//nolint:unparam // параметр needle сохранён для переиспользования хелпера в e2e-тестах
 func waitForE2ELog(t *testing.T, logPath string, proc *e2eProcess, needle string) {
 	t.Helper()
 	ticker := time.NewTicker(10 * time.Millisecond)
