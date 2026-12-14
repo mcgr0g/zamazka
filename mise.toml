@@ -26,6 +26,14 @@ run = "go vet ./..."
 description = "Проверка форматирования gofmt"
 run = "gofmt -l ."
 
+[tasks.fmt-check]
+description = "Строгая проверка форматирования gofmt"
+run = "test -z \"$(gofmt -l .)\""
+
+[tasks.check]
+description = "Единый шлюз проверки: форматирование, vet, тесты, lint и сборка"
+run = "mise run fmt-check && mise run vet && mise run test-quiet && mise run lint && mise run build"
+
 [tasks.build]
 description = "build the app"
 run ='''

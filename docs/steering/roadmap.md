@@ -62,7 +62,7 @@
 - [x] first-run -- Автономный запуск одним бинарником, подготовка локальной истории SQLite, нефатальная попытка входа в qBittorrent и отложенная проверка `mkvmerge`. Dependencies: configuration
 - [x] welcome -- Серверный read-only Web UI-обзор версии приложения, действующих настроек и результата подключения без изменения конфигурации. Dependencies: configuration, first-run
 - [x] download-list -- Списки загрузок сериалов, фильмов и аниме из qBittorrent, выбор для анализа, статус очереди фоновой переупаковки с повтором и подтверждённое удаление необработанных загрузок. Dependencies: configuration, first-run, welcome
-- [ ] movie-analysis -- Анализ загрузки фильма в потоке из трёх состояний без побочных эффектов, ручное уточнение сведений/паттерна и предпросмотр плана. Dependencies: configuration, download-list
+- [x] movie-analysis -- Анализ загрузки фильма в потоке из трёх состояний без побочных эффектов, ручное уточнение сведений/паттерна и предпросмотр плана. Dependencies: configuration, download-list
 - [ ] series-analysis -- Анализ загрузки сериала (сезон, эпизоды, структура) в потоке из трёх состояний, ручное уточнение и предпросмотр плана. Dependencies: configuration, download-list, movie-analysis
 - [ ] anime-analysis -- Анализ сложной аниме-загрузки с картой сборки (видео, группы озвучки и субтитров, шрифты, `extra`, постер), выбором ролей и пересчётом плана. Dependencies: configuration, download-list, series-analysis
 - [ ] anime-processing -- Исполнение обработки аниме: `flat-rename` с изоляцией невыбранных подкаталогов через `.ignore` и фоновая переупаковка `mkvmerge` со шрифтами, UTF-8, тегом `zamazano` и поэпизодным повтором. Dependencies: configuration, first-run, anime-analysis
@@ -72,6 +72,13 @@
 - [ ] orphan-handling -- Фоновое и ручное обнаружение потеряшек по всем типам контента, классификация остатков с маркировкой готовой переупаковки и подтверждённое удаление остатков и истории. Dependencies: configuration, processing-history, post-actions
 - [ ] external-lookup -- Необязательная подсказка названия контента из внешнего источника по явному запросу пользователя при анализе и в действиях после обогащения без автоприменения. Dependencies: configuration, movie-analysis, series-analysis, anime-analysis, post-actions
 - [ ] redownload -- Обнаружение перезагрузок полностью скачанных торрентов (включая смену каталога категории и потеряшки), проверка сходства, глобальная стратегия ручного или фонового автоприменения и обновление истории. Dependencies: configuration, apply-processing, anime-processing, processing-history, orphan-handling
+
+## Technical Follow-ups
+
+Технические проверки, которые включаются после завершения выравнивания архитектуры и функциональных этапов:
+
+- **Автоматический контроль границ слоёв (`depguard` в `.golangci.yml`):** после полного вымещения legacy-кода (`internal/usecase/processor`, `internal/infra/remuxer`, зависимость `internal/mediaparse` от `internal/infra/config`) раскомментировать и настроить `depguard`, чтобы запретить импорт `internal/infra/*` из `internal/web` и `internal/usecase/*` на уровне линтера.
+- **Проверка уязвимостей и обновление стека (`govulncheck`):** после завершения реализации всех требований спецификаций актуализировать зависимости прототипного стека и подключить `govulncheck ./...` и `go mod verify` в регулярные проверки.
 
 ## Future
 
