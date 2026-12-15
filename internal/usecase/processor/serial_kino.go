@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+
 	"zamazka/internal/domain"
 	"zamazka/internal/mediaparse"
 )
@@ -64,7 +65,7 @@ func (s *Service) processStandardPipeline(ctx context.Context, req *domain.Apply
 	return s.commitStandardMetadataToRepo(ctx, req, proposal)
 }
 
-func (s *Service) resolveEpisodeNumber(filename string, req *domain.ApplyFixesRequest) string {
+func (*Service) resolveEpisodeNumber(filename string, req *domain.ApplyFixesRequest) string {
 	if req.Category != domain.CategorySerial {
 		return ""
 	}
@@ -77,7 +78,7 @@ func (s *Service) resolveEpisodeNumber(filename string, req *domain.ApplyFixesRe
 	return "01"
 }
 
-func (s *Service) calculateTargetName(filename, episodeNum string, req *domain.ApplyFixesRequest) string {
+func (*Service) calculateTargetName(filename, episodeNum string, req *domain.ApplyFixesRequest) string {
 	ext := filepath.Ext(filename)
 	if req.Category == domain.CategorySerial {
 		return fmt.Sprintf("%s - S%sE%s%s", req.Title, req.Season, episodeNum, ext)

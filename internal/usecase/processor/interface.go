@@ -2,6 +2,7 @@ package processor
 
 import (
 	"context"
+
 	"zamazka/internal/domain"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 )

@@ -17,7 +17,7 @@ func (e *Engine) SubtitleExtensions() []string {
 	return e.appendDot(e.cfg.Extensions.Extensions.Subtitles)
 }
 
-func (e *Engine) appendDot(exts []string) []string {
+func (*Engine) appendDot(exts []string) []string {
 	res := make([]string, len(exts))
 	for i, ext := range exts {
 		if !strings.HasPrefix(ext, ".") {

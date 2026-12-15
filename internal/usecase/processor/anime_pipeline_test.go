@@ -29,25 +29,25 @@ type mockQBitClient struct {
 	renames       []domain.FileChange
 }
 
-func (m *mockQBitClient) Login(ctx context.Context) error                                 { return nil }
-func (m *mockQBitClient) Delete(ctx context.Context, hash string, deleteFiles bool) error { return nil }
-func (m *mockQBitClient) SetCategory(ctx context.Context, hash, category string) error {
+func (*mockQBitClient) Login(_ context.Context) error                    { return nil }
+func (*mockQBitClient) Delete(_ context.Context, _ string, _ bool) error { return nil }
+func (m *mockQBitClient) SetCategory(_ context.Context, _, category string) error {
 	m.category = category
 	m.categoryCalls++
 	return nil
 }
-func (m *mockQBitClient) RenameFile(ctx context.Context, hash, oldPath, newPath string) error {
+func (m *mockQBitClient) RenameFile(_ context.Context, _, oldPath, newPath string) error {
 	m.renames = append(m.renames, domain.FileChange{OldPath: oldPath, NewPath: newPath})
 	return nil
 }
 
-func (m *mockQBitClient) GetProperties(ctx context.Context, hash string) (*qbtypes.Properties, error) {
+func (*mockQBitClient) GetProperties(_ context.Context, _ string) (*qbtypes.Properties, error) {
 	return nil, nil
 }
-func (m *mockQBitClient) GetDownloads(ctx context.Context, category string) ([]qbtypes.Download, error) {
+func (*mockQBitClient) GetDownloads(_ context.Context, _ string) ([]qbtypes.Download, error) {
 	return []qbtypes.Download{{Hash: "opm2", Name: "One Punch Man TV-2"}}, nil
 }
-func (m *mockQBitClient) GetFiles(ctx context.Context, hash string) ([]qbtypes.File, error) {
+func (m *mockQBitClient) GetFiles(_ context.Context, _ string) ([]qbtypes.File, error) {
 	res := make([]qbtypes.File, len(m.files))
 	for i, f := range m.files {
 		res[i] = qbtypes.File{Name: f}
@@ -111,6 +111,7 @@ func TestAnimePipeline_GroupingAllTracks(t *testing.T) {
 	}
 }
 
+//nolint:gocyclo // legacy-тест переупаковки аниме, будет заменён в anime-processing
 func TestAnimePipelineRemuxAvailability(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -131,6 +132,7 @@ func TestAnimePipelineRemuxAvailability(t *testing.T) {
 			t.Setenv("PATH", "")
 			if tc.utility != "" {
 				bin := t.TempDir()
+				//nolint:gosec // G306: исполняемый тестовый shell-скрипт требует права 0700
 				if err := os.WriteFile(filepath.Join(bin, "mkvmerge"), []byte(tc.utility), 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -144,12 +146,12 @@ func TestAnimePipelineRemuxAvailability(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = store.Close() })
 			repo := db.NewRepository(store, logger)
-			if err := repo.SaveAnime(ctx, &domain.Anime{
+			if saveErr := repo.SaveAnime(ctx, &domain.Anime{
 				ID: "opm2", TorrentHash: "opm2", Title: "original title",
 				DetectedParts: []string{"01"}, ProcessingStatus: "idle",
 				Strategy: domain.StrategyRemux.String(), Mode: domain.ModeManual.String(),
-			}); err != nil {
-				t.Fatal(err)
+			}); saveErr != nil {
+				t.Fatal(saveErr)
 			}
 			before, err := repo.GetAnimeByHash(ctx, "opm2")
 			if err != nil {
@@ -165,7 +167,7 @@ func TestAnimePipelineRemuxAvailability(t *testing.T) {
 			req := &domain.ApplyFixesRequest{
 				TorrentHash: "opm2", Category: domain.CategoryAnime,
 				Title: "One Punch Man", Season: "02",
-				Mode: domain.ModeManual,
+				Mode:          domain.ModeManual,
 				CustomPattern: "%t S%s ep.%e%*", AnimeStrategy: tc.strategy,
 				DryRun: tc.dryRun, TargetPath: filepath.Join(t.TempDir(), "media"),
 			}

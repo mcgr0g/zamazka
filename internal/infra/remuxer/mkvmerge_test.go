@@ -47,7 +47,7 @@ func TestExecuteFoundMKVMergeFailures(t *testing.T) {
 			t.Setenv("PATH", bin)
 			task := &domain.AnimeTask{
 				TargetPath: filepath.Join(t.TempDir(), "media"),
-				Episodes: []domain.AnimeEpisode{{EpisodeNum: 1, TargetName: "episode", VideoPath: "input.mkv"}},
+				Episodes:   []domain.AnimeEpisode{{EpisodeNum: 1, TargetName: "episode", VideoPath: "input.mkv"}},
 			}
 			err := New(slog.New(slog.NewTextHandler(io.Discard, nil))).Execute(context.Background(), task)
 			if err == nil || !strings.Contains(err.Error(), "mkvmerge execution failed") {
@@ -98,13 +98,13 @@ func TestExecuteUsesResolvedPathForEveryEpisode(t *testing.T) {
 			{EpisodeNum: 2, TargetName: "episode-2", VideoPath: "input-2.mkv"},
 		},
 	}
-	if err := runner.Execute(context.Background(), task); err != nil {
-		t.Fatalf("all episodes must use the initially resolved executable: %v", err)
+	if execErr := runner.Execute(context.Background(), task); execErr != nil {
+		t.Fatalf("all episodes must use the initially resolved executable: %v", execErr)
 	}
 	for _, ep := range task.Episodes {
-		data, err := os.ReadFile(filepath.Join(task.TargetPath, ep.TargetName+".mkv"))
-		if err != nil || string(data) != "remuxed" {
-			t.Fatalf("missing remuxed episode %d: %q, %v", ep.EpisodeNum, data, err)
+		data, readErr := os.ReadFile(filepath.Join(task.TargetPath, ep.TargetName+".mkv"))
+		if readErr != nil || string(data) != "remuxed" {
+			t.Fatalf("missing remuxed episode %d: %q, %v", ep.EpisodeNum, data, readErr)
 		}
 	}
 	// A later Execute must resolve PATH again, rather than cache in New or the runner.
@@ -125,6 +125,7 @@ func TestMKVMergeUtilityHelper(t *testing.T) {
 			t.Fatal("missing mkvmerge helper arguments")
 		}
 		writeUtility(t, os.Args[i+2], "#!/bin/sh\nexit 24\n")
+		//nolint:gosec // G703: тестовый аргумент выходного файла из temp-каталога
 		if err := os.WriteFile(os.Args[i+4], []byte("remuxed"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -134,6 +135,7 @@ func TestMKVMergeUtilityHelper(t *testing.T) {
 
 func writeUtility(t *testing.T, path, body string) {
 	t.Helper()
+	//nolint:gosec // G306: исполняемый тестовый shell-скрипт требует права 0700
 	if err := os.WriteFile(path, []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}

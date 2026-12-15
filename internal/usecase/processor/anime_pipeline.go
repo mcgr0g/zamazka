@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
 	"zamazka/internal/domain"
 	"zamazka/internal/mediaparse"
 )
@@ -112,7 +113,7 @@ func (s *Service) processAnimePipeline(ctx context.Context, req *domain.ApplyFix
 	})
 }
 
-func (s *Service) classifyAnimeFile(filename string, req *domain.ApplyFixesRequest, videoExts, audioExts, subsExts []string, vMap map[string]string, aMap, sMap map[string][]string) {
+func (*Service) classifyAnimeFile(filename string, req *domain.ApplyFixesRequest, videoExts, audioExts, subsExts []string, vMap map[string]string, aMap, sMap map[string][]string) {
 	ext := strings.ToLower(filepath.Ext(filename))
 	cleanName := filepath.Base(filename)
 	episodeNum := ""
