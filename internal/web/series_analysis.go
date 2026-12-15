@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"zamazka/internal/domain"
@@ -109,6 +110,131 @@ func (h *appHandler) handleSeriesAnalysisGet(w http.ResponseWriter, r *http.Requ
 
 	data := h.buildSeriesAnalysisViewData(&res, "")
 	h.renderTemplate(w, r, http.StatusOK, h.pages.seriesAnalysis, data, "series_analysis")
+}
+
+func (h *appHandler) handleSeriesAnalysisPost(w http.ResponseWriter, r *http.Request, hash string) {
+	if h.seriesAnalysis == nil {
+		h.renderSeriesUnavailableHandoff(w, r)
+		return
+	}
+
+	req := buildSeriesAnalysisRequestFromPost(r, hash)
+	res, err := h.seriesAnalysis.AnalyzeSeries(r.Context(), req)
+	if err != nil {
+		if validationMsg := seriesValidationMessage(err); validationMsg != "" {
+			h.renderSeriesValidationError(w, r, &req, validationMsg)
+			return
+		}
+		h.renderSeriesAnalysisError(w, r, hash, err)
+		return
+	}
+
+	data := h.buildSeriesAnalysisViewData(&res, "")
+	data.SnapshotURL = h.seriesSnapshotURLForRequest(&req)
+	h.renderTemplate(w, r, http.StatusOK, h.pages.seriesAnalysis, data, "series_analysis")
+}
+
+func (h *appHandler) handleSeriesSnapshotGet(w http.ResponseWriter, r *http.Request, hash string) {
+	if h.seriesAnalysis == nil {
+		h.renderSeriesUnavailableHandoff(w, r)
+		return
+	}
+
+	snap, err := h.seriesAnalysis.BuildSeriesSnapshot(r.Context(), buildSeriesSnapshotRequest(r, hash))
+	if err != nil {
+		h.renderSeriesAnalysisError(w, r, hash, err)
+		return
+	}
+
+	h.writeSnapshotJSON(w, r, hash, snap, "series")
+}
+
+func (h *appHandler) handleSeriesApplyPost(w http.ResponseWriter, r *http.Request) {
+	hash := strings.TrimSpace(r.PostFormValue("hash"))
+	changes, ok := parseSeriesRenameChangesFromPost(r)
+	if !ok || hash == "" || len(changes) == 0 {
+		h.renderSeriesAnalysisBadRequest(w, r, "Для подтверждения плана не хватает данных переименования сериала.")
+		return
+	}
+
+	var missingEpisodes []int
+	for _, raw := range r.PostForm["missing_ep"] {
+		if ep, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
+			missingEpisodes = append(missingEpisodes, ep)
+		}
+	}
+
+	plan := domain.SeriesRenamePlan{
+		TorrentHash:     hash,
+		Title:           strings.TrimSpace(r.PostFormValue("title")),
+		SeasonCode:      strings.TrimSpace(r.PostFormValue("season_code")),
+		MatchedPattern:  strings.TrimSpace(r.PostFormValue("matched_pattern")),
+		FirstTargetName: strings.TrimSpace(r.PostFormValue("first_target_name")),
+		LastTargetName:  strings.TrimSpace(r.PostFormValue("last_target_name")),
+		RangeSummary:    strings.TrimSpace(r.PostFormValue("range_summary")),
+		PartialAssembly: strings.TrimSpace(r.PostFormValue("partial_assembly")) == "1",
+		MissingEpisodes: missingEpisodes,
+		Changes:         changes,
+		SkippedFiles:    r.PostForm["skipped"],
+	}
+
+	dryRun := strings.TrimSpace(r.PostFormValue("dry_run")) == "1"
+
+	if h.seriesApplyHandler != nil {
+		h.seriesApplyHandler(w, r, plan, dryRun)
+		return
+	}
+
+	headerTitle := "Применение плана"
+	heading := "Применение плана ещё не подключено"
+	message := "Подготовленный план переименования сериала передан корректно, но выполнение переименования будет подключено на этапе apply-processing."
+	if dryRun {
+		headerTitle = "Пробный запуск (DryRun)"
+		heading = "Пробный запуск ещё не подключён"
+		message = "Запрос пробного запуска (DryRun) по подготовленному плану сериала передан корректно, но проверка без изменений будет подключена на этапе apply-processing."
+	}
+
+	data := handoffUnavailableViewData{
+		StylesheetURL: h.prefix + staticBulmaSuffix,
+		BackURL:       h.seriesAnalysisURL(hash),
+		HeaderTitle:   headerTitle,
+		Heading:       heading,
+		Message:       message,
+		DetailLabel:   "Диапазон имён Jellyfin",
+		DetailValue:   plan.RangeSummary,
+	}
+	h.renderTemplate(w, r, http.StatusNotImplemented, h.pages.handoffUnavailable, data, "handoff_unavailable")
+}
+
+func (h *appHandler) renderSeriesValidationError(w http.ResponseWriter, r *http.Request, req *domain.SeriesAnalysisRequest, validationMsg string) {
+	res, err := h.seriesAnalysis.AnalyzeSeries(r.Context(), domain.SeriesAnalysisRequest{
+		TorrentHash: req.TorrentHash,
+	})
+	if err != nil {
+		h.renderSeriesAnalysisError(w, r, req.TorrentHash, err)
+		return
+	}
+
+	res.EditablePattern = strings.TrimSpace(req.Pattern)
+	if v := strings.TrimSpace(req.Title); v != "" {
+		res.Title = v
+	}
+	if v := strings.TrimSpace(req.Season); v != "" {
+		res.Season = v
+	}
+
+	data := h.buildSeriesAnalysisViewData(&res, validationMsg)
+	applyEpisodeSelectionsToViewData(&data, req.EpisodeSelections)
+	h.renderTemplate(w, r, http.StatusUnprocessableEntity, h.pages.seriesAnalysis, data, "series_analysis")
+}
+
+func (h *appHandler) renderSeriesAnalysisBadRequest(w http.ResponseWriter, r *http.Request, message string) {
+	data := seriesAnalysisViewData{
+		StylesheetURL: h.prefix + staticBulmaSuffix,
+		BackURL:       h.downloadsListURL(domain.CategorySerial),
+		ErrorMessage:  message,
+	}
+	h.renderTemplate(w, r, http.StatusBadRequest, h.pages.seriesAnalysis, data, "series_analysis")
 }
 
 func (h *appHandler) renderSeriesAnalysisError(w http.ResponseWriter, r *http.Request, hash string, err error) {
@@ -273,6 +399,179 @@ func (h *appHandler) seriesAnalysisURL(hash string) string {
 
 func (h *appHandler) seriesSnapshotURL(hash string) string {
 	return fmt.Sprintf("%s/analysis/snapshot?type=%s&hash=%s", h.prefix, domain.CategorySerial, url.QueryEscape(hash))
+}
+
+// seriesSnapshotURLForRequest добавляет к ссылке на снимок текущие ручные правки и выбор по эпизодам.
+func (h *appHandler) seriesSnapshotURLForRequest(req *domain.SeriesAnalysisRequest) string {
+	base := h.seriesSnapshotURL(req.TorrentHash)
+	if !req.ManualSubmitted {
+		return base
+	}
+	q := url.Values{}
+	q.Set("manual", "1")
+	q.Set("pattern", req.Pattern)
+	q.Set("title", req.Title)
+	q.Set("season", req.Season)
+	for _, sel := range req.EpisodeSelections {
+		if sel.SelectedFile != "" {
+			q.Add("ep_sel", fmt.Sprintf("%d:%s", sel.EpisodeNumber, sel.SelectedFile))
+			continue
+		}
+		for _, path := range sel.SelectedFiles {
+			q.Add("ep_sel", fmt.Sprintf("%d:%s", sel.EpisodeNumber, path))
+		}
+	}
+	return base + "&" + q.Encode()
+}
+
+// buildSeriesSnapshotRequest восстанавливает запрос анализа сериала (с ручными правками и выбором по эпизодам) для снимка.
+func buildSeriesSnapshotRequest(r *http.Request, hash string) domain.SeriesAnalysisRequest {
+	q := r.URL.Query()
+	req := domain.SeriesAnalysisRequest{TorrentHash: hash}
+	if q.Get("manual") != "1" || strings.TrimSpace(q.Get("pattern")) == "" {
+		return req
+	}
+	req.ManualSubmitted = true
+	req.Pattern = q.Get("pattern")
+	req.Title = q.Get("title")
+	req.Season = q.Get("season")
+	for _, raw := range q["ep_sel"] {
+		parts := strings.SplitN(raw, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		epNum, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil {
+			continue
+		}
+		req.EpisodeSelections = append(req.EpisodeSelections, domain.SeriesEpisodeSelection{
+			EpisodeNumber: epNum,
+			SelectedFile:  parts[1],
+		})
+	}
+	return req
+}
+
+func buildSeriesAnalysisRequestFromPost(r *http.Request, hash string) domain.SeriesAnalysisRequest {
+	req := domain.SeriesAnalysisRequest{
+		TorrentHash:     hash,
+		ManualSubmitted: true,
+		Pattern:         r.PostFormValue("pattern"),
+		Title:           r.PostFormValue("title"),
+		Season:          r.PostFormValue("season"),
+	}
+
+	for i := 0; ; i++ {
+		epNumKey := fmt.Sprintf("ep_num_%d", i)
+		if !r.PostForm.Has(epNumKey) {
+			break
+		}
+		epNum, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue(epNumKey)))
+		if err != nil {
+			continue
+		}
+
+		var selectedMains []string
+		for j := 0; ; j++ {
+			pathKey := fmt.Sprintf("ep_%d_path_%d", i, j)
+			roleKey := fmt.Sprintf("ep_%d_role_%d", i, j)
+			if !r.PostForm.Has(pathKey) && !r.PostForm.Has(roleKey) {
+				break
+			}
+			if r.PostFormValue(roleKey) == "main" {
+				selectedMains = append(selectedMains, r.PostFormValue(pathKey))
+			}
+		}
+
+		sel := domain.SeriesEpisodeSelection{EpisodeNumber: epNum}
+		switch len(selectedMains) {
+		case 0:
+			sel.SelectedFile = "__none__"
+		case 1:
+			sel.SelectedFile = selectedMains[0]
+		default:
+			sel.SelectedFiles = selectedMains
+		}
+		req.EpisodeSelections = append(req.EpisodeSelections, sel)
+	}
+
+	return req
+}
+
+func parseSeriesRenameChangesFromPost(r *http.Request) ([]domain.SeriesRenameChange, bool) {
+	var changes []domain.SeriesRenameChange
+	for k := 0; ; k++ {
+		epKey := fmt.Sprintf("change_ep_%d", k)
+		srcKey := fmt.Sprintf("change_src_%d", k)
+		dstPathKey := fmt.Sprintf("change_dst_path_%d", k)
+		dstNameKey := fmt.Sprintf("change_dst_name_%d", k)
+		if !r.PostForm.Has(epKey) && !r.PostForm.Has(srcKey) && !r.PostForm.Has(dstPathKey) && !r.PostForm.Has(dstNameKey) {
+			break
+		}
+		epNum, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue(epKey)))
+		src := strings.TrimSpace(r.PostFormValue(srcKey))
+		dstPath := strings.TrimSpace(r.PostFormValue(dstPathKey))
+		dstName := strings.TrimSpace(r.PostFormValue(dstNameKey))
+		if src == "" || dstPath == "" {
+			return nil, false
+		}
+		changes = append(changes, domain.SeriesRenameChange{
+			EpisodeNumber: epNum,
+			SourcePath:    src,
+			TargetPath:    dstPath,
+			TargetName:    dstName,
+		})
+	}
+	return changes, true
+}
+
+func applyEpisodeSelectionsToViewData(data *seriesAnalysisViewData, selections []domain.SeriesEpisodeSelection) {
+	if len(selections) == 0 || len(data.ConflictGroups) == 0 {
+		return
+	}
+	byEp := make(map[int]domain.SeriesEpisodeSelection, len(selections))
+	for _, sel := range selections {
+		byEp[sel.EpisodeNumber] = sel
+	}
+	for i := range data.ConflictGroups {
+		g := &data.ConflictGroups[i]
+		sel, ok := byEp[g.EpisodeNumber]
+		if !ok {
+			continue
+		}
+		if len(sel.SelectedFiles) > 0 {
+			selectedSet := make(map[string]struct{}, len(sel.SelectedFiles))
+			for _, p := range sel.SelectedFiles {
+				selectedSet[p] = struct{}{}
+			}
+			for j := range g.Videos {
+				_, g.Videos[j].IsMain = selectedSet[g.Videos[j].Path]
+			}
+			continue
+		}
+		if sel.SelectedFile == "__none__" {
+			for j := range g.Videos {
+				g.Videos[j].IsMain = false
+			}
+			continue
+		}
+		if sel.SelectedFile != "" {
+			for j := range g.Videos {
+				g.Videos[j].IsMain = g.Videos[j].Path == sel.SelectedFile
+			}
+		}
+	}
+}
+
+func seriesValidationMessage(err error) string {
+	switch {
+	case errors.Is(err, domain.ErrAnalysisEmptyPattern):
+		return "Паттерн имён файлов не может быть пустым. Укажите паттерн с плейсхолдерами и повторите пересчёт."
+	case errors.Is(err, domain.ErrAnalysisMultipleMainVideos):
+		return "Нельзя выбрать более одного основного видеофайла на эпизод. Оставьте роль «Основной» только у одного файла в каждой серии."
+	default:
+		return ""
+	}
 }
 
 func formatEpisodeCodes(episodes []int) string {

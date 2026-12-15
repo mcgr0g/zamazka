@@ -89,23 +89,82 @@ func (h *appHandler) handleMovieAnalysisGet(w http.ResponseWriter, r *http.Reque
 
 const maxMovieFormBytes = 1 << 20
 
-func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Request) {
+func (h *appHandler) handleAnalysisPost(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
 	if err := r.ParseForm(); err != nil {
-		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные формы анализа фильма.")
+		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные формы анализа.")
 		return
 	}
 
 	contentType, ctErr := parseContentType(r.PostFormValue("type"), false)
 	hash := strings.TrimSpace(r.PostFormValue("hash"))
 	if ctErr != nil || hash == "" {
-		h.renderMovieAnalysisBadRequest(w, r, "Не указаны корректные параметры загрузки фильма.")
+		h.renderMovieAnalysisBadRequest(w, r, "Не указаны корректные параметры загрузки.")
 		return
 	}
-	if contentType != domain.CategoryKino {
+
+	switch contentType {
+	case domain.CategoryKino:
+		h.handleMovieAnalysisPost(w, r, hash)
+	case domain.CategorySerial:
+		if h.seriesAnalysis == nil {
+			h.dispatchNonMovieAnalysisHandoff(w, r, contentType, hash)
+			return
+		}
+		h.handleSeriesAnalysisPost(w, r, hash)
+	default:
 		h.dispatchNonMovieAnalysisHandoff(w, r, contentType, hash)
+	}
+}
+
+func (h *appHandler) handleAnalysisSnapshotGet(w http.ResponseWriter, r *http.Request) {
+	contentType, ctErr := parseContentType(r.URL.Query().Get("type"), false)
+	hash := strings.TrimSpace(r.URL.Query().Get("hash"))
+	if ctErr != nil || hash == "" {
+		h.renderMovieAnalysisBadRequest(w, r, "Не указан корректный идентификатор загрузки для снимка.")
 		return
 	}
+
+	switch contentType {
+	case domain.CategoryKino:
+		h.handleMovieSnapshotGet(w, r, hash)
+	case domain.CategorySerial:
+		h.handleSeriesSnapshotGet(w, r, hash)
+	default:
+		h.renderMovieAnalysisBadRequest(w, r, "Диагностический снимок не поддерживается для этого типа контента.")
+	}
+}
+
+func (h *appHandler) handleAnalysisApplyPost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
+	if err := r.ParseForm(); err != nil {
+		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные подтверждения плана.")
+		return
+	}
+
+	rawType := strings.TrimSpace(r.PostFormValue("type"))
+	if rawType == "" {
+		h.handleMovieApplyPost(w, r)
+		return
+	}
+
+	contentType, ctErr := parseContentType(rawType, false)
+	if ctErr != nil {
+		h.renderMovieAnalysisBadRequest(w, r, "Неизвестный тип контента для применения плана.")
+		return
+	}
+
+	switch contentType {
+	case domain.CategoryKino:
+		h.handleMovieApplyPost(w, r)
+	case domain.CategorySerial:
+		h.handleSeriesApplyPost(w, r)
+	default:
+		h.renderMovieAnalysisBadRequest(w, r, "Применение плана не поддерживается для этого типа контента.")
+	}
+}
+
+func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Request, hash string) {
 	if h.movieAnalysis == nil {
 		h.renderMovieUnavailableHandoff(w, r)
 		return
@@ -127,13 +186,7 @@ func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Requ
 	h.renderTemplate(w, r, http.StatusOK, h.pages.movieAnalysis, data, "movie_analysis")
 }
 
-func (h *appHandler) handleMovieSnapshotGet(w http.ResponseWriter, r *http.Request) {
-	contentType, ctErr := parseContentType(r.URL.Query().Get("type"), false)
-	hash := strings.TrimSpace(r.URL.Query().Get("hash"))
-	if ctErr != nil || contentType != domain.CategoryKino || hash == "" {
-		h.renderMovieAnalysisBadRequest(w, r, "Не указан корректный идентификатор фильма для снимка.")
-		return
-	}
+func (h *appHandler) handleMovieSnapshotGet(w http.ResponseWriter, r *http.Request, hash string) {
 	if h.movieAnalysis == nil {
 		h.renderMovieUnavailableHandoff(w, r)
 		return
@@ -145,9 +198,13 @@ func (h *appHandler) handleMovieSnapshotGet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	h.writeSnapshotJSON(w, r, hash, snap, "movie")
+}
+
+func (h *appHandler) writeSnapshotJSON(w http.ResponseWriter, r *http.Request, hash string, snap any, kind string) {
 	payload, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
-		h.logger.Error("failed to marshal movie diagnostic snapshot", "err", err)
+		h.logger.Error("failed to marshal diagnostic snapshot", "kind", kind, "err", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
@@ -164,12 +221,6 @@ func (h *appHandler) handleMovieSnapshotGet(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
-	if err := r.ParseForm(); err != nil {
-		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные подтверждения плана.")
-		return
-	}
-
 	hash := strings.TrimSpace(r.PostFormValue("hash"))
 	mainFile := strings.TrimSpace(r.PostFormValue("main_file"))
 	targetName := strings.TrimSpace(r.PostFormValue("target_name"))

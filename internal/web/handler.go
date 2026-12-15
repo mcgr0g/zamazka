@@ -201,10 +201,10 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 
 		mux.HandleFunc("GET "+analysisPath, h.handleAnalysisHandoff)
 		mux.HandleFunc("HEAD "+analysisPath, h.handleAnalysisHandoff)
-		mux.HandleFunc("POST "+analysisPath, h.handleMovieAnalysisPost)
-		mux.HandleFunc("GET "+snapshotPath, h.handleMovieSnapshotGet)
-		mux.HandleFunc("HEAD "+snapshotPath, h.handleMovieSnapshotGet)
-		mux.HandleFunc("POST "+applyPath, h.handleMovieApplyPost)
+		mux.HandleFunc("POST "+analysisPath, h.handleAnalysisPost)
+		mux.HandleFunc("GET "+snapshotPath, h.handleAnalysisSnapshotGet)
+		mux.HandleFunc("HEAD "+snapshotPath, h.handleAnalysisSnapshotGet)
+		mux.HandleFunc("POST "+applyPath, h.handleAnalysisApplyPost)
 	}
 
 	return mux, nil
