@@ -51,3 +51,12 @@ pre-commit run --all-files
 
 - `ZAMAZKA_ISOLATED_TEST=1` — проверка запуска собранного бинарника в изолированном Docker-контейнере (`--network none`);
 - `ZAMAZKA_BROWSER_TEST=1` — smoke-проверка Web UI в чистом профиле Chrome/Chromium через `chromedp` (добавление `ZAMAZKA_BROWSER_HEADED=1` открывает окно браузера для визуальной отладки).
+
+## SDD-скиллы (`cc-sdd`)
+
+Скиллы спецификаций `.agents/skills/kiro-*` основаны на шаблонах [cc-sdd](https://github.com/gotalab/cc-sdd).
+
+Для проверки расхождений с ванильной версией и безопасного обновления:
+
+1. Развернуть актуальную версию `cc-sdd` во временный каталог (вне репозитория) и сравнить `.agents/skills/` с эталоном через `diff -ru <tmp>/.agents/skills .agents/skills`.
+2. При обновлении сохранять проектные правила и перекрытия, описанные в [AGENTS.md](../../AGENTS.md) и [development.md](../steering/development.md) (обязательные проверки `mise run task-check` / `mise run check`, синхронизация `Current State` и `docs/system/`, правила мокапов и ретроспективы).

@@ -34,6 +34,18 @@ run = "test -z \"$(gofmt -l .)\""
 description = "Единый шлюз проверки: форматирование, vet, тесты, lint и сборка"
 depends = ["fmt-check", "vet", "test-quiet", "lint", "build"]
 
+[tasks.task-check]
+description = "Быстрая проверка пакета для задач: форматирование, vet, lint и тесты"
+usage = '''
+arg "[pkgs]" var=#true default="./..."
+'''
+run = [
+  "test -z \"$(gofmt -l .)\"",
+  "go vet ${usage_pkgs}",
+  "golangci-lint run ${usage_pkgs}",
+  "go test -race -count=1 ${usage_pkgs}",
+]
+
 [tasks.build]
 description = "build the app"
 run ='''
