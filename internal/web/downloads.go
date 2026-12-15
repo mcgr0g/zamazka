@@ -198,13 +198,17 @@ func (h *appHandler) handleAnalysisHandoff(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	selection := domain.DownloadSelection{
-		ContentType: contentType,
-		Hash:        hash,
-	}
 	if contentType == domain.CategoryKino && h.movieAnalysis != nil {
 		h.handleMovieAnalysisGet(w, r, hash)
 		return
+	}
+	h.dispatchNonMovieAnalysisHandoff(w, r, contentType, hash)
+}
+
+func (h *appHandler) dispatchNonMovieAnalysisHandoff(w http.ResponseWriter, r *http.Request, contentType domain.DownloadCategory, hash string) {
+	selection := domain.DownloadSelection{
+		ContentType: contentType,
+		Hash:        hash,
 	}
 	if h.analysisHandler != nil {
 		h.analysisHandler(w, r, selection)

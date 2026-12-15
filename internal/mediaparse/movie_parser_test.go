@@ -139,6 +139,11 @@ func TestMovieParser_ParseMovieWithPattern_AndDefaults(t *testing.T) {
 		{Path: "The Matrix - 1999 - Remastered.mkv", Title: "The Matrix", Year: "1999", Version: "Remastered"},
 	}, outcome.MatchedVideos)
 	require.Equal(t, []string{"sample.mkv"}, outcome.UnrecognizedVideos)
+
+	failed := parser.ParseMovieWithPattern([]string{"mystery_release.mkv"}, "%t (%y)")
+	require.Empty(t, failed.MatchedPattern)
+	require.Empty(t, failed.MatchedVideos)
+	require.Equal(t, []string{"mystery_release.mkv"}, failed.UnrecognizedVideos)
 }
 
 func TestFormatMovieTargetName(t *testing.T) {

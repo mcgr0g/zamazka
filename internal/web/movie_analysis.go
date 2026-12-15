@@ -103,7 +103,7 @@ func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if contentType != domain.CategoryKino {
-		h.handleAnalysisHandoff(w, r)
+		h.dispatchNonMovieAnalysisHandoff(w, r, contentType, hash)
 		return
 	}
 	if h.movieAnalysis == nil {
@@ -191,17 +191,28 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 		SkippedFiles: r.PostForm["skipped"],
 	}
 
+	dryRun := strings.TrimSpace(r.PostFormValue("dry_run")) == "1"
+
 	if h.movieApplyHandler != nil {
-		h.movieApplyHandler(w, r, plan)
+		h.movieApplyHandler(w, r, plan, dryRun)
 		return
+	}
+
+	headerTitle := "Применение плана"
+	heading := "Применение плана ещё не подключено"
+	message := "Подготовленный план переименования фильма передан корректно, но выполнение переименования будет подключено на этапе apply-processing."
+	if dryRun {
+		headerTitle = "Пробный запуск (DryRun)"
+		heading = "Пробный запуск ещё не подключён"
+		message = "Запрос пробного запуска (DryRun) по подготовленному плану передан корректно, но проверка без изменений будет подключена на этапе apply-processing."
 	}
 
 	data := handoffUnavailableViewData{
 		StylesheetURL: h.prefix + staticBulmaSuffix,
 		BackURL:       h.movieAnalysisURL(hash),
-		HeaderTitle:   "Применение плана",
-		Heading:       "Применение плана ещё не подключено",
-		Message:       "Подготовленный план переименования фильма передан корректно, но выполнение переименования будет подключено на этапе apply-processing.",
+		HeaderTitle:   headerTitle,
+		Heading:       heading,
+		Message:       message,
 		DetailLabel:   "Итоговое имя Jellyfin",
 		DetailValue:   plan.TargetName,
 	}

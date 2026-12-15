@@ -35,8 +35,8 @@ type MovieAnalysisService interface {
 	BuildMovieSnapshot(ctx context.Context, req domain.MovieAnalysisRequest) (domain.MovieDiagnosticSnapshot, error)
 }
 
-// MovieApplyHandler принимает подтверждённый план переименования фильма для передачи на этап применения.
-type MovieApplyHandler func(w http.ResponseWriter, r *http.Request, plan domain.MovieRenamePlan)
+// MovieApplyHandler принимает подтверждённый план переименования фильма и признак пробного запуска (DryRun).
+type MovieApplyHandler func(w http.ResponseWriter, r *http.Request, plan domain.MovieRenamePlan, dryRun bool)
 
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {

@@ -162,14 +162,11 @@ func (*MovieParser) ParseMovieWithPattern(videoFiles []string, pattern string) M
 	trimmed := strings.TrimSpace(pattern)
 	if len(videoFiles) == 0 || trimmed == "" {
 		return MovieParseOutcome{
-			MatchedPattern:     trimmed,
 			UnrecognizedVideos: append([]string(nil), videoFiles...),
 		}
 	}
 
-	outcome := MovieParseOutcome{
-		MatchedPattern: trimmed,
-	}
+	var outcome MovieParseOutcome
 	for _, vf := range videoFiles {
 		baseNoExt := baseNameWithoutExt(vf)
 		meta, _, ok := ExtractMetadata(baseNoExt, trimmed)
@@ -183,6 +180,9 @@ func (*MovieParser) ParseMovieWithPattern(videoFiles []string, pattern string) M
 			Year:    strings.TrimSpace(meta["year"]),
 			Version: cleanExtractedField(meta["version"]),
 		})
+	}
+	if len(outcome.MatchedVideos) > 0 {
+		outcome.MatchedPattern = trimmed
 	}
 	return outcome
 }

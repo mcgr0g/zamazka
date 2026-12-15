@@ -117,7 +117,11 @@ func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequ
 			result.Warnings = append(result.Warnings, "В загрузке не найдено ни одного видеофайла по настроенным расширениям.")
 			result.PlanUnavailableReason = "Нет видеофайлов для формирования плана переименования."
 		} else {
-			result.Warnings = append(result.Warnings, "Ни одна стратегия разбора фильма не смогла распознать видеофайлы.")
+			if req.ManualSubmitted {
+				result.Warnings = append(result.Warnings, "Заданный ручной паттерн не совпал ни с одним видеофайлом.")
+			} else {
+				result.Warnings = append(result.Warnings, "Ни одна стратегия разбора фильма не смогла распознать видеофайлы.")
+			}
 			result.PlanUnavailableReason = "План недоступен, пока не распознан хотя бы один видеофайл."
 		}
 		result.AllFiles = collectAllFiles(nil, unrecEntries, auxEntries, nonMediaEntries)

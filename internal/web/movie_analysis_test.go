@@ -118,7 +118,7 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 
 	h := newMovieTestHandler(t, svc, nil)
 
-	t.Run("success state renders under basePath with back link and no bottom nav", func(t *testing.T) {
+	t.Run("success state renders under basePath with short header, action pair, and no bottom nav", func(t *testing.T) {
 		t.Parallel()
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=kino&hash=ok", http.NoBody)
@@ -129,13 +129,20 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 		doc, err := goquery.NewDocumentFromReader(rec.Body)
 		require.NoError(t, err)
 		require.Equal(t, 1, doc.Find(`[data-state="success"]`).Length())
+		headerText := doc.Find("header").Text()
+		require.Contains(t, headerText, "Анализ фильма")
+		require.NotContains(t, headerText, "Dune (2021)")
+		require.Contains(t, doc.Find(`[data-state="success"]`).Text(), "Dune (2021)")
 		require.Contains(t, doc.Text(), "Dune (2021).mkv")
+		require.Contains(t, doc.Text(), "readme.txt")
 		require.Contains(t, doc.Text(), "%t")
+		require.Equal(t, 1, doc.Find(`form[action="/zamazka/analysis/apply"] button[name="dry_run"][value="1"]`).Length())
+		require.Equal(t, 1, doc.Find(`form[action="/zamazka/analysis/apply"] button[name="dry_run"][value="0"]`).Length())
 		require.Equal(t, "/zamazka/downloads?type=kino", doc.Find(`a[href="/zamazka/downloads?type=kino"]`).First().AttrOr("href", ""))
 		require.Equal(t, 0, doc.Find(".app-bottom-nav").Length())
 	})
 
-	t.Run("conflicts state renders selector and sample file", func(t *testing.T) {
+	t.Run("conflicts state renders selector, warnings, and sample file", func(t *testing.T) {
 		t.Parallel()
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=kino&hash=conf", http.NoBody)
@@ -146,12 +153,13 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 		doc, err := goquery.NewDocumentFromReader(rec.Body)
 		require.NoError(t, err)
 		require.Equal(t, 1, doc.Find(`[data-state="conflicts"]`).Length())
+		require.Contains(t, doc.Find(`[data-state="conflicts"]`).Text(), "Найдено несколько видеофайлов")
 		require.Equal(t, 1, doc.Find(`select[name="role_0"]`).Length())
 		require.Equal(t, 1, doc.Find(`select[name="role_1"]`).Length())
 		require.Contains(t, doc.Text(), "Extras/Trailer.mp4")
 	})
 
-	t.Run("unrecognized state hides plan and shows default pattern", func(t *testing.T) {
+	t.Run("unrecognized state hides plan, shows warning and default pattern", func(t *testing.T) {
 		t.Parallel()
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=kino&hash=unrec", http.NoBody)
@@ -162,11 +170,12 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 		doc, err := goquery.NewDocumentFromReader(rec.Body)
 		require.NoError(t, err)
 		require.Equal(t, 1, doc.Find(`[data-state="unrecognized"]`).Length())
+		require.Contains(t, doc.Find(`[data-state="unrecognized"]`).Text(), "Не удалось распознать")
 		require.Equal(t, "%t (%y)", doc.Find(`input[name="pattern"]`).AttrOr("value", ""))
 		require.Equal(t, 0, doc.Find(`form[action="/zamazka/analysis/apply"]`).Length())
 	})
 
-	t.Run("serial handoff remains 501 Not Implemented", func(t *testing.T) {
+	t.Run("serial handoff remains 501 Not Implemented on GET and POST", func(t *testing.T) {
 		t.Parallel()
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=serial&hash=s1", http.NoBody)
@@ -174,6 +183,14 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 		h.ServeHTTP(rec, req)
 
 		require.Equal(t, http.StatusNotImplemented, rec.Code)
+
+		form := url.Values{"type": {"serial"}, "hash": {"s1"}}
+		postReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
+		postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		postRec := httptest.NewRecorder()
+		h.ServeHTTP(postRec, postReq)
+
+		require.Equal(t, http.StatusNotImplemented, postRec.Code)
 	})
 }
 
@@ -225,9 +242,11 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 	}
 
 	var appliedPlan *domain.MovieRenamePlan
+	var gotDryRuns []bool
 	hNoApply := newMovieTestHandler(t, svc, nil)
-	hWithApply := newMovieTestHandler(t, svc, func(w http.ResponseWriter, _ *http.Request, plan domain.MovieRenamePlan) {
+	hWithApply := newMovieTestHandler(t, svc, func(w http.ResponseWriter, _ *http.Request, plan domain.MovieRenamePlan, dryRun bool) {
 		appliedPlan = &plan
+		gotDryRuns = append(gotDryRuns, dryRun)
 		w.WriteHeader(http.StatusAccepted)
 	})
 
@@ -310,26 +329,47 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 		require.Equal(t, "deadbeef1234", snap.TorrentHash)
 	})
 
-	t.Run("POST apply falls back to 501 when handler nil and invokes handler when set", func(t *testing.T) {
-		form := url.Values{
+	t.Run("POST apply falls back to 501 when handler nil and forwards dry_run when set", func(t *testing.T) {
+		formApply := url.Values{
 			"hash":        {"h1"},
 			"main_file":   {"a.mkv"},
 			"target_name": {"Матрица (1999).mkv"},
+			"dry_run":     {"0"},
+		}
+		formDry := url.Values{
+			"hash":        {"h1"},
+			"main_file":   {"a.mkv"},
+			"target_name": {"Матрица (1999).mkv"},
+			"dry_run":     {"1"},
 		}
 
-		req1 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		req1 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(formApply.Encode()))
 		req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec1 := httptest.NewRecorder()
 		hNoApply.ServeHTTP(rec1, req1)
 		require.Equal(t, http.StatusNotImplemented, rec1.Code)
 
-		req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		reqDry501 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(formDry.Encode()))
+		reqDry501.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recDry501 := httptest.NewRecorder()
+		hNoApply.ServeHTTP(recDry501, reqDry501)
+		require.Equal(t, http.StatusNotImplemented, recDry501.Code)
+		require.Contains(t, recDry501.Body.String(), "Пробный запуск")
+
+		req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(formApply.Encode()))
 		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec2 := httptest.NewRecorder()
 		hWithApply.ServeHTTP(rec2, req2)
 		require.Equal(t, http.StatusAccepted, rec2.Code)
 		require.NotNil(t, appliedPlan)
 		require.Equal(t, "Матрица (1999).mkv", appliedPlan.TargetName)
+
+		req3 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(formDry.Encode()))
+		req3.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec3 := httptest.NewRecorder()
+		hWithApply.ServeHTTP(rec3, req3)
+		require.Equal(t, http.StatusAccepted, rec3.Code)
+		require.Equal(t, []bool{false, true}, gotDryRuns)
 	})
 }
 

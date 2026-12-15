@@ -69,3 +69,21 @@
   - Прогнать набор тестов, vet и линтер по всему модулю после интеграции и убедиться в отсутствии регрессий и предупреждений.
   - Наблюдаемый результат: команды `mise run test-quiet`, `mise run vet` и `mise run lint` завершаются без ошибок.
   - _Requirements: 1.1, 2.4, 2.5, 6.4, 7.1, 8.3_
+
+## Implementation Notes
+
+- **Вердикт `kiro-validate-impl` (2026-12-15): `GO`** (выполнен с независимой проверкой двумя субагентами: механические проверки + аудит требований, `design.md`, `screen-map.md`, границ слоёв и ворот `development.md`).
+- **Свежие доказательства проверок:**
+  - `mise run check` — PASS (код `0`: `fmt-check`, `vet`, `golangci-lint` 0 issues, `build`, `go test -race ./...`).
+  - Некешированный прогон `mise exec -- go test -race -count=1 ./internal/mediaparse/... ./internal/usecase/movieanalysis/... ./internal/web/... ./cmd/zamazka/...` — PASS.
+  - Runtime & browser smoke: `./bin/zamazka --example-config` (код `0`), `TestRun*` в `cmd/zamazka` — PASS, `ZAMAZKA_BROWSER_TEST=1 ... TestMovieAnalysisNavigationBrowserSmoke` в изолированном Chrome — PASS.
+  - `grep` по файлам фичи на `TBD/TODO/FIXME/HACK/XXX` и захардкоженные секреты — CLEAN.
+- **Уточнения, внесённые по итогам независимого аудита:**
+  - Шапка `movie_analysis.html` приведена к формату вложенного экрана `.nested-header` (`‹ Назад` + короткий заголовок `Анализ фильма` без дублирования имени загрузки в шапке; имя загрузки перенесено в статусную карточку) по `docs/design/screen-map.md` (принцип 3).
+  - В блок плана добавлена пара кнопок «Пробный запуск (DryRun)» (`dry_run=1`) и «Применить» (`dry_run=0`) с передачей `dryRun` в `web.MovieApplyHandler` и временной заглушкой `501` до реализации `apply-processing` (`docs/design/screen-map.md`, решение 3).
+  - `ParseMovieWithPattern` заполняет `MatchedPattern` только при наличии распознанных видеофайлов; при отказе ручного паттерна выводится отдельное предупреждение; заголовок выбора основного видеофайла скрывается при отсутствии распознанных кандидатов.
+  - `POST /analysis` с `type != kino` делегирует в общий обработчик handoff (`501 Not Implemented`), не теряя параметры тела формы.
+  - Синхронизированы формат имени фильма `Title (Year) - Version.ext` в `docs/system/contracts/parsing-and-naming.md` и счётчик завершённых спецификаций в `docs/steering/roadmap.md`.
+- **Точки стыковки для следующих спецификаций (`Revalidation Triggers`):**
+  - При проектировании `apply-processing` подключить `MovieApplyHandler` к общему контракту подтверждённого плана и отпечатка файлов (ADR-001).
+  - При проектировании `external-lookup` добавить кнопку «Подобрать название» рядом с полем названия на экране анализа.

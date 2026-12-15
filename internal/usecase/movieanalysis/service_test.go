@@ -178,6 +178,32 @@ func TestService_AnalyzeMovie_ThreeStatesAndReadOnly(t *testing.T) {
 		require.Nil(t, res.Plan)
 		require.NotEmpty(t, res.PlanUnavailableReason)
 	})
+
+	t.Run("incomplete recognition without year enters conflicts with warning and plan", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-noyear", Name: "Alien - Directors Cut", Category: "radarr"},
+			files: []TorrentFile{
+				{Name: "Alien - Directors Cut.mkv", Size: 3000},
+			},
+		}
+		parser := mediaparse.NewMovieParser(
+			[]mediaparse.ParseStrategy{{Name: "TitleAndVersion", FilePattern: "%t - %v"}},
+			mediaparse.MediaExtensions{Video: []string{".mkv"}},
+		)
+		svc := NewService(reader, parser)
+
+		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "h-noyear"})
+		require.NoError(t, err)
+		require.Equal(t, domain.MovieAnalysisStateConflicts, res.State)
+		require.Equal(t, "Alien", res.Title)
+		require.Empty(t, res.Year)
+		require.Equal(t, "Directors Cut", res.Version)
+		require.NotEmpty(t, res.Warnings)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, "Alien - Directors Cut.mkv", res.Plan.TargetName)
+	})
 }
 
 func TestService_AnalyzeMovie_ManualRecalculationAndConflictSelection(t *testing.T) {
@@ -251,6 +277,21 @@ func TestService_AnalyzeMovie_ManualRecalculationAndConflictSelection(t *testing
 		require.Equal(t, "The Matrix - 1999 - Theatrical.mkv", res.Plan.MainSourceFile)
 		require.Equal(t, "Матрица (1999) - Ремастер.mkv", res.Plan.TargetName)
 		require.Equal(t, []string{"The Matrix - 1999 - Remastered.mkv"}, res.Plan.SkippedFiles)
+	})
+
+	t.Run("failed manual pattern leaves MatchedPattern empty and keeps EditablePattern", func(t *testing.T) {
+		t.Parallel()
+
+		res, err := newSvc().AnalyzeMovie(ctx, domain.MovieAnalysisRequest{
+			TorrentHash:     "h4",
+			ManualSubmitted: true,
+			Pattern:         "%t [%y]",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.MovieAnalysisStateUnrecognized, res.State)
+		require.Empty(t, res.MatchedPattern)
+		require.Equal(t, "%t [%y]", res.EditablePattern)
+		require.Nil(t, res.Plan)
 	})
 }
 
