@@ -160,7 +160,7 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		return nil, err
 	}
 	cfg.Redownload.Strategy = domain.RedownloadStrategy(redownloadStrategy)
-	lookupTimeout, hasLookupTimeout, err := decodeOptionalDuration(v, source, "external_lookup.timeout")
+	lookupTimeout, hasLookupTimeout, err := decodeExternalLookupTimeout(v, source, cfg.ExternalLookup.Enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +318,17 @@ func decodeDuration(v *viper.Viper, source, key string) (time.Duration, error) {
 		return 0, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: err}
 	}
 	return duration, nil
+}
+
+func decodeExternalLookupTimeout(v *viper.Viper, source string, enabled bool) (time.Duration, bool, error) {
+	duration, ok, err := decodeOptionalDuration(v, source, "external_lookup.timeout")
+	if err != nil {
+		if enabled {
+			return 0, false, err
+		}
+		return 0, false, nil
+	}
+	return duration, ok, nil
 }
 
 func decodeOptionalDuration(v *viper.Viper, source, key string) (time.Duration, bool, error) {

@@ -66,7 +66,7 @@ func TestDownloadsBuiltBinaryBrowserSmoke(t *testing.T) {
 	}))
 	defer qbStub.Close()
 
-	cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyRemux, "")
+	cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyRemux)
 	proc := startE2EBinary(t, binPath, cfg.configDir, cfg.dataDir)
 	waitForE2ELog(t, cfg.logPath, proc, `"msg":"application ready"`)
 

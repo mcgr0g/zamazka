@@ -99,12 +99,12 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 		}))
 		defer qbStub.Close()
 
-		cfg := writeE2EConfigFixture(t, qbStub.URL, true, domain.StrategyRemux, "/srv/e2e-anime-remux")
+		cfg := writeE2EConfigFixture(t, qbStub.URL, true, domain.StrategyRemux)
 		proc := startE2EBinary(t, binPath, cfg.configDir, cfg.dataDir)
 		waitForE2ELog(t, cfg.logPath, proc, `"msg":"application ready"`)
 
 		snap, netReqs := inspectWelcomeInIsolatedBrowser(t, cfg.port, e2eBasePath, true)
-		assertCommonWelcomeDOM(t, &snap, cfg.port, e2eBasePath, qbStub.URL, "Да", "переупаковка (remux)", "/srv/e2e-anime-remux")
+		assertCommonWelcomeDOM(t, &snap, cfg.port, e2eBasePath, qbStub.URL, "Да", "переупаковка (remux)")
 		require.Contains(t, snap.DiagnosticsText, "не выполнен")
 		require.Contains(t, snap.DiagnosticsText, "qBittorrent authentication failed")
 		require.NotContains(t, snap.BodyText, "подтверждён при запуске")
@@ -134,12 +134,12 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 		}))
 		defer qbStub.Close()
 
-		cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyFlatRename, "/srv/e2e-anime-flat")
+		cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyFlatRename)
 		proc := startE2EBinary(t, binPath, cfg.configDir, cfg.dataDir)
 		waitForE2ELog(t, cfg.logPath, proc, `"msg":"application ready"`)
 
 		snap, netReqs := inspectWelcomeInIsolatedBrowser(t, cfg.port, e2eBasePath, true)
-		assertCommonWelcomeDOM(t, &snap, cfg.port, e2eBasePath, qbStub.URL, "Нет", "flat-rename", "/srv/e2e-anime-flat")
+		assertCommonWelcomeDOM(t, &snap, cfg.port, e2eBasePath, qbStub.URL, "Нет", "flat-rename")
 		require.Contains(t, snap.DiagnosticsText, "подтверждён при запуске")
 		require.Equal(t, 1, snap.SuccessBannerCount)
 		require.NotContains(t, snap.BodyText, "e2e-secret-cookie")
@@ -159,7 +159,7 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 		}))
 		defer qbStub.Close()
 
-		cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyFlatRename, "/srv/e2e-anime")
+		cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyFlatRename)
 		badDataPath := filepath.Join(t.TempDir(), "history-as-file")
 		require.NoError(t, os.WriteFile(badDataPath, []byte("not-a-dir"), 0600))
 
@@ -182,7 +182,7 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 		}))
 		defer qbStub.Close()
 
-		cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyFlatRename, "/srv/e2e-anime")
+		cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyFlatRename)
 		occupied, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(webListenHost, strconv.Itoa(cfg.port)))
 		require.NoError(t, err)
 		defer func() { _ = occupied.Close() }()
@@ -216,7 +216,6 @@ func writeE2EConfigFixture(
 	qbAddress string,
 	sslIgnore bool,
 	strategy domain.AnimeStrategy,
-	_ string,
 ) e2eBinaryConfig {
 	t.Helper()
 	baseDefaults, err := os.ReadFile("../../internal/infra/config/config.toml")
@@ -436,7 +435,7 @@ func assertCommonWelcomeDOM(
 	t *testing.T,
 	snap *welcomeBrowserDOM,
 	port int,
-	basePath, qbURL, tlsLabel, strategyLabel, _ string,
+	basePath, qbURL, tlsLabel, strategyLabel string,
 ) {
 	t.Helper()
 	require.Equal(t, "Обзор состояния и настроек — zamazka", snap.Title)

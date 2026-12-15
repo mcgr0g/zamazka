@@ -300,13 +300,16 @@ func TestLoadExternalLookupOptionalAndValidatedWhenEnabled(t *testing.T) {
 		}
 	})
 
-	t.Run("disabled_with_invalid_timeout_fails_decode", func(t *testing.T) {
+	t.Run("disabled_with_invalid_timeout_is_ignored", func(t *testing.T) {
 		dir, absent := t.TempDir(), t.TempDir()
 		writeSource(t, dir, validationConfig+"\n[external_lookup]\nenabled = false\ntimeout = \"private-bad-duration-7391\"\napi_key = \"private-api-key-7391\"\n")
 		cfg, err := load(dir, absent, absent)
-		_ = requireValidationLoadError(t, cfg, err, LoadError{
-			Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: "external_lookup.timeout",
-		}, "private-bad-duration-7391", "private-api-key-7391")
+		if err != nil || cfg == nil {
+			t.Fatalf("disabled external_lookup must not validate or fail on timeout: %v", err)
+		}
+		if cfg.ExternalLookup.Enabled {
+			t.Fatal("external_lookup must remain disabled")
+		}
 	})
 
 	t.Run("enabled_valid", func(t *testing.T) {

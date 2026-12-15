@@ -89,7 +89,7 @@ flowchart TD
 - `Timeout time.Duration` (`external_lookup.timeout`)
 - `APIKey string` (`external_lookup.api_key`, секрет)
 
-Во встроенном `config.toml` секция присутствует в выключенном состоянии (`enabled = false`, `provider = ""`, `endpoint = ""`, `timeout = "5s"`, `api_key = ""`). В пользовательском файле вся секция `[external_lookup]` опциональна: её отсутствие или `enabled = false` не требует задания `endpoint` и `timeout` (однако явно указанная непустая невалидная строка `timeout` или неверный тип `enabled` диагностируются как ошибка декодирования). При `enabled = true` загрузчик проверяет, что `external_lookup.endpoint` непуст, а `external_lookup.timeout` задан и разбирается как положительная длительность (`> 0`). Значение `api_key` никогда не включается в `LoadError.Error()` и очищается при генерации примера `WriteExample`.
+Во встроенном `config.toml` секция присутствует в выключенном состоянии (`enabled = false`, `provider = ""`, `endpoint = ""`, `timeout = "5s"`, `api_key = ""`). В пользовательском файле вся секция `[external_lookup]` опциональна: её отсутствие или `enabled = false` не требует задания и не проверяет `endpoint` и `timeout` (при этом неверный тип `enabled` диагностируется как ошибка декодирования). При `enabled = true` загрузчик проверяет, что `external_lookup.endpoint` непуст, а `external_lookup.timeout` задан и разбирается как положительная длительность (`> 0`). Значение `api_key` никогда не включается в `LoadError.Error()` и очищается при генерации примера `WriteExample`.
 
 ### Передача настроек логирования
 
