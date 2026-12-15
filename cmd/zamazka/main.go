@@ -20,6 +20,7 @@ import (
 	"zamazka/internal/mediaparse"
 	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/movieanalysis"
+	"zamazka/internal/usecase/seriesanalysis"
 	"zamazka/internal/web"
 )
 
@@ -168,17 +169,22 @@ func run(ctx context.Context) error {
 		newQBMovieAnalysisAdapter(connection.Client, cfg.QBittorrent.CategoryMoviePending),
 		newMovieParserFromConfig(cfg),
 	)
+	seriesAnalysisSvc := seriesanalysis.NewService(
+		newQBSeriesAnalysisAdapter(connection.Client, cfg.QBittorrent.CategorySeriesPending),
+		newSeriesParserFromConfig(cfg),
+	)
 	return runWebServer(ctx, cfg.Web, web.Dependencies{
-		Overview:      info,
-		Downloads:     downloadsSvc,
-		MovieAnalysis: movieAnalysisSvc,
-		Logger:        logger.New("web"),
+		Overview:       info,
+		Downloads:      downloadsSvc,
+		MovieAnalysis:  movieAnalysisSvc,
+		SeriesAnalysis: seriesAnalysisSvc,
+		Logger:         logger.New("web"),
 	}, appLogger)
 }
 
-func newMovieParserFromConfig(cfg *config.Config) *mediaparse.MovieParser {
-	strategies := make([]mediaparse.ParseStrategy, 0, len(cfg.Kino.Strategies))
-	for _, st := range cfg.Kino.Strategies {
+func mapParseStrategies(raw []config.Strategy) []mediaparse.ParseStrategy {
+	strategies := make([]mediaparse.ParseStrategy, 0, len(raw))
+	for _, st := range raw {
 		strategies = append(strategies, mediaparse.ParseStrategy{
 			Name:          st.Name,
 			HasRootFolder: st.HasRootFolder,
@@ -186,11 +192,29 @@ func newMovieParserFromConfig(cfg *config.Config) *mediaparse.MovieParser {
 			FilePattern:   st.FilePattern,
 		})
 	}
-	return mediaparse.NewMovieParser(strategies, mediaparse.MediaExtensions{
-		Video:     cfg.Extensions.Extensions.Video,
-		Audio:     cfg.Extensions.Extensions.Audio,
-		Subtitles: cfg.Extensions.Extensions.Subtitles,
-	})
+	return strategies
+}
+
+func mapMediaExtensions(ext config.ExtensionConfig) mediaparse.MediaExtensions {
+	return mediaparse.MediaExtensions{
+		Video:     ext.Extensions.Video,
+		Audio:     ext.Extensions.Audio,
+		Subtitles: ext.Extensions.Subtitles,
+	}
+}
+
+func newMovieParserFromConfig(cfg *config.Config) *mediaparse.MovieParser {
+	return mediaparse.NewMovieParser(
+		mapParseStrategies(cfg.Kino.Strategies),
+		mapMediaExtensions(cfg.Extensions),
+	)
+}
+
+func newSeriesParserFromConfig(cfg *config.Config) *mediaparse.SeriesParser {
+	return mediaparse.NewSeriesParser(
+		mapParseStrategies(cfg.Serial.Strategies),
+		mapMediaExtensions(cfg.Extensions),
+	)
 }
 
 func runCommand(ctx context.Context, args []string, stdout io.Writer) error {

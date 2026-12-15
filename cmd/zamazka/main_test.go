@@ -508,3 +508,44 @@ func TestServeWebServerGracefulShutdownAndTimeoutForceClose(t *testing.T) {
 		require.Contains(t, err.Error(), "accept boom")
 	})
 }
+
+func TestRunServesSeriesAnalysisFromConfigAndQBittorrent(t *testing.T) {
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == testQBLoginPath:
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath:
+			require.Equal(t, "sonarr", r.URL.Query().Get("category"))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","size":2048,"progress":1,"state":"uploading"}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/torrents/files":
+			require.Equal(t, "serieshash1", r.URL.Query().Get("hash"))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[{"name":"Stranger.Things.S05E01.1080p.mkv","size":1024},{"name":"Stranger.Things.S05E02.1080p.mkv","size":1024}]`)
+		default:
+			t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer qbServer.Close()
+
+	fixture := newCLIConfigFixture(t, qbServer.URL, false)
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d/zamazka", port)
+
+	overviewStatus, _, _ := fetchHTTPText(t, baseURL+"/")
+	require.Equal(t, http.StatusOK, overviewStatus)
+
+	status, headers, body := fetchHTTPText(t, baseURL+"/analysis?type=serial&hash=serieshash1")
+	require.Equal(t, http.StatusOK, status)
+	require.True(t, strings.HasPrefix(headers.Get("Content-Type"), "text/html"))
+	require.Contains(t, body, "Stranger Things - S05E01.mkv")
+	require.Contains(t, body, "Stranger Things - S05E02.mkv")
+
+	cancel()
+	require.NoError(t, waitFinished())
+}
