@@ -32,6 +32,5 @@
 
 ## Статический анализ
 
-- Обязательный шлюз перед завершением задачи реализации и коммитом: `mise run test-quiet`, `mise run vet` и `mise run lint` (`golangci-lint` по правилам `.golangci.yml`, включая `gosec`, `noctx`, `errcheck`, `bodyclose`, `mnd`, `gocritic`, `govet`/`shadow`).
-- Новые и изменённые пакеты (а также все пакеты завершённых фаз по [roadmap.md](roadmap.md)) должны проходить `mise run lint` с нулём предупреждений; допускается временный остаток предупреждений только в ещё не переписанных legacy-пакетах (`internal/usecase/processor`, `internal/infra/remuxer`, старые парсеры `internal/mediaparse`) до их замены по плану.
-- Настроенный `pre-commit` прогоняется при наличии в окружении и не должен вносить новых нарушений форматирования (`mise run fmt`).
+- Обязательный шлюз перед завершением задачи реализации и коммитом — `mise run check` (включающий `gofmt`, `go vet`, `go test -race ./...`, `golangci-lint run ./...` по `.golangci.yml` и сборку).
+- Настроенный `pre-commit` прогоняется при наличии в окружении и не должен вносить новых нарушений форматирования.
