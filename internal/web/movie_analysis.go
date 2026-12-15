@@ -3,6 +3,7 @@ package web
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -122,6 +123,7 @@ func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Requ
 	}
 
 	data := h.buildMovieAnalysisViewData(&res, "")
+	data.SnapshotURL = h.movieSnapshotURLForRequest(&req)
 	h.renderTemplate(w, r, http.StatusOK, h.pages.movieAnalysis, data, "movie_analysis")
 }
 
@@ -137,9 +139,7 @@ func (h *appHandler) handleMovieSnapshotGet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	snap, err := h.movieAnalysis.BuildMovieSnapshot(r.Context(), domain.MovieAnalysisRequest{
-		TorrentHash: hash,
-	})
+	snap, err := h.movieAnalysis.BuildMovieSnapshot(r.Context(), buildMovieSnapshotRequest(r, hash))
 	if err != nil {
 		h.renderMovieAnalysisError(w, r, hash, err)
 		return
@@ -237,7 +237,7 @@ func (h *appHandler) renderMovieAnalysisError(w http.ResponseWriter, r *http.Req
 	msg := "Не удалось подключиться к qBittorrent для анализа фильма. Проверьте доступность клиента и повторите попытку."
 	canRetry := true
 
-	if strings.Contains(err.Error(), "download not found") {
+	if errors.Is(err, domain.ErrMovieDownloadNotFound) {
 		status = http.StatusNotFound
 		msg = "Выбранная загрузка больше не найдена в qBittorrent. Вернитесь к списку загрузок и обновите его."
 		canRetry = false
@@ -360,6 +360,40 @@ func (h *appHandler) movieSnapshotURL(hash string) string {
 	return fmt.Sprintf("%s/analysis/snapshot?type=%s&hash=%s", h.prefix, domain.CategoryKino, url.QueryEscape(hash))
 }
 
+// movieSnapshotURLForRequest добавляет к ссылке на снимок текущие ручные правки пользователя.
+func (h *appHandler) movieSnapshotURLForRequest(req *domain.MovieAnalysisRequest) string {
+	base := h.movieSnapshotURL(req.TorrentHash)
+	if !req.ManualSubmitted {
+		return base
+	}
+	q := url.Values{}
+	q.Set("manual", "1")
+	q.Set("pattern", req.Pattern)
+	q.Set("title", req.Title)
+	q.Set("year", req.Year)
+	q.Set("version", req.Version)
+	if req.SelectedMainFile != "" {
+		q.Set("main_file", req.SelectedMainFile)
+	}
+	return base + "&" + q.Encode()
+}
+
+// buildMovieSnapshotRequest восстанавливает запрос анализа (с ручными правками) для диагностического снимка.
+func buildMovieSnapshotRequest(r *http.Request, hash string) domain.MovieAnalysisRequest {
+	q := r.URL.Query()
+	req := domain.MovieAnalysisRequest{TorrentHash: hash}
+	if q.Get("manual") != "1" || strings.TrimSpace(q.Get("pattern")) == "" {
+		return req
+	}
+	req.ManualSubmitted = true
+	req.Pattern = q.Get("pattern")
+	req.Title = q.Get("title")
+	req.Year = q.Get("year")
+	req.Version = q.Get("version")
+	req.SelectedMainFile = q.Get("main_file")
+	return req
+}
+
 func buildMovieAnalysisRequestFromPost(r *http.Request, hash string) domain.MovieAnalysisRequest {
 	req := domain.MovieAnalysisRequest{
 		TorrentHash:     hash,
@@ -403,11 +437,10 @@ func buildMovieAnalysisRequestFromPost(r *http.Request, hash string) domain.Movi
 }
 
 func movieValidationMessage(err error) string {
-	msg := err.Error()
 	switch {
-	case strings.Contains(msg, "pattern is required"):
+	case errors.Is(err, domain.ErrMovieEmptyPattern):
 		return "Паттерн имён файлов не может быть пустым. Укажите паттерн с плейсхолдерами и повторите пересчёт."
-	case strings.Contains(msg, "multiple main video files selected"):
+	case errors.Is(err, domain.ErrMovieMultipleMainVideos):
 		return "Нельзя выбрать более одного основного видеофайла. Оставьте роль «Основной» только у одного файла."
 	default:
 		return ""

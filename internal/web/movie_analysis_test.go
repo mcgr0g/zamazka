@@ -3,7 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -183,16 +183,16 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 	svc := &fakeMovieAnalysisService{
 		analyzeFn: func(_ context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
 			if req.TorrentHash == "unavail" {
-				return domain.MovieAnalysisResult{}, errors.New("qbittorrent unavailable")
+				return domain.MovieAnalysisResult{}, domain.ErrMovieQBittorrentUnavailable
 			}
 			if req.TorrentHash == "missing" {
-				return domain.MovieAnalysisResult{}, errors.New("download not found")
+				return domain.MovieAnalysisResult{}, fmt.Errorf("wrapped: %w", domain.ErrMovieDownloadNotFound)
 			}
 			if req.ManualSubmitted && strings.TrimSpace(req.Pattern) == "" {
-				return domain.MovieAnalysisResult{}, errors.New("pattern is required")
+				return domain.MovieAnalysisResult{}, domain.ErrMovieEmptyPattern
 			}
 			if len(req.SelectedMainFiles) > 1 {
-				return domain.MovieAnalysisResult{}, errors.New("multiple main video files selected")
+				return domain.MovieAnalysisResult{}, domain.ErrMovieMultipleMainVideos
 			}
 			return domain.MovieAnalysisResult{
 				State:           domain.MovieAnalysisStateSuccess,
@@ -331,4 +331,54 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 		require.NotNil(t, appliedPlan)
 		require.Equal(t, "Матрица (1999).mkv", appliedPlan.TargetName)
 	})
+}
+
+func TestMovieAnalysis_SnapshotCarriesManualEdits(t *testing.T) {
+	t.Parallel()
+
+	var gotSnapshotReq domain.MovieAnalysisRequest
+	svc := &fakeMovieAnalysisService{
+		analyzeFn: func(_ context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
+			return domain.MovieAnalysisResult{
+				State:       domain.MovieAnalysisStateConflicts,
+				TorrentHash: req.TorrentHash,
+				TorrentName: "The Matrix",
+			}, nil
+		},
+		snapshotFn: func(_ context.Context, req domain.MovieAnalysisRequest) (domain.MovieDiagnosticSnapshot, error) {
+			gotSnapshotReq = req
+			return domain.MovieDiagnosticSnapshot{TorrentHash: req.TorrentHash}, nil
+		},
+	}
+	h := newMovieTestHandler(t, svc, nil)
+
+	form := url.Values{
+		"type":      {"kino"},
+		"hash":      {"h1"},
+		"pattern":   {"%t (%y)"},
+		"title":     {"Матрица"},
+		"year":      {"1999"},
+		"main_file": {"a.mkv"},
+	}
+	post := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
+	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, post)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	doc, err := goquery.NewDocumentFromReader(rec.Body)
+	require.NoError(t, err)
+	href, ok := doc.Find("a[href*='analysis/snapshot']").Attr("href")
+	require.True(t, ok)
+
+	get := httptest.NewRequestWithContext(t.Context(), http.MethodGet, href, http.NoBody)
+	snapRec := httptest.NewRecorder()
+	h.ServeHTTP(snapRec, get)
+	require.Equal(t, http.StatusOK, snapRec.Code)
+
+	require.True(t, gotSnapshotReq.ManualSubmitted)
+	require.Equal(t, "%t (%y)", gotSnapshotReq.Pattern)
+	require.Equal(t, "Матрица", gotSnapshotReq.Title)
+	require.Equal(t, "1999", gotSnapshotReq.Year)
+	require.Equal(t, "a.mkv", gotSnapshotReq.SelectedMainFile)
 }

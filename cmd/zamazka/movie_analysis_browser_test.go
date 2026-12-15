@@ -37,7 +37,7 @@ func TestMovieAnalysisNavigationBrowserSmoke(t *testing.T) {
 	defer qbStub.Close()
 
 	binPath := buildWelcomeTestBinary(t, e2eAppVersion)
-	cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyFlatRename, "manual")
+	cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyFlatRename)
 	proc := startE2EBinary(t, binPath, cfg.configDir, cfg.dataDir)
 	waitForE2ELog(t, cfg.logPath, proc, `"msg":"application ready"`)
 

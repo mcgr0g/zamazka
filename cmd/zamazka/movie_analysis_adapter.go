@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"zamazka/internal/domain"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/usecase/movieanalysis"
 )
@@ -24,7 +25,7 @@ func newQBMovieAnalysisAdapter(client qbtypes.Client, movieCategory string) movi
 
 func (a *qbMovieAnalysisAdapter) GetDownload(ctx context.Context, hash string) (movieanalysis.TorrentDownload, error) {
 	if a.client == nil {
-		return movieanalysis.TorrentDownload{}, movieanalysis.ErrQBittorrentUnavailable
+		return movieanalysis.TorrentDownload{}, domain.ErrMovieQBittorrentUnavailable
 	}
 
 	items, err := a.client.GetDownloads(ctx, a.movieCategory)
@@ -44,18 +45,18 @@ func (a *qbMovieAnalysisAdapter) GetDownload(ctx context.Context, hash string) (
 		}
 	}
 
-	return movieanalysis.TorrentDownload{}, movieanalysis.ErrDownloadNotFound
+	return movieanalysis.TorrentDownload{}, domain.ErrMovieDownloadNotFound
 }
 
 func (a *qbMovieAnalysisAdapter) GetFiles(ctx context.Context, hash string) ([]movieanalysis.TorrentFile, error) {
 	if a.client == nil {
-		return nil, movieanalysis.ErrQBittorrentUnavailable
+		return nil, domain.ErrMovieQBittorrentUnavailable
 	}
 
 	raw, err := a.client.GetFiles(ctx, strings.TrimSpace(hash))
 	if err != nil {
 		if strings.Contains(err.Error(), "API error 404") {
-			return nil, fmt.Errorf("%w: %w", movieanalysis.ErrDownloadNotFound, err)
+			return nil, fmt.Errorf("%w: %w", domain.ErrMovieDownloadNotFound, err)
 		}
 		return nil, mapQBMovieAnalysisError(err)
 	}
@@ -73,13 +74,13 @@ func (a *qbMovieAnalysisAdapter) GetFiles(ctx context.Context, hash string) ([]m
 func mapQBMovieAnalysisError(err error) error {
 	var authErr *qbtypes.AuthError
 	if errors.As(err, &authErr) {
-		return fmt.Errorf("%w: %w", movieanalysis.ErrQBittorrentUnavailable, err)
+		return fmt.Errorf("%w: %w", domain.ErrMovieQBittorrentUnavailable, err)
 	}
 
 	var connErr *qbtypes.ConnectionError
 	if errors.As(err, &connErr) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %w", movieanalysis.ErrQBittorrentUnavailable, err)
+		return fmt.Errorf("%w: %w", domain.ErrMovieQBittorrentUnavailable, err)
 	}
 
-	return fmt.Errorf("%w: %w", movieanalysis.ErrQBittorrentUnavailable, err)
+	return fmt.Errorf("%w: %w", domain.ErrMovieQBittorrentUnavailable, err)
 }

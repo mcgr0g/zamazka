@@ -56,13 +56,13 @@ func NewService(reader TorrentReader, parser *mediaparse.MovieParser) *Service {
 //nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
 func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
 	if req.ManualSubmitted && strings.TrimSpace(req.Pattern) == "" {
-		return domain.MovieAnalysisResult{}, ErrEmptyPattern
+		return domain.MovieAnalysisResult{}, domain.ErrMovieEmptyPattern
 	}
 	if len(req.SelectedMainFiles) > 1 {
-		return domain.MovieAnalysisResult{}, ErrMultipleMainVideos
+		return domain.MovieAnalysisResult{}, domain.ErrMovieMultipleMainVideos
 	}
 	if s.reader == nil {
-		return domain.MovieAnalysisResult{}, ErrQBittorrentUnavailable
+		return domain.MovieAnalysisResult{}, domain.ErrMovieQBittorrentUnavailable
 	}
 
 	hash := strings.TrimSpace(req.TorrentHash)

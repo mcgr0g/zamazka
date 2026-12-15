@@ -111,7 +111,6 @@ internal/
 ├── usecase/
 │   └── movieanalysis/
 │       ├── service.go                # Service, интерфейс TorrentReader, логика 3 состояний и пересчёта
-│       ├── errors.go                 # Sentinel-ошибки анализа фильма (недоступность qBit, не найден, пустой паттерн, >1 видео)
 │       └── service_test.go           # Модульные тесты анализа, конфликтов, ручного пересчёта и отсутствия секретов в снимке
 ├── web/
 │   ├── movie_analysis.go             # HTTP-обработчики GET/POST /analysis, GET /analysis/snapshot, POST /analysis/apply
@@ -144,8 +143,8 @@ sequenceDiagram
     W->>M: AnalyzeMovie(ctx, MovieAnalysisRequest)
     M->>Q: GetDownload(hash) + GetFiles(hash)
     alt qBittorrent недоступен
-        Q-->>M: ErrQBittorrentUnavailable
-        M-->>W: ErrQBittorrentUnavailable
+        Q-->>M: ErrMovieQBittorrentUnavailable
+        M-->>W: ErrMovieQBittorrentUnavailable
         W-->>U: Ошибка подключения без плана
     else Загрузка найдена
         Q-->>M: Download + Files
@@ -185,7 +184,7 @@ sequenceDiagram
 | 5.2 | Подстановка сработавшего паттерна для редактирования | `MovieAnalyzer`, `movie_analysis.html` | `MovieAnalysisResult.EditablePattern` | GET `/analysis` |
 | 5.3 | Подстановка паттерна первой стратегии при полном отказе | `MovieAnalyzer` | `MovieParser.DefaultMoviePattern` | GET `/analysis` |
 | 5.4 | Показ поддерживаемых плейсхолдеров паттерна и их назначения | `MovieParser`, `movie_analysis.html` | `SupportedMoviePlaceholders` | GET / POST `/analysis` |
-| 5.5 | Отклонение пустого паттерна при ручном уточнении / пересчёте | `MovieAnalyzer`, `Web Movie Analysis Handler` | `ErrEmptyPattern` | POST `/analysis` |
+| 5.5 | Отклонение пустого паттерна при ручном уточнении / пересчёте | `MovieAnalyzer`, `Web Movie Analysis Handler` | `ErrMovieEmptyPattern` | POST `/analysis` |
 | 5.6 | Пояснение об обязательности паттерна при пустом вводе | `Web Movie Analysis Handler`, `movie_analysis.html` | `ValidationError` | POST `/analysis` |
 | 5.7 | Обновление состояния и итогового имени при успешном пересчёте | `MovieAnalyzer`, `Web Movie Analysis Handler` | `AnalyzeMovie` | POST `/analysis` |
 | 5.8 | Сообщение о неудаче пересчёта или недоступности имени | `MovieAnalyzer`, `movie_analysis.html` | `MovieAnalysisResult.PlanUnavailableReason` | POST `/analysis` |
@@ -198,7 +197,7 @@ sequenceDiagram
 | 7.1 | Игнорирование немедийных файлов вне настроенных расширений | `MovieParser` | `ClassifyMovieFiles` | GET / POST `/analysis` |
 | 7.2 | Представление результата в одном из трёх состояний без ошибки qBittorrent | `MovieAnalyzer`, `movie_analysis.html` | `MovieAnalysisState` | GET / POST `/analysis` |
 | 7.3 | Разграничение нестыковок плана/выбора и выпадающих лишних видеофайлов | `MovieAnalyzer`, `movie_analysis.html` | `RecognizedVideos`, `UnrecognizedVideos` | GET / POST `/analysis` |
-| 7.4 | Назначение роли файлам (основной или пропустить), не более одного основного | `MovieAnalyzer`, `Web Movie Analysis Handler` | `ErrMultipleMainVideos`, `SelectedMainFile` | POST `/analysis` |
+| 7.4 | Назначение роли файлам (основной или пропустить), не более одного основного | `MovieAnalyzer`, `Web Movie Analysis Handler` | `ErrMovieMultipleMainVideos`, `SelectedMainFile` | POST `/analysis` |
 | 7.5 | Формирование плана только для выбранного основного видео с пропуском лишних | `MovieAnalyzer` | `MovieRenamePlan.Changes`, `SkippedFiles` | POST `/analysis` |
 | 8.1 | Показ примера исходного пути/имени файла при нестыковках и отказе | `MovieAnalyzer`, `movie_analysis.html` | `MovieAnalysisResult.SampleFile` | GET / POST `/analysis` |
 | 8.2 | Скачивание диагностического снимка (имя, категория, пути, правила, ошибки) | `MovieAnalyzer`, `Web Movie Analysis Handler` | `BuildDiagnosticSnapshot` | GET `/analysis/snapshot` |
@@ -308,7 +307,7 @@ type MovieParseOutcome struct {
 
 ### Application Layer
 
-#### MovieAnalyzer (`internal/usecase/movieanalysis/service.go`, `errors.go`)
+#### MovieAnalyzer (`internal/usecase/movieanalysis/service.go`)
 
 | Field | Detail |
 |---|---|
@@ -322,7 +321,7 @@ type MovieParseOutcome struct {
   - `unrecognized`: нет видеофайлов, либо ни одна стратегия (или ручной паттерн) не распознала ни один видеофайл. План не создаётся (`Plan == nil`), `EditablePattern` заполняется первой стратегией (5.3).
   - `conflicts`: распознан хотя бы 1 видеофайл, но `len(MatchedVideos) >= 2`, либо `len(UnrecognizedVideos) >= 1`, либо отсутствует `Title` или `Year` (неполное распознавание). По умолчанию предвыбирает первый самый крупный распознанный видеофайл, если `SelectedMainFile` не передан; при `SelectedMainFile == "__none__"` (пользователь пропустил все) план не создаётся.
   - `success`: ровно 1 распознанный видеофайл, 0 нераспознанных видеофайлов, заполнены `Title` и `Year`, итоговое имя Jellyfin сформировано.
-- При ручном пересчёте (`ManualSubmitted == true`): отклоняет пустой `Pattern` с sentinel-ошибкой `ErrEmptyPattern` (5.5–5.6); накладывает непустые `Title`/`Year`/`Version` пользователя поверх результата разбора (5.7, 6.3).
+- При ручном пересчёте (`ManualSubmitted == true`): отклоняет пустой `Pattern` с sentinel-ошибкой `ErrMovieEmptyPattern` (5.5–5.6); накладывает непустые `Title`/`Year`/`Version` пользователя поверх результата разбора (5.7, 6.3).
 - При формировании диагностического снимка `BuildDiagnosticSnapshot(ctx, hash)` собирает только `torrent_hash`, `torrent_name`, `category`, относительные пути файлов, действующие правила разбора (имена и паттерны стратегий, расширения) и текущие предупреждения/нестыковки/ошибки (8.2), полностью исключая конфигурацию подключения qBittorrent (8.3).
 
 **Dependencies**
@@ -351,11 +350,11 @@ type TorrentReader interface {
 }
 ```
 
-Sentinel-ошибки (`errors.go`):
-- `ErrQBittorrentUnavailable` — qBittorrent недоступен или сессия недействительна.
-- `ErrDownloadNotFound` — загрузка с указанным хешем отсутствует в qBittorrent.
-- `ErrEmptyPattern` — при ручном пересчёте передан пустой паттерн.
-- `ErrMultipleMainVideos` — выбрано более одного основного видеофайла.
+Sentinel-ошибки объявлены в `internal/domain` (`errors_movie_analysis.go`), чтобы `web`, сервис и адаптер проверяли их через `errors.Is` без взаимных импортов:
+- `domain.ErrMovieQBittorrentUnavailable` — qBittorrent недоступен или сессия недействительна.
+- `domain.ErrMovieDownloadNotFound` — загрузка с указанным хешем отсутствует в qBittorrent.
+- `domain.ErrMovieEmptyPattern` — при ручном пересчёте передан пустой паттерн.
+- `domain.ErrMovieMultipleMainVideos` — выбрано более одного основного видеофайла.
 
 ### Web & Wiring Layer
 
@@ -373,7 +372,7 @@ Sentinel-ошибки (`errors.go`):
 - Маршруты под `h.prefix`:
   - `GET/HEAD {prefix}/analysis?type=kino&hash=...` — первичный анализ (при `type=serial|anime` делегирует в прежний `AnalysisHandler` / `501`).
   - `POST {prefix}/analysis` — пересчёт с ручными полями (`title`, `year`, `version`, `pattern`), выбором роли видеофайлов (`role_<index>` / `main_file`, проверка не более одного основного файла) и перерисовкой результата.
-  - `GET {prefix}/analysis/snapshot?type=kino&hash=...` — отдача JSON-снимка с `Content-Disposition: attachment; filename="snapshot-<hashPrefix>.json"`.
+  - `GET {prefix}/analysis/snapshot?type=kino&hash=...` (при ручной правке дополнительно `manual=1&pattern=...&title=...&year=...&version=...&main_file=...`) — отдача JSON-снимка с `Content-Disposition: attachment; filename="snapshot-<hashPrefix>.json"`.
   - `POST {prefix}/analysis/apply` — передача подготовленного плана в `deps.MovieApplyHandler` (если `nil` — рендер `handoff_unavailable.html` со статусом `501`).
 - Шаблон `movie_analysis.html` следует вложенной раскладке [screen-map.md](../../design/screen-map.md) (кнопка «‹ Назад» в «Загрузки» с `?type=kino`, без нижнего меню) и визуальной структуре [movie-analysis.html](../../design/mockups/movie-analysis.html) на классах Bulma CSS без клиентского JS.
 
@@ -385,17 +384,17 @@ Sentinel-ошибки (`errors.go`):
 | Requirements | 1.1, 2.1, 2.4 |
 
 **Responsibilities & Constraints**
-- При `client == nil` возвращает `movieanalysis.ErrQBittorrentUnavailable`.
-- Получает список раздач категории `CategoryMoviePending` (или всех раздач при пустой категории) и находит нужную по `hash`; при отсутствии возвращает `movieanalysis.ErrDownloadNotFound`.
-- Маппит `*qbtypes.AuthError`, `*qbtypes.ConnectionError` и `context.DeadlineExceeded` в `movieanalysis.ErrQBittorrentUnavailable`.
+- При `client == nil` возвращает `domain.ErrMovieQBittorrentUnavailable`.
+- Получает список раздач категории `CategoryMoviePending` (или всех раздач при пустой категории) и находит нужную по `hash`; при отсутствии возвращает `domain.ErrMovieDownloadNotFound`.
+- Маппит `*qbtypes.AuthError`, `*qbtypes.ConnectionError` и `context.DeadlineExceeded` в `domain.ErrMovieQBittorrentUnavailable`.
 
 ## Error Handling
 
 ### Error Strategy
 
-- **Ошибки подключения к qBittorrent (`ErrQBittorrentUnavailable`):** отображаются на экране анализа как баннер ошибки подключения без блока плана обогащения (1.1, 1.2), с кнопкой возврата в «Загрузки».
-- **Исчезнувшая раздача (`ErrDownloadNotFound`):** вложенное сообщение о том, что загрузка больше не найдена в qBittorrent, со ссылкой «Вернуться к загрузкам» (по `screen-map.md`).
-- **Ошибки валидации формы (`ErrEmptyPattern`, `ErrMultipleMainVideos`):** перерисовывают страницу анализа (HTTP `422 Unprocessable Entity` или `200` с сохранёнными введёнными полями и заметным баннером пояснения), не теряя введённые пользователем `title`, `year`, `version` и не ломая текущую форму.
+- **Ошибки подключения к qBittorrent (`ErrMovieQBittorrentUnavailable`):** отображаются на экране анализа как баннер ошибки подключения без блока плана обогащения (1.1, 1.2), с кнопкой возврата в «Загрузки».
+- **Исчезнувшая раздача (`ErrMovieDownloadNotFound`):** вложенное сообщение о том, что загрузка больше не найдена в qBittorrent, со ссылкой «Вернуться к загрузкам» (по `screen-map.md`).
+- **Ошибки валидации формы (`ErrMovieEmptyPattern`, `ErrMovieMultipleMainVideos`):** перерисовывают страницу анализа (HTTP `422 Unprocessable Entity` или `200` с сохранёнными введёнными полями и заметным баннером пояснения), не теряя введённые пользователем `title`, `year`, `version` и не ломая текущую форму.
 - **Отказ распознавания / недоступность итогового имени:** не являются HTTP-ошибкой сервера — отображаются штатными состояниями `unrecognized` / `conflicts` с подсказкой причины, примером файла, формой правки и кнопкой скачивания снимка.
 
 ## Testing Strategy
@@ -406,9 +405,9 @@ Sentinel-ошибки (`errors.go`):
   - Многофайловый разбор: выявление 2+ конкурирующих видеофайлов и нераспознанных лишних видео (7.2, 7.3).
   - Форматирование имени Jellyfin с годом/версией/без года и отказ при пустом названии (4.3, 4.4, 6.3).
 - **Unit / Component Tests (`internal/usecase/movieanalysis/service_test.go`):**
-  - Три состояния результата (`success`, `conflicts`, `unrecognized`) и разграничение с `ErrQBittorrentUnavailable` (1.1, 1.2, 4.5, 4.6, 7.2).
+  - Три состояния результата (`success`, `conflicts`, `unrecognized`) и разграничение с `ErrMovieQBittorrentUnavailable` (1.1, 1.2, 4.5, 4.6, 7.2).
   - Ручной пересчёт: подстановка сработавшего паттерна или паттерна 1-й стратегии, отклонение пустого паттерна, обновление результата при успешном пересчёте, неизменность `config.Config` и отсутствие вызовов мутации/БД (2.4, 2.5, 5.1–5.10).
-  - Выбор не более одного основного видеофайла (`ErrMultipleMainVideos`) и формирование плана только для выбранного файла с пропуском лишних (7.4, 7.5).
+  - Выбор не более одного основного видеофайла (`ErrMovieMultipleMainVideos`) и формирование плана только для выбранного файла с пропуском лишних (7.4, 7.5).
   - Генерация `MovieDiagnosticSnapshot` и проверка отсутствия полей/значений секретов qBittorrent (`username`, `password`, `address`) (8.2, 8.3).
 - **Web Integration Tests (`internal/web/movie_analysis_test.go`):**
   - `httptest` + `goquery`: рендер всех трёх состояний под `basePath`, проверка справки плейсхолдеров, примера файла, состава файлов (1.3–1.5, 2.2, 2.3, 5.4, 8.1).
@@ -416,4 +415,4 @@ Sentinel-ошибки (`errors.go`):
   - `GET /analysis/snapshot`: заголовки скачивания и валидный JSON без секретов (8.2, 8.3).
   - `GET /analysis?type=serial&hash=...`: сохранение прежнего поведения `501 Not Implemented` без регрессии.
 - **Adapter Tests (`cmd/zamazka/movie_analysis_adapter_test.go`):**
-  - Обработка `client == nil`, маппинг сетевых/auth ошибок в `ErrQBittorrentUnavailable` и отсутствующего хеша в `ErrDownloadNotFound`.
+  - Обработка `client == nil`, маппинг сетевых/auth ошибок в `ErrMovieQBittorrentUnavailable` и отсутствующего хеша в `ErrMovieDownloadNotFound`.
