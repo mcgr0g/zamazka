@@ -150,7 +150,7 @@ func (h *appHandler) handleSeriesSnapshotGet(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *appHandler) handleSeriesApplyPost(w http.ResponseWriter, r *http.Request) {
-	hash := strings.TrimSpace(r.PostFormValue("hash"))
+	hash := strings.TrimSpace(r.PostForm.Get("hash"))
 	changes, ok := parseSeriesRenameChangesFromPost(r)
 	if !ok || hash == "" || len(changes) == 0 {
 		h.renderSeriesAnalysisBadRequest(w, r, "Для подтверждения плана не хватает данных переименования сериала.")
@@ -166,19 +166,19 @@ func (h *appHandler) handleSeriesApplyPost(w http.ResponseWriter, r *http.Reques
 
 	plan := domain.SeriesRenamePlan{
 		TorrentHash:     hash,
-		Title:           strings.TrimSpace(r.PostFormValue("title")),
-		SeasonCode:      strings.TrimSpace(r.PostFormValue("season_code")),
-		MatchedPattern:  strings.TrimSpace(r.PostFormValue("matched_pattern")),
-		FirstTargetName: strings.TrimSpace(r.PostFormValue("first_target_name")),
-		LastTargetName:  strings.TrimSpace(r.PostFormValue("last_target_name")),
-		RangeSummary:    strings.TrimSpace(r.PostFormValue("range_summary")),
-		PartialAssembly: strings.TrimSpace(r.PostFormValue("partial_assembly")) == "1",
+		Title:           strings.TrimSpace(r.PostForm.Get("title")),
+		SeasonCode:      strings.TrimSpace(r.PostForm.Get("season_code")),
+		MatchedPattern:  strings.TrimSpace(r.PostForm.Get("matched_pattern")),
+		FirstTargetName: strings.TrimSpace(r.PostForm.Get("first_target_name")),
+		LastTargetName:  strings.TrimSpace(r.PostForm.Get("last_target_name")),
+		RangeSummary:    strings.TrimSpace(r.PostForm.Get("range_summary")),
+		PartialAssembly: strings.TrimSpace(r.PostForm.Get("partial_assembly")) == "1",
 		MissingEpisodes: missingEpisodes,
 		Changes:         changes,
 		SkippedFiles:    r.PostForm["skipped"],
 	}
 
-	dryRun := strings.TrimSpace(r.PostFormValue("dry_run")) == "1"
+	dryRun := strings.TrimSpace(r.PostForm.Get("dry_run")) == "1"
 
 	if h.seriesApplyHandler != nil {
 		h.seriesApplyHandler(w, r, plan, dryRun)
@@ -486,7 +486,7 @@ func buildSeriesAnalysisRequestFromPost(r *http.Request, hash string) domain.Ser
 		sel := domain.SeriesEpisodeSelection{EpisodeNumber: epNum}
 		switch len(selectedMains) {
 		case 0:
-			sel.SelectedFile = "__none__"
+			sel.SelectedFile = noneSelectionValue
 		case 1:
 			sel.SelectedFile = selectedMains[0]
 		default:
@@ -549,7 +549,7 @@ func applyEpisodeSelectionsToViewData(data *seriesAnalysisViewData, selections [
 			}
 			continue
 		}
-		if sel.SelectedFile == "__none__" {
+		if sel.SelectedFile == noneSelectionValue {
 			for j := range g.Videos {
 				g.Videos[j].IsMain = false
 			}

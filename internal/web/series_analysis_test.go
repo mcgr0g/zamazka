@@ -410,12 +410,12 @@ func TestSeriesAnalysis_PostRecalculateAndValidation422(t *testing.T) {
 
 	t.Run("recalculates with manual fields and episode selection and preserves them in snapshot URL", func(t *testing.T) {
 		form := url.Values{
-			"type":       {"serial"},
-			"hash":       {"conf12345678"},
-			"pattern":    {"%t.%s.%e.%*"},
-			"title":      {"Andor Custom"},
-			"season":     {"2"},
-			"ep_num_0":   {"1"},
+			"type":        {"serial"},
+			"hash":        {"conf12345678"},
+			"pattern":     {"%t.%s.%e.%*"},
+			"title":       {"Andor Custom"},
+			"season":      {"2"},
+			"ep_num_0":    {"1"},
 			"ep_0_path_0": {"Andor.S01E01.1080p.mkv"},
 			"ep_0_role_0": {"skip"},
 			"ep_0_path_1": {"Andor.S01E01.720p.mkv"},

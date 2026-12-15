@@ -75,11 +75,7 @@ func SupportedMoviePlaceholders() []MoviePlaceholderDoc {
 // ClassifyMovieFiles разделяет пути раздачи на видеофайлы, вспомогательные медиа и игнорируемые немедийные файлы.
 func (p *MovieParser) ClassifyMovieFiles(paths []string) MovieFileClassification {
 	classified := p.classifier.classify(paths)
-	return MovieFileClassification{
-		VideoFiles:     classified.VideoFiles,
-		AuxiliaryMedia: classified.AuxiliaryMedia,
-		NonMediaFiles:  classified.NonMediaFiles,
-	}
+	return MovieFileClassification(classified)
 }
 
 // ParseMovieWithStrategies проверяет стратегии в порядке приоритета и применяет первую совпавшую ко всем видеофайлам.

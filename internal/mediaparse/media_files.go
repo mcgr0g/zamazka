@@ -55,7 +55,7 @@ func newMediaClassifier(ext MediaExtensions) mediaClassifier {
 	}
 }
 
-func (c mediaClassifier) extensionsCopy() MediaExtensions {
+func (c *mediaClassifier) extensionsCopy() MediaExtensions {
 	return MediaExtensions{
 		Video:     append([]string(nil), c.extensions.Video...),
 		Audio:     append([]string(nil), c.extensions.Audio...),
@@ -63,7 +63,7 @@ func (c mediaClassifier) extensionsCopy() MediaExtensions {
 	}
 }
 
-func (c mediaClassifier) classify(paths []string) FileClassification {
+func (c *mediaClassifier) classify(paths []string) FileClassification {
 	var res FileClassification
 	for _, rawPath := range paths {
 		ext := normalizedPathExt(rawPath)

@@ -87,7 +87,10 @@ func (h *appHandler) handleMovieAnalysisGet(w http.ResponseWriter, r *http.Reque
 	h.renderTemplate(w, r, http.StatusOK, h.pages.movieAnalysis, data, "movie_analysis")
 }
 
-const maxMovieFormBytes = 1 << 20
+const (
+	maxMovieFormBytes  = 1 << 20
+	noneSelectionValue = "__none__"
+)
 
 func (h *appHandler) handleAnalysisPost(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
@@ -221,9 +224,9 @@ func (h *appHandler) writeSnapshotJSON(w http.ResponseWriter, r *http.Request, h
 }
 
 func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request) {
-	hash := strings.TrimSpace(r.PostFormValue("hash"))
-	mainFile := strings.TrimSpace(r.PostFormValue("main_file"))
-	targetName := strings.TrimSpace(r.PostFormValue("target_name"))
+	hash := strings.TrimSpace(r.PostForm.Get("hash"))
+	mainFile := strings.TrimSpace(r.PostForm.Get("main_file"))
+	targetName := strings.TrimSpace(r.PostForm.Get("target_name"))
 	if hash == "" || mainFile == "" || targetName == "" {
 		h.renderMovieAnalysisBadRequest(w, r, "Для подтверждения плана не хватает данных основного файла.")
 		return
@@ -242,7 +245,7 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 		SkippedFiles: r.PostForm["skipped"],
 	}
 
-	dryRun := strings.TrimSpace(r.PostFormValue("dry_run")) == "1"
+	dryRun := strings.TrimSpace(r.PostForm.Get("dry_run")) == "1"
 
 	if h.movieApplyHandler != nil {
 		h.movieApplyHandler(w, r, plan, dryRun)
@@ -483,7 +486,7 @@ func buildMovieAnalysisRequestFromPost(r *http.Request, hash string) domain.Movi
 	if sawRoleFields {
 		switch len(selectedMains) {
 		case 0:
-			req.SelectedMainFile = "__none__"
+			req.SelectedMainFile = noneSelectionValue
 		case 1:
 			req.SelectedMainFile = selectedMains[0]
 		default:
