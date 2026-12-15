@@ -393,3 +393,317 @@ func TestService_AnalyzeSeries_ConflictsAndContinuity(t *testing.T) {
 		require.Equal(t, "Show.S01E01.mkv", res.SampleFile)
 	})
 }
+
+func TestService_AnalyzeSeries_ValidationErrors(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("manual recalculation with empty or whitespace pattern returns ErrAnalysisEmptyPattern", func(t *testing.T) {
+		t.Parallel()
+
+		for _, pattern := range []string{"", "   \t\n "} {
+			reader := &fakeTorrentReader{
+				download: TorrentDownload{Hash: "h1", Name: "Show", Progress: 1},
+			}
+			svc := NewService(reader, testParser())
+
+			res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+				TorrentHash:     "h1",
+				ManualSubmitted: true,
+				Pattern:         pattern,
+				Title:           "Show",
+				Season:          "1",
+			})
+			require.ErrorIs(t, err, domain.ErrAnalysisEmptyPattern)
+			require.Nil(t, res.Plan)
+			require.Empty(t, reader.calls)
+		}
+	})
+
+	t.Run("multiple main videos selected for an episode returns ErrAnalysisMultipleMainVideos", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h1", Name: "Show", Progress: 1},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+			TorrentHash: "h1",
+			EpisodeSelections: []domain.SeriesEpisodeSelection{
+				{
+					EpisodeNumber: 1,
+					SelectedFiles: []string{"Show.S01E01.720p.mkv", "Show.S01E01.1080p.mkv"},
+				},
+			},
+		})
+		require.ErrorIs(t, err, domain.ErrAnalysisMultipleMainVideos)
+		require.Nil(t, res.Plan)
+		require.Empty(t, reader.calls)
+	})
+}
+
+func TestService_AnalyzeSeries_EpisodeConflictResolutionAndPartialAssembly(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("explicit per-episode selection overrides default and builds partial plan", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-sel",
+				Name:     "Dark.S01",
+				Category: "sonarr",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Dark.S01E01.720p.mkv", Size: 1000},
+				{Name: "Dark.S01E01.1080p.mkv", Size: 2500},
+				{Name: "Dark.S01E02.mkv", Size: 2000},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+			TorrentHash: "h-sel",
+			EpisodeSelections: []domain.SeriesEpisodeSelection{
+				{
+					EpisodeNumber: 1,
+					SelectedFile:  "Dark.S01E01.720p.mkv",
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.SeriesAnalysisStateConflicts, res.State)
+		require.Len(t, res.EpisodeGroups, 2)
+
+		g1 := res.EpisodeGroups[0]
+		require.Equal(t, "Dark.S01E01.720p.mkv", g1.SelectedFile)
+		require.Equal(t, "Dark - S01E01.mkv", g1.TargetName)
+		require.Equal(t, domain.SeriesFileRoleMain, g1.Videos[0].Role)
+		require.Equal(t, domain.SeriesFileRoleSkip, g1.Videos[1].Role)
+
+		require.NotNil(t, res.Plan)
+		require.True(t, res.Plan.PartialAssembly)
+		require.Len(t, res.Plan.Changes, 2)
+		require.Equal(t, "Dark.S01E01.720p.mkv", res.Plan.Changes[0].SourcePath)
+		require.Equal(t, "Dark - S01E01.mkv", res.Plan.Changes[0].TargetName)
+		require.Equal(t, []string{"Dark.S01E01.1080p.mkv"}, res.Plan.SkippedFiles)
+	})
+
+	t.Run("skip sentinel __none__ skips entire conflicting episode into SkippedFiles", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-skip-ep",
+				Name:     "Dark.S01",
+				Category: "sonarr",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Dark.S01E01.720p.mkv", Size: 1000},
+				{Name: "Dark.S01E01.1080p.mkv", Size: 2500},
+				{Name: "Dark.S01E02.mkv", Size: 2000},
+				{Name: "Dark.S01E04.mkv", Size: 2100},
+				{Name: "Extras/Trailer.mp4", Size: 300},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+			TorrentHash: "h-skip-ep",
+			EpisodeSelections: []domain.SeriesEpisodeSelection{
+				{
+					EpisodeNumber: 1,
+					SelectedFile:  "__none__",
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.SeriesAnalysisStateConflicts, res.State)
+		require.Equal(t, []int{3}, res.MissingEpisodes)
+
+		g1 := res.EpisodeGroups[0]
+		require.Equal(t, "__none__", g1.SelectedFile)
+		require.Empty(t, g1.TargetName)
+		for _, v := range g1.Videos {
+			require.Equal(t, domain.SeriesFileRoleSkip, v.Role)
+		}
+		require.Contains(t, res.Warnings, "Эпизод E01 пропущен пользователем.")
+
+		require.NotNil(t, res.Plan)
+		require.True(t, res.Plan.PartialAssembly)
+		require.Equal(t, []int{3}, res.Plan.MissingEpisodes)
+		require.Equal(t, "Dark - S01E02.mkv", res.Plan.FirstTargetName)
+		require.Equal(t, "Dark - S01E04.mkv", res.Plan.LastTargetName)
+		require.Equal(t, "Dark - S01E02.mkv ... Dark - S01E04.mkv", res.Plan.RangeSummary)
+		require.Len(t, res.Plan.Changes, 2)
+		require.Equal(t, 2, res.Plan.Changes[0].EpisodeNumber)
+		require.Equal(t, 4, res.Plan.Changes[1].EpisodeNumber)
+		require.ElementsMatch(t, []string{
+			"Dark.S01E01.720p.mkv",
+			"Dark.S01E01.1080p.mkv",
+			"Extras/Trailer.mp4",
+		}, res.Plan.SkippedFiles)
+	})
+
+	t.Run("skipping all episodes leaves plan nil with PlanUnavailableReason", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-skip-all",
+				Name:     "Dark.S01",
+				Category: "sonarr",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Dark.S01E01.720p.mkv", Size: 1000},
+				{Name: "Dark.S01E01.1080p.mkv", Size: 2500},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+			TorrentHash: "h-skip-all",
+			EpisodeSelections: []domain.SeriesEpisodeSelection{
+				{
+					EpisodeNumber: 1,
+					SelectedFile:  "__none__",
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.SeriesAnalysisStateConflicts, res.State)
+		require.Nil(t, res.Plan)
+		require.NotEmpty(t, res.PlanUnavailableReason)
+	})
+}
+
+func TestService_AnalyzeSeries_ManualRecalculation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("manual title, season, and pattern override extracted values without mutating parser", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-manual",
+				Name:     "Custom Release",
+				Category: "sonarr",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Ep_01_1080p.mkv", Size: 1000},
+				{Name: "Ep_02_1080p.mkv", Size: 1000},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		// Первичный анализ без ручного паттерна -> полное нераспознавание.
+		initial, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{TorrentHash: "h-manual"})
+		require.NoError(t, err)
+		require.Equal(t, domain.SeriesAnalysisStateUnrecognized, initial.State)
+		require.Nil(t, initial.Plan)
+
+		// Ручной пересчёт с временным паттерном, названием и сезоном.
+		recalc, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+			TorrentHash:     "h-manual",
+			ManualSubmitted: true,
+			Pattern:         "Ep_%e_%*",
+			Title:           "Frieren",
+			Season:          "1",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.SeriesAnalysisStateSuccess, recalc.State)
+		require.Equal(t, "Frieren", recalc.Title)
+		require.Equal(t, "1", recalc.Season)
+		require.Equal(t, "S01", recalc.SeasonCode)
+		require.Equal(t, "Ep_%e_%*", recalc.EditablePattern)
+		require.NotNil(t, recalc.Plan)
+		require.Equal(t, "Frieren - S01E01.mkv", recalc.Plan.FirstTargetName)
+		require.Equal(t, "Frieren - S01E02.mkv", recalc.Plan.LastTargetName)
+		require.Equal(t, "Ep_%e_%*", recalc.Plan.MatchedPattern)
+
+		// Повторный вызов без ManualSubmitted не должен видеть временный паттерн.
+		after, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{TorrentHash: "h-manual"})
+		require.NoError(t, err)
+		require.Equal(t, domain.SeriesAnalysisStateUnrecognized, after.State)
+		require.Equal(t, "%t S%sE%e.%*", after.EditablePattern)
+	})
+
+	t.Run("manual season resolves mixed extracted seasons conflict", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-mixed-manual",
+				Name:     "Mixed.Seasons",
+				Category: "sonarr",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Show.S01E01.mkv", Size: 1000},
+				{Name: "Show.S02E02.mkv", Size: 1000},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+			TorrentHash:     "h-mixed-manual",
+			ManualSubmitted: true,
+			Pattern:         "%t.S%sE%e.%*",
+			Title:           "Custom Show",
+			Season:          "3",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.SeriesAnalysisStateSuccess, res.State)
+		require.Equal(t, "Custom Show", res.Title)
+		require.Equal(t, "3", res.Season)
+		require.Equal(t, "S03", res.SeasonCode)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, "Custom Show - S03E01.mkv", res.Plan.FirstTargetName)
+		require.Equal(t, "Custom Show - S03E02.mkv", res.Plan.LastTargetName)
+	})
+
+	t.Run("failed manual recalculation to unrecognized preserves input, sample file, and warns on missing %e", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-fail-manual",
+				Name:     "Unknown Show",
+				Category: "sonarr",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Episode 01.mkv", Size: 1200},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+			TorrentHash:     "h-fail-manual",
+			ManualSubmitted: true,
+			Pattern:         "  %t.%*  ",
+			Title:           "  My Show  ",
+			Season:          " 2 ",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.SeriesAnalysisStateUnrecognized, res.State)
+		require.Equal(t, "%t.%*", res.EditablePattern)
+		require.Equal(t, "My Show", res.Title)
+		require.Equal(t, "2", res.Season)
+		require.Equal(t, "S02", res.SeasonCode)
+		require.Equal(t, "Episode 01.mkv", res.SampleFile)
+		require.Nil(t, res.Plan)
+		require.NotEmpty(t, res.PlanUnavailableReason)
+		require.Contains(t, res.Warnings, "Паттерн сериала должен содержать плейсхолдер номера серии %e.")
+	})
+}
