@@ -156,6 +156,60 @@ func (s *Service) AnalyzeSeries(ctx context.Context, req domain.SeriesAnalysisRe
 	return result, nil
 }
 
+// BuildSeriesSnapshot формирует санитизированный диагностический снимок загрузки сериала без секретов qBittorrent.
+//
+//nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
+func (s *Service) BuildSeriesSnapshot(ctx context.Context, req domain.SeriesAnalysisRequest) (domain.SeriesDiagnosticSnapshot, error) {
+	analysis, err := s.AnalyzeSeries(ctx, req)
+	if err != nil {
+		return domain.SeriesDiagnosticSnapshot{}, err
+	}
+
+	snapshotFiles := make([]domain.SeriesSnapshotFile, 0, len(analysis.AllFiles))
+	for _, f := range analysis.AllFiles {
+		snapshotFiles = append(snapshotFiles, domain.SeriesSnapshotFile{
+			Path: f.Path,
+			Size: f.Size,
+			Role: f.Role,
+		})
+	}
+
+	strategies := s.parser.Strategies()
+	snapshotStrategies := make([]domain.SeriesSnapshotStrategy, 0, len(strategies))
+	for _, st := range strategies {
+		snapshotStrategies = append(snapshotStrategies, domain.SeriesSnapshotStrategy{
+			Name:          st.Name,
+			HasRootFolder: st.HasRootFolder,
+			FolderPattern: st.FolderPattern,
+			FilePattern:   st.FilePattern,
+		})
+	}
+
+	ext := s.parser.Extensions()
+	return domain.SeriesDiagnosticSnapshot{
+		GeneratedAt: s.now().UTC(),
+		TorrentHash: analysis.TorrentHash,
+		TorrentName: analysis.TorrentName,
+		Category:    analysis.Category,
+		State:       analysis.State,
+		Files:       snapshotFiles,
+		Rules: domain.SeriesSnapshotRules{
+			Strategies: snapshotStrategies,
+			Extensions: domain.SeriesSnapshotExtensions{
+				Video:     append([]string(nil), ext.Video...),
+				Audio:     append([]string(nil), ext.Audio...),
+				Subtitles: append([]string(nil), ext.Subtitles...),
+			},
+			ActivePattern:  analysis.EditablePattern,
+			MatchedPattern: analysis.MatchedPattern,
+		},
+		Warnings:              append([]string(nil), analysis.Warnings...),
+		Conflicts:             append([]string(nil), analysis.Conflicts...),
+		MissingEpisodes:       append([]int(nil), analysis.MissingEpisodes...),
+		PlanUnavailableReason: analysis.PlanUnavailableReason,
+	}, nil
+}
+
 func (s *Service) parseVideos(videoFiles []string, req *domain.SeriesAnalysisRequest) mediaparse.SeriesParseOutcome {
 	if req.ManualSubmitted {
 		return s.parser.ParseSeriesWithPattern(videoFiles, req.Pattern)

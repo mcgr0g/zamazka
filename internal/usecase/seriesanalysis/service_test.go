@@ -2,7 +2,9 @@ package seriesanalysis
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -705,5 +707,75 @@ func TestService_AnalyzeSeries_ManualRecalculation(t *testing.T) {
 		require.Nil(t, res.Plan)
 		require.NotEmpty(t, res.PlanUnavailableReason)
 		require.Contains(t, res.Warnings, "Паттерн сериала должен содержать плейсхолдер номера серии %e.")
+	})
+}
+
+func TestService_BuildSeriesSnapshot_ExcludesSecrets(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("includes diagnostic details and excludes qBittorrent secrets", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "deadbeef-series",
+				Name:     "Dark S01",
+				Category: "sonarr",
+				Size:     4096,
+				Progress: 0.75,
+			},
+			files: []TorrentFile{
+				{Name: "Dark S01/Dark S01E01.mkv", Size: 1000},
+				{Name: "Dark S01/Dark S01E03.mkv", Size: 1200},
+				{Name: "Dark S01/Dark S01E01.rus.mka", Size: 200},
+				{Name: "Dark S01/readme.txt", Size: 24},
+			},
+		}
+		svc := NewService(reader, testParser())
+		fixedNow := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+		svc.now = func() time.Time {
+			return fixedNow
+		}
+
+		snap, err := svc.BuildSeriesSnapshot(ctx, domain.SeriesAnalysisRequest{TorrentHash: "deadbeef-series"})
+		require.NoError(t, err)
+		require.Equal(t, fixedNow, snap.GeneratedAt)
+		require.Equal(t, "deadbeef-series", snap.TorrentHash)
+		require.Equal(t, "Dark S01", snap.TorrentName)
+		require.Equal(t, "sonarr", snap.Category)
+		require.Equal(t, domain.SeriesAnalysisStateConflicts, snap.State)
+		require.Len(t, snap.Files, 4)
+		require.Len(t, snap.Rules.Strategies, 3)
+		require.Equal(t, []string{".mkv", ".mp4"}, snap.Rules.Extensions.Video)
+		require.Equal(t, []string{".mka", ".ac3"}, snap.Rules.Extensions.Audio)
+		require.Equal(t, []string{".srt", ".ass"}, snap.Rules.Extensions.Subtitles)
+		require.Equal(t, "%t S%sE%e.%*", snap.Rules.ActivePattern)
+		require.Equal(t, "%t S%sE%e.%*", snap.Rules.MatchedPattern)
+		require.Equal(t, []int{2}, snap.MissingEpisodes)
+		require.NotEmpty(t, snap.Warnings)
+		require.NotEmpty(t, snap.Conflicts)
+
+		raw, err := json.Marshal(snap)
+		require.NoError(t, err)
+		body := string(raw)
+		require.Contains(t, body, "Dark S01/Dark S01E01.mkv")
+		require.Contains(t, body, "missing_episodes")
+		require.NotContains(t, body, "password")
+		require.NotContains(t, body, "username")
+		require.NotContains(t, body, "address")
+	})
+
+	t.Run("propagates error when AnalyzeSeries fails", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			downloadErr: domain.ErrAnalysisDownloadNotFound,
+		}
+		svc := NewService(reader, testParser())
+
+		_, err := svc.BuildSeriesSnapshot(ctx, domain.SeriesAnalysisRequest{TorrentHash: "missing"})
+		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 	})
 }
