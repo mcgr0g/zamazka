@@ -4,7 +4,7 @@
 
 `zamazka` — локальный инструмент обогащения загрузок qBittorrent для корректного распознавания сериалов, фильмов и аниме в Jellyfin (см. [product.md](product.md) и [glossary.md](glossary.md)). Продукт развивается по вертикальным пользовательским возможностям, разделённым на 14 спецификаций с явными границами ответственности.
 
-На текущий момент для всех 14 спецификаций подготовлены и утверждены постановки (`brief.md`) и требования (`requirements.md`). Пять спецификаций (`configuration` → `first-run` → `welcome` → `download-list` → `movie-analysis`) прошли полный цикл проектирования, планирования задач и реализации. Остальные 9 спецификаций ожидают этапа проектирования (`design.md`), планирования задач (`tasks.md`) и реализации в порядке зависимостей.
+На текущий момент для всех 14 спецификаций подготовлены и утверждены постановки (`brief.md`) и требования (`requirements.md`). Шесть спецификаций (`configuration` → `first-run` → `welcome` → `download-list` → `movie-analysis` → `series-analysis`) прошли полный цикл проектирования, планирования задач и реализации. Остальные 8 спецификаций ожидают этапа проектирования (`design.md`), планирования задач (`tasks.md`) и реализации в порядке зависимостей.
 
 ## Approach Decision
 
@@ -63,7 +63,7 @@
 - [x] welcome -- Серверный read-only Web UI-обзор версии приложения, действующих настроек и результата подключения без изменения конфигурации. Dependencies: configuration, first-run
 - [x] download-list -- Списки загрузок сериалов, фильмов и аниме из qBittorrent, выбор для анализа, статус очереди фоновой переупаковки с повтором и подтверждённое удаление необработанных загрузок. Dependencies: configuration, first-run, welcome
 - [x] movie-analysis -- Анализ загрузки фильма в потоке из трёх состояний без побочных эффектов, ручное уточнение сведений/паттерна и предпросмотр плана. Dependencies: configuration, download-list
-- [ ] series-analysis -- Анализ загрузки сериала (сезон, эпизоды, структура) в потоке из трёх состояний, ручное уточнение и предпросмотр плана. Dependencies: configuration, download-list, movie-analysis
+- [x] series-analysis -- Анализ загрузки сериала (сезон, эпизоды, структура) в потоке из трёх состояний, ручное уточнение и предпросмотр плана. Dependencies: configuration, download-list, movie-analysis
 - [ ] anime-analysis -- Анализ сложной аниме-загрузки с картой сборки (видео, группы озвучки и субтитров, шрифты, `extra`, постер), выбором ролей и пересчётом плана. Dependencies: configuration, download-list, series-analysis
 - [ ] anime-processing -- Исполнение обработки аниме: `flat-rename` с изоляцией невыбранных подкаталогов через `.ignore` и фоновая переупаковка `mkvmerge` со шрифтами, UTF-8, тегом `zamazano` и поэпизодным повтором. Dependencies: configuration, first-run, anime-analysis
 - [ ] apply-processing -- Общий контур применения подтверждённого плана с проверкой отпечатка снимка, единым `DryRun`, синхронным/фоновым исполнением, записью истории и прямым повтором. Dependencies: configuration, first-run, movie-analysis, series-analysis, anime-analysis, anime-processing

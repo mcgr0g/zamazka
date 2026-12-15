@@ -74,3 +74,16 @@
   - _Requirements: 1.1, 2.5, 4.1, 6.4, 7.1, 7.5, 8.3_
 
 > Примечание: требования `3.1` и `3.2` помечены как `deprecated` в `requirements.md` и не включаются в задачи реализации.
+
+## Implementation Notes
+
+- **Вердикт `kiro-validate-impl` (2026-12-15): `GO`** (независимая проверка двумя субагентами: механические проверки + аудит требований, `design.md`, `screen-map.md`, границ слоёв и ворот `development.md`).
+- **Свежие доказательства проверок:**
+  - `mise run check` — PASS (код `0`: `fmt-check`, `vet`, `test-quiet` `-race`, `golangci-lint` 0 issues, `build` `./bin/zamazka`).
+  - Некешированный прогон `mise exec -- go test -race -count=1 ./internal/domain/... ./internal/mediaparse/... ./internal/usecase/seriesanalysis/... ./internal/usecase/movieanalysis/... ./internal/web/... ./cmd/zamazka/...` — PASS (все 6 пакетов).
+  - Runtime smoke: `./bin/zamazka --example-config` — PASS (код `0`); `TestRunServesSeriesAnalysisFromConfigAndQBittorrent` в `cmd/zamazka/main_test.go` — PASS.
+  - `grep` на `TBD|TODO|FIXME|HACK|XXX` и захардкоженные секреты по файлам фичи — CLEAN (`0` совпадений).
+- **Точки стыковки для следующих спецификаций (`Revalidation Triggers`):**
+  - При проектировании `apply-processing` заменить `MovieApplyHandler` и `SeriesApplyHandler` на единый контракт подтверждённого плана и отпечатка файлов (`ADR-001`).
+  - При проектировании `external-lookup` добавить кнопку «Подобрать название» рядом с полем названия на экране анализа сериала.
+  - При проектировании `anime-analysis` сохранить маршрутизацию `type=anime` в `/analysis` и переиспользовать `internal/mediaparse/media_files.go` и `cmd/zamazka/analysis_adapter.go`.
