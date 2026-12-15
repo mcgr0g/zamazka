@@ -200,16 +200,16 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 	svc := &fakeMovieAnalysisService{
 		analyzeFn: func(_ context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
 			if req.TorrentHash == "unavail" {
-				return domain.MovieAnalysisResult{}, domain.ErrMovieQBittorrentUnavailable
+				return domain.MovieAnalysisResult{}, domain.ErrAnalysisQBittorrentUnavailable
 			}
 			if req.TorrentHash == "missing" {
-				return domain.MovieAnalysisResult{}, fmt.Errorf("wrapped: %w", domain.ErrMovieDownloadNotFound)
+				return domain.MovieAnalysisResult{}, fmt.Errorf("wrapped: %w", domain.ErrAnalysisDownloadNotFound)
 			}
 			if req.ManualSubmitted && strings.TrimSpace(req.Pattern) == "" {
-				return domain.MovieAnalysisResult{}, domain.ErrMovieEmptyPattern
+				return domain.MovieAnalysisResult{}, domain.ErrAnalysisEmptyPattern
 			}
 			if len(req.SelectedMainFiles) > 1 {
-				return domain.MovieAnalysisResult{}, domain.ErrMovieMultipleMainVideos
+				return domain.MovieAnalysisResult{}, domain.ErrAnalysisMultipleMainVideos
 			}
 			return domain.MovieAnalysisResult{
 				State:           domain.MovieAnalysisStateSuccess,

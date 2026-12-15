@@ -63,32 +63,32 @@ func TestService_AnalyzeMovie_ConnectionAndNotFoundErrors(t *testing.T) {
 
 	ctx := context.Background()
 
-	t.Run("nil reader returns domain.ErrMovieQBittorrentUnavailable", func(t *testing.T) {
+	t.Run("nil reader returns domain.ErrAnalysisQBittorrentUnavailable", func(t *testing.T) {
 		t.Parallel()
 
 		svc := NewService(nil, testParser())
 		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "abc"})
-		require.ErrorIs(t, err, domain.ErrMovieQBittorrentUnavailable)
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 		require.Nil(t, res.Plan)
 	})
 
 	t.Run("reader unavailable error propagates without plan", func(t *testing.T) {
 		t.Parallel()
 
-		reader := &fakeTorrentReader{downloadErr: domain.ErrMovieQBittorrentUnavailable}
+		reader := &fakeTorrentReader{downloadErr: domain.ErrAnalysisQBittorrentUnavailable}
 		svc := NewService(reader, testParser())
 		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "abc"})
-		require.ErrorIs(t, err, domain.ErrMovieQBittorrentUnavailable)
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 		require.Nil(t, res.Plan)
 	})
 
 	t.Run("download not found error propagates", func(t *testing.T) {
 		t.Parallel()
 
-		reader := &fakeTorrentReader{downloadErr: domain.ErrMovieDownloadNotFound}
+		reader := &fakeTorrentReader{downloadErr: domain.ErrAnalysisDownloadNotFound}
 		svc := NewService(reader, testParser())
 		_, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "missing"})
-		require.ErrorIs(t, err, domain.ErrMovieDownloadNotFound)
+		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 	})
 }
 
@@ -229,7 +229,7 @@ func TestService_AnalyzeMovie_ManualRecalculationAndConflictSelection(t *testing
 			ManualSubmitted: true,
 			Pattern:         "   ",
 		})
-		require.ErrorIs(t, err, domain.ErrMovieEmptyPattern)
+		require.ErrorIs(t, err, domain.ErrAnalysisEmptyPattern)
 	})
 
 	t.Run("rejects multiple main videos", func(t *testing.T) {
@@ -241,7 +241,7 @@ func TestService_AnalyzeMovie_ManualRecalculationAndConflictSelection(t *testing
 			Pattern:           "%t - %y - %v",
 			SelectedMainFiles: []string{"a.mkv", "b.mkv"},
 		})
-		require.ErrorIs(t, err, domain.ErrMovieMultipleMainVideos)
+		require.ErrorIs(t, err, domain.ErrAnalysisMultipleMainVideos)
 	})
 
 	t.Run("skips all videos when __none__ is selected", func(t *testing.T) {

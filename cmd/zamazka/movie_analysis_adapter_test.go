@@ -43,9 +43,9 @@ func TestQBMovieAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 
 		adapter := newQBMovieAnalysisAdapter(nil, "radarr")
 		_, err := adapter.GetDownload(ctx, "h1")
-		require.ErrorIs(t, err, domain.ErrMovieQBittorrentUnavailable)
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 		_, err = adapter.GetFiles(ctx, "h1")
-		require.ErrorIs(t, err, domain.ErrMovieQBittorrentUnavailable)
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 	})
 
 	t.Run("auth and connection errors map to ErrQBittorrentUnavailable", func(t *testing.T) {
@@ -57,7 +57,7 @@ func TestQBMovieAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 			},
 		}, "radarr")
 		_, err := authAdapter.GetDownload(ctx, "h1")
-		require.ErrorIs(t, err, domain.ErrMovieQBittorrentUnavailable)
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 
 		connAdapter := newQBMovieAnalysisAdapter(&fakeQBMovieClient{
 			downloadsFn: func(context.Context, string) ([]qbtypes.Download, error) {
@@ -65,7 +65,7 @@ func TestQBMovieAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 			},
 		}, "radarr")
 		_, err = connAdapter.GetDownload(ctx, "h1")
-		require.ErrorIs(t, err, domain.ErrMovieQBittorrentUnavailable)
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 	})
 
 	t.Run("missing hash returns ErrDownloadNotFound", func(t *testing.T) {
@@ -75,7 +75,7 @@ func TestQBMovieAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 			downloads: []qbtypes.Download{{Hash: "other", Name: "Other", Category: "radarr"}},
 		}, "radarr")
 		_, err := adapter.GetDownload(ctx, "missing")
-		require.ErrorIs(t, err, domain.ErrMovieDownloadNotFound)
+		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 	})
 
 	t.Run("finds matching download and files", func(t *testing.T) {

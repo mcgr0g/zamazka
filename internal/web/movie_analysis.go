@@ -248,7 +248,7 @@ func (h *appHandler) renderMovieAnalysisError(w http.ResponseWriter, r *http.Req
 	msg := "Не удалось подключиться к qBittorrent для анализа фильма. Проверьте доступность клиента и повторите попытку."
 	canRetry := true
 
-	if errors.Is(err, domain.ErrMovieDownloadNotFound) {
+	if errors.Is(err, domain.ErrAnalysisDownloadNotFound) {
 		status = http.StatusNotFound
 		msg = "Выбранная загрузка больше не найдена в qBittorrent. Вернитесь к списку загрузок и обновите его."
 		canRetry = false
@@ -449,9 +449,9 @@ func buildMovieAnalysisRequestFromPost(r *http.Request, hash string) domain.Movi
 
 func movieValidationMessage(err error) string {
 	switch {
-	case errors.Is(err, domain.ErrMovieEmptyPattern):
+	case errors.Is(err, domain.ErrAnalysisEmptyPattern):
 		return "Паттерн имён файлов не может быть пустым. Укажите паттерн с плейсхолдерами и повторите пересчёт."
-	case errors.Is(err, domain.ErrMovieMultipleMainVideos):
+	case errors.Is(err, domain.ErrAnalysisMultipleMainVideos):
 		return "Нельзя выбрать более одного основного видеофайла. Оставьте роль «Основной» только у одного файла."
 	default:
 		return ""
