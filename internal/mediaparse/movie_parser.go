@@ -1,24 +1,8 @@
 package mediaparse
 
 import (
-	"path"
 	"strings"
 )
-
-// ParseStrategy описывает одно правило разбора имени фильма из конфигурации.
-type ParseStrategy struct {
-	Name          string
-	HasRootFolder bool
-	FolderPattern string
-	FilePattern   string
-}
-
-// MediaExtensions задаёт списки расширений для классификации файлов раздачи.
-type MediaExtensions struct {
-	Video     []string
-	Audio     []string
-	Subtitles []string
-}
 
 // MovieFileClassification содержит результат разделения файлов раздачи по типам.
 type MovieFileClassification struct {
@@ -52,59 +36,30 @@ type MoviePlaceholderDoc struct {
 // MovieParser выполняет классификацию файлов фильма, разбор по стратегиям и форматирование имени Jellyfin.
 type MovieParser struct {
 	strategies []ParseStrategy
-	extensions MediaExtensions
-	videoExt   map[string]struct{}
-	audioExt   map[string]struct{}
-	subExt     map[string]struct{}
+	classifier mediaClassifier
 }
 
 // NewMovieParser создаёт парсер фильмов на основе чистых стратегий и расширений без зависимости от config.
 func NewMovieParser(strategies []ParseStrategy, ext MediaExtensions) *MovieParser {
-	copiedStrategies := make([]ParseStrategy, len(strategies))
-	copy(copiedStrategies, strategies)
-
-	normExt := MediaExtensions{
-		Video:     normalizeExtensionSlice(ext.Video),
-		Audio:     normalizeExtensionSlice(ext.Audio),
-		Subtitles: normalizeExtensionSlice(ext.Subtitles),
-	}
-
 	return &MovieParser{
-		strategies: copiedStrategies,
-		extensions: normExt,
-		videoExt:   toExtensionSet(normExt.Video),
-		audioExt:   toExtensionSet(normExt.Audio),
-		subExt:     toExtensionSet(normExt.Subtitles),
+		strategies: copyStrategies(strategies),
+		classifier: newMediaClassifier(ext),
 	}
 }
 
 // Strategies возвращает копию настроенных стратегий разбора фильма.
 func (p *MovieParser) Strategies() []ParseStrategy {
-	out := make([]ParseStrategy, len(p.strategies))
-	copy(out, p.strategies)
-	return out
+	return copyStrategies(p.strategies)
 }
 
 // Extensions возвращает копию настроенных расширений медиафайлов.
 func (p *MovieParser) Extensions() MediaExtensions {
-	return MediaExtensions{
-		Video:     append([]string(nil), p.extensions.Video...),
-		Audio:     append([]string(nil), p.extensions.Audio...),
-		Subtitles: append([]string(nil), p.extensions.Subtitles...),
-	}
+	return p.classifier.extensionsCopy()
 }
 
 // DefaultMoviePattern возвращает паттерн первой настроенной стратегии или безопасный шаблон по умолчанию.
 func (p *MovieParser) DefaultMoviePattern() string {
-	for _, st := range p.strategies {
-		if pat := strings.TrimSpace(st.FilePattern); pat != "" {
-			return pat
-		}
-		if pat := strings.TrimSpace(st.FolderPattern); pat != "" {
-			return pat
-		}
-	}
-	return "%t (%y)"
+	return defaultPattern(p.strategies, "%t (%y)")
 }
 
 // SupportedMoviePlaceholders возвращает список поддерживаемых плейсхолдеров для паттерна фильма.
@@ -119,24 +74,12 @@ func SupportedMoviePlaceholders() []MoviePlaceholderDoc {
 
 // ClassifyMovieFiles разделяет пути раздачи на видеофайлы, вспомогательные медиа и игнорируемые немедийные файлы.
 func (p *MovieParser) ClassifyMovieFiles(paths []string) MovieFileClassification {
-	var res MovieFileClassification
-	for _, rawPath := range paths {
-		ext := normalizedPathExt(rawPath)
-		if _, ok := p.videoExt[ext]; ok {
-			res.VideoFiles = append(res.VideoFiles, rawPath)
-			continue
-		}
-		if _, ok := p.audioExt[ext]; ok {
-			res.AuxiliaryMedia = append(res.AuxiliaryMedia, rawPath)
-			continue
-		}
-		if _, ok := p.subExt[ext]; ok {
-			res.AuxiliaryMedia = append(res.AuxiliaryMedia, rawPath)
-			continue
-		}
-		res.NonMediaFiles = append(res.NonMediaFiles, rawPath)
+	classified := p.classifier.classify(paths)
+	return MovieFileClassification{
+		VideoFiles:     classified.VideoFiles,
+		AuxiliaryMedia: classified.AuxiliaryMedia,
+		NonMediaFiles:  classified.NonMediaFiles,
 	}
-	return res
 }
 
 // ParseMovieWithStrategies проверяет стратегии в порядке приоритета и применяет первую совпавшую ко всем видеофайлам.
@@ -272,70 +215,4 @@ func matchVideoWithStrategy(filePath string, st ParseStrategy) (MovieVideoMatch,
 		Year:    strings.TrimSpace(year),
 		Version: cleanExtractedField(version),
 	}, true
-}
-
-func cleanExtractedField(raw string) string {
-	replaced := strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(raw)
-	return strings.Join(strings.Fields(replaced), " ")
-}
-
-func splitRootFolder(rawPath string) (root string, directChild bool) {
-	slashPath := strings.ReplaceAll(rawPath, "\\", "/")
-	slashPath = strings.TrimPrefix(slashPath, "./")
-	slashPath = strings.Trim(slashPath, "/")
-	parts := strings.Split(slashPath, "/")
-	if len(parts) < 2 {
-		return "", false
-	}
-	return parts[0], len(parts) == 2
-}
-
-func baseNameWithoutExt(rawPath string) string {
-	slashPath := strings.ReplaceAll(rawPath, "\\", "/")
-	base := path.Base(slashPath)
-	ext := path.Ext(base)
-	if ext == "" {
-		return base
-	}
-	return strings.TrimSuffix(base, ext)
-}
-
-func normalizedPathExt(rawPath string) string {
-	slashPath := strings.ReplaceAll(rawPath, "\\", "/")
-	base := path.Base(slashPath)
-	return strings.ToLower(path.Ext(base))
-}
-
-func normalizeExtensionSlice(exts []string) []string {
-	out := make([]string, 0, len(exts))
-	for _, ext := range exts {
-		if norm := normalizeExt(ext); norm != "" {
-			out = append(out, norm)
-		}
-	}
-	return out
-}
-
-func normalizeExt(ext string) string {
-	clean := strings.ToLower(strings.TrimSpace(ext))
-	if clean == "" {
-		return ""
-	}
-	if !strings.HasPrefix(clean, ".") {
-		return "." + clean
-	}
-	return clean
-}
-
-func toExtensionSet(exts []string) map[string]struct{} {
-	set := make(map[string]struct{}, len(exts))
-	for _, ext := range exts {
-		set[ext] = struct{}{}
-	}
-	return set
-}
-
-func sanitizeNameComponent(val string) string {
-	replaced := strings.NewReplacer("/", " ", "\\", " ").Replace(val)
-	return strings.Join(strings.Fields(replaced), " ")
 }
