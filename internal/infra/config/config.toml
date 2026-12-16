@@ -106,3 +106,7 @@ has_root_folder = true
 folder_pattern = "%t TV-%s"
 file_pattern = "%* %e.%*"
 # Пример совпадения: Kusuriya no Hitorigoto TV-2 / Kusuriya no Hitorigoto TV-2 01.mkv
+
+[anime_parser.extras]
+directories = ["extra", "extras", "bonus", "bonuses", "special", "specials", "ncop", "nced", "creditless"]
+markers = ["ncop", "nced", "nc avant", "nc b-part", "creditless", "textless", "clean op", "clean ed", "clean opening", "clean ending"]

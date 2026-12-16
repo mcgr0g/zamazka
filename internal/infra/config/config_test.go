@@ -97,3 +97,97 @@ func TestLoadLeavesHistoryDirectoryAbsent(t *testing.T) {
 		t.Fatalf("history directory must remain absent after Load: stat error = %v", err)
 	}
 }
+
+func TestLoadAnimeParserExtras(t *testing.T) {
+	sourceEnvironment(t)
+
+	wantDefaultDirs := []string{
+		"extra", "extras", "bonus", "bonuses", "special", "specials",
+		"ncop", "nced", "creditless",
+	}
+	wantDefaultMarkers := []string{
+		"ncop", "nced", "nc avant", "nc b-part", "creditless", "textless",
+		"clean op", "clean ed", "clean opening", "clean ending",
+	}
+
+	for _, tc := range []struct {
+		name        string
+		toml        string
+		embedded    bool
+		wantHas     bool
+		wantDirs    []string
+		wantMarkers []string
+	}{
+		{
+			name:        "embedded_defaults",
+			embedded:    true,
+			wantHas:     true,
+			wantDirs:    wantDefaultDirs,
+			wantMarkers: wantDefaultMarkers,
+		},
+		{
+			name:    "absent_section_backward_compatible",
+			toml:    validationConfig,
+			wantHas: false,
+		},
+		{
+			name:    "explicit_empty_lists_preserved",
+			toml:    validationConfig + "\n[anime_parser.extras]\ndirectories = []\nmarkers = []\n",
+			wantHas: true,
+		},
+		{
+			name:    "explicit_empty_table_preserved",
+			toml:    validationConfig + "\n[anime_parser.extras]\n",
+			wantHas: true,
+		},
+		{
+			name:        "explicit_custom_values_without_merging_defaults",
+			toml:        validationConfig + "\n[anime_parser.extras]\ndirectories = [\"omake\"]\nmarkers = [\"tokuten\", \"pv\"]\n",
+			wantHas:     true,
+			wantDirs:    []string{"omake"},
+			wantMarkers: []string{"tokuten", "pv"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertAnimeExtrasLoad(t, tc.toml, tc.embedded, tc.wantHas, tc.wantDirs, tc.wantMarkers)
+		})
+	}
+
+	t.Run("invalid_extras_type_reports_decode_key", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig+"\n[anime_parser.extras]\ndirectories = {bad = \"private-bad-extras-7391\"}\n")
+		cfg, err := load(dir, absent, absent)
+		_ = requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: "anime_parser.extras.directories[0]",
+		}, "private-bad-extras-7391")
+	})
+}
+
+func assertAnimeExtrasLoad(t *testing.T, toml string, embedded, wantHas bool, wantDirs, wantMarkers []string) {
+	t.Helper()
+	dir, absent := t.TempDir(), t.TempDir()
+	if !embedded {
+		writeSource(t, dir, toml)
+	}
+	cfg, err := load(dir, absent, absent)
+	if err != nil || cfg == nil {
+		t.Fatalf("config must load: %v", err)
+	}
+	if cfg.Anime.HasExtras != wantHas {
+		t.Fatalf("HasExtras = %t, want %t", cfg.Anime.HasExtras, wantHas)
+	}
+	if len(wantDirs) == 0 {
+		if len(cfg.Anime.Extras.Directories) != 0 {
+			t.Fatalf("directories = %#v, want empty", cfg.Anime.Extras.Directories)
+		}
+	} else if !reflect.DeepEqual(cfg.Anime.Extras.Directories, wantDirs) {
+		t.Fatalf("directories = %#v, want %#v", cfg.Anime.Extras.Directories, wantDirs)
+	}
+	if len(wantMarkers) == 0 {
+		if len(cfg.Anime.Extras.Markers) != 0 {
+			t.Fatalf("markers = %#v, want empty", cfg.Anime.Extras.Markers)
+		}
+	} else if !reflect.DeepEqual(cfg.Anime.Extras.Markers, wantMarkers) {
+		t.Fatalf("markers = %#v, want %#v", cfg.Anime.Extras.Markers, wantMarkers)
+	}
+}

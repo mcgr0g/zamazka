@@ -27,7 +27,7 @@ type Config struct {
 	Extensions      ExtensionConfig   `mapstructure:"name_parser"`   // Секция [name_parser.extensions]
 	Serial          ParserConfig      `mapstructure:"serial_parser"` // Секция [[serial_parser.strategies]]
 	Kino            ParserConfig      `mapstructure:"kino_parser"`   // Секция [[kino_parser.strategies]]
-	Anime           ParserConfig      `mapstructure:"anime_parser"`  // Секция [[anime_parser.strategies]]
+	Anime           AnimeParserConfig `mapstructure:"anime_parser"`  // Секции [[anime_parser.strategies]] и [anime_parser.extras]
 	Logging         LoggingConfig
 	AnimeProcessing AnimeProcessingConfig
 	Redownload      RedownloadConfig
@@ -80,6 +80,19 @@ type ExtensionsList struct {
 
 type ParserConfig struct {
 	Strategies []Strategy `mapstructure:"strategies"`
+}
+
+// AnimeParserConfig содержит стратегии разбора аниме и опциональные правила бонусов extra.
+type AnimeParserConfig struct {
+	Strategies []Strategy        `mapstructure:"strategies"`
+	Extras     AnimeExtrasConfig `mapstructure:"extras"`
+	HasExtras  bool
+}
+
+// AnimeExtrasConfig задаёт перечни каталогов и маркеров бонусных материалов extra.
+type AnimeExtrasConfig struct {
+	Directories []string `mapstructure:"directories"`
+	Markers     []string `mapstructure:"markers"`
 }
 type Strategy struct {
 	Name          string `mapstructure:"name"`
@@ -141,6 +154,7 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 	if unmarshalErr := unmarshalConfig(v, source, &cfg); unmarshalErr != nil {
 		return nil, unmarshalErr
 	}
+	cfg.Anime.HasExtras = v.IsSet("anime_parser.extras")
 	if cfg.QBittorrent.Timeout, err = decodeDuration(v, source, "qbittorrent.timeout"); err != nil {
 		return nil, err
 	}

@@ -70,7 +70,7 @@ func TestAnimePipeline_GroupingAllTracks(t *testing.T) {
 
 	// 2. Инициализируем минимальный тестовый конфиг стратегий
 	cfg := &config.Config{
-		Anime: config.ParserConfig{
+		Anime: config.AnimeParserConfig{
 			Strategies: []config.Strategy{
 				{
 					Name:          "Многопапочный релиз аниме",
