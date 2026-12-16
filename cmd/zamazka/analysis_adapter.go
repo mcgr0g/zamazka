@@ -8,6 +8,7 @@ import (
 
 	"zamazka/internal/domain"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
+	"zamazka/internal/usecase/animeanalysis"
 	"zamazka/internal/usecase/movieanalysis"
 	"zamazka/internal/usecase/seriesanalysis"
 )
@@ -75,6 +76,23 @@ func mapQBAnalysisError(err error) error {
 	return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, err)
 }
 
+func mapAnalysisFiles[T any](
+	ctx context.Context,
+	base qbAnalysisClient,
+	hash string,
+	mapFn func(qbtypes.File) T,
+) ([]T, error) {
+	raw, err := base.getFiles(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]T, 0, len(raw))
+	for _, f := range raw {
+		files = append(files, mapFn(f))
+	}
+	return files, nil
+}
+
 type qbMovieAnalysisAdapter struct {
 	base qbAnalysisClient
 }
@@ -99,18 +117,12 @@ func (a *qbMovieAnalysisAdapter) GetDownload(ctx context.Context, hash string) (
 }
 
 func (a *qbMovieAnalysisAdapter) GetFiles(ctx context.Context, hash string) ([]movieanalysis.TorrentFile, error) {
-	raw, err := a.base.getFiles(ctx, hash)
-	if err != nil {
-		return nil, err
-	}
-	files := make([]movieanalysis.TorrentFile, 0, len(raw))
-	for _, f := range raw {
-		files = append(files, movieanalysis.TorrentFile{
+	return mapAnalysisFiles(ctx, a.base, hash, func(f qbtypes.File) movieanalysis.TorrentFile {
+		return movieanalysis.TorrentFile{
 			Name: f.Name,
 			Size: f.Size,
-		})
-	}
-	return files, nil
+		}
+	})
 }
 
 type qbSeriesAnalysisAdapter struct {
@@ -139,16 +151,46 @@ func (a *qbSeriesAnalysisAdapter) GetDownload(ctx context.Context, hash string) 
 }
 
 func (a *qbSeriesAnalysisAdapter) GetFiles(ctx context.Context, hash string) ([]seriesanalysis.TorrentFile, error) {
-	raw, err := a.base.getFiles(ctx, hash)
-	if err != nil {
-		return nil, err
-	}
-	files := make([]seriesanalysis.TorrentFile, 0, len(raw))
-	for _, f := range raw {
-		files = append(files, seriesanalysis.TorrentFile{
+	return mapAnalysisFiles(ctx, a.base, hash, func(f qbtypes.File) seriesanalysis.TorrentFile {
+		return seriesanalysis.TorrentFile{
 			Name: f.Name,
 			Size: f.Size,
-		})
+		}
+	})
+}
+
+// qbAnimeAnalysisAdapter адаптирует общий read-only клиент торрентов к контракту анализа сложного аниме.
+type qbAnimeAnalysisAdapter struct {
+	base qbAnalysisClient
+}
+
+// newQBAnimeAnalysisAdapter создаёт read-only адаптер чтения аниме-раздач для настроенной категории.
+func newQBAnimeAnalysisAdapter(client qbtypes.Client, animeCategory string) animeanalysis.TorrentReader {
+	return &qbAnimeAnalysisAdapter{
+		base: newQBAnalysisClient(client, animeCategory),
 	}
-	return files, nil
+}
+
+func (a *qbAnimeAnalysisAdapter) GetDownload(ctx context.Context, hash string) (animeanalysis.TorrentDownload, error) {
+	d, err := a.base.getDownload(ctx, hash)
+	if err != nil {
+		return animeanalysis.TorrentDownload{}, err
+	}
+	return animeanalysis.TorrentDownload{
+		Hash:     d.Hash,
+		Name:     d.Name,
+		Category: d.Category,
+		Size:     d.Size,
+		Progress: d.Progress,
+		State:    d.State,
+	}, nil
+}
+
+func (a *qbAnimeAnalysisAdapter) GetFiles(ctx context.Context, hash string) ([]animeanalysis.TorrentFile, error) {
+	return mapAnalysisFiles(ctx, a.base, hash, func(f qbtypes.File) animeanalysis.TorrentFile {
+		return animeanalysis.TorrentFile{
+			Name: f.Name,
+			Size: f.Size,
+		}
+	})
 }

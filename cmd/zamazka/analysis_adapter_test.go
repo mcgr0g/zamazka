@@ -9,6 +9,7 @@ import (
 
 	"zamazka/internal/domain"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
+	"zamazka/internal/usecase/animeanalysis"
 	"zamazka/internal/usecase/movieanalysis"
 	"zamazka/internal/usecase/seriesanalysis"
 )
@@ -22,6 +23,22 @@ type fakeQBAnalysisClient struct {
 	filesErr      error
 	lastCategory  string
 	lastFilesHash string
+	mutations     []string
+}
+
+func (f *fakeQBAnalysisClient) Delete(_ context.Context, hash string, _ bool) error {
+	f.mutations = append(f.mutations, "Delete:"+hash)
+	return nil
+}
+
+func (f *fakeQBAnalysisClient) RenameFile(_ context.Context, hash, oldPath, newPath string) error {
+	f.mutations = append(f.mutations, "RenameFile:"+hash+":"+oldPath+"->"+newPath)
+	return nil
+}
+
+func (f *fakeQBAnalysisClient) SetCategory(_ context.Context, hash, category string) error {
+	f.mutations = append(f.mutations, "SetCategory:"+hash+":"+category)
+	return nil
 }
 
 func (f *fakeQBAnalysisClient) GetDownloads(ctx context.Context, category string) ([]qbtypes.Download, error) {
@@ -48,7 +65,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 
 	ctx := context.Background()
 
-	t.Run("nil client returns ErrAnalysisQBittorrentUnavailable for movie and series", func(t *testing.T) {
+	t.Run("nil client returns ErrAnalysisQBittorrentUnavailable for movie, series, and anime", func(t *testing.T) {
 		t.Parallel()
 
 		movieAdapter := newQBMovieAnalysisAdapter(nil, "radarr")
@@ -61,6 +78,12 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 		_, err = seriesAdapter.GetDownload(ctx, "h2")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 		_, err = seriesAdapter.GetFiles(ctx, "h2")
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
+
+		animeAdapter := newQBAnimeAnalysisAdapter(nil, "ani-raw")
+		_, err = animeAdapter.GetDownload(ctx, "h3")
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
+		_, err = animeAdapter.GetFiles(ctx, "h3")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 	})
 
@@ -101,6 +124,19 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 				require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 				_, err = seriesAdapter.GetFiles(ctx, "h2")
 				require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
+
+				animeClient := &fakeQBAnalysisClient{
+					downloadsFn: func(context.Context, string) ([]qbtypes.Download, error) {
+						return nil, tc.err
+					},
+					filesErr: tc.err,
+				}
+				animeAdapter := newQBAnimeAnalysisAdapter(animeClient, "ani-raw")
+				_, err = animeAdapter.GetDownload(ctx, "h3")
+				require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
+				_, err = animeAdapter.GetFiles(ctx, "h3")
+				require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
+				require.Empty(t, animeClient.mutations)
 			})
 		}
 	})
@@ -125,6 +161,17 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 		_, err = seriesAdapter.GetFiles(ctx, "missing")
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
+
+		animeClient := &fakeQBAnalysisClient{
+			downloads: []qbtypes.Download{{Hash: "other", Name: "Other", Category: "ani-raw"}},
+			filesErr:  errors.New("API error 404: Not Found"),
+		}
+		animeAdapter := newQBAnimeAnalysisAdapter(animeClient, "ani-raw")
+		_, err = animeAdapter.GetDownload(ctx, "missing")
+		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
+		_, err = animeAdapter.GetFiles(ctx, "missing")
+		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
+		require.Empty(t, animeClient.mutations)
 	})
 }
 
@@ -196,5 +243,49 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 			{Name: "Frieren/01.mkv", Size: 2048},
 			{Name: "Frieren/02.mkv", Size: 2048},
 		}, files)
+	})
+
+	t.Run("anime adapter finds matching download in configured category and files without mutations", func(t *testing.T) {
+		t.Parallel()
+
+		client := &fakeQBAnalysisClient{
+			downloads: []qbtypes.Download{
+				{Hash: "other", Name: "Other Anime", Category: "ani-raw"},
+				{
+					Hash:     "a1",
+					Name:     "Dungeon Meshi",
+					Category: "ani-raw",
+					Size:     8192,
+					Progress: 0.5,
+					State:    "downloading",
+				},
+			},
+			files: []qbtypes.File{
+				{Name: "Dungeon Meshi/01.mkv", Size: 4096},
+				{Name: "Dungeon Meshi/Rus Sub/01.ass", Size: 128},
+			},
+		}
+		adapter := newQBAnimeAnalysisAdapter(client, " ani-raw ")
+
+		dl, err := adapter.GetDownload(ctx, " a1 ")
+		require.NoError(t, err)
+		require.Equal(t, "ani-raw", client.lastCategory)
+		require.Equal(t, animeanalysis.TorrentDownload{
+			Hash:     "a1",
+			Name:     "Dungeon Meshi",
+			Category: "ani-raw",
+			Size:     8192,
+			Progress: 0.5,
+			State:    "downloading",
+		}, dl)
+
+		files, err := adapter.GetFiles(ctx, " a1 ")
+		require.NoError(t, err)
+		require.Equal(t, "a1", client.lastFilesHash)
+		require.Equal(t, []animeanalysis.TorrentFile{
+			{Name: "Dungeon Meshi/01.mkv", Size: 4096},
+			{Name: "Dungeon Meshi/Rus Sub/01.ass", Size: 128},
+		}, files)
+		require.Empty(t, client.mutations)
 	})
 }
