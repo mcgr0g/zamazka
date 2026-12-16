@@ -16,8 +16,10 @@ import (
 	"zamazka/internal/infra/db"
 	"zamazka/internal/infra/qbittorrent"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
+	"zamazka/internal/infra/remuxer"
 	"zamazka/internal/logger"
 	"zamazka/internal/mediaparse"
+	"zamazka/internal/usecase/animeanalysis"
 	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/movieanalysis"
 	"zamazka/internal/usecase/seriesanalysis"
@@ -173,11 +175,22 @@ func run(ctx context.Context) error {
 		newQBSeriesAnalysisAdapter(connection.Client, cfg.QBittorrent.CategorySeriesPending),
 		newSeriesParserFromConfig(cfg),
 	)
+	animeAnalysisSvc := animeanalysis.NewService(
+		newQBAnimeAnalysisAdapter(connection.Client, cfg.QBittorrent.CategoryAnimePending),
+		repo,
+		remuxer.NewMKVChecker(),
+		newAnimeParserFromConfig(cfg),
+		animeanalysis.Options{
+			DefaultStrategy: cfg.AnimeProcessing.Strategy,
+		},
+		logger.New("animeanalysis"),
+	)
 	return runWebServer(ctx, cfg.Web, web.Dependencies{
 		Overview:       info,
 		Downloads:      downloadsSvc,
 		MovieAnalysis:  movieAnalysisSvc,
 		SeriesAnalysis: seriesAnalysisSvc,
+		AnimeAnalysis:  animeAnalysisSvc,
 		Logger:         logger.New("web"),
 	}, appLogger)
 }
@@ -214,6 +227,21 @@ func newSeriesParserFromConfig(cfg *config.Config) *mediaparse.SeriesParser {
 	return mediaparse.NewSeriesParser(
 		mapParseStrategies(cfg.Serial.Strategies),
 		mapMediaExtensions(cfg.Extensions),
+	)
+}
+
+func newAnimeParserFromConfig(cfg *config.Config) *mediaparse.AnimeParser {
+	extras := mediaparse.DefaultAnimeExtrasRules()
+	if cfg.Anime.HasExtras {
+		extras = mediaparse.AnimeExtrasRules{
+			Directories: cfg.Anime.Extras.Directories,
+			Markers:     cfg.Anime.Extras.Markers,
+		}
+	}
+	return mediaparse.NewAnimeParser(
+		mapParseStrategies(cfg.Anime.Strategies),
+		mapMediaExtensions(cfg.Extensions),
+		extras,
 	)
 }
 

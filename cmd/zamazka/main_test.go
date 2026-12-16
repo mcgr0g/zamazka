@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,7 +24,9 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/require"
 
+	"zamazka/internal/domain"
 	"zamazka/internal/infra/config"
+	"zamazka/internal/mediaparse"
 	"zamazka/internal/usecase/environment"
 	"zamazka/internal/web"
 )
@@ -100,6 +104,7 @@ const (
 	testGracefulTimeout    = 500 * time.Millisecond
 	testShortShutdownLimit = 50 * time.Millisecond
 	testQBLoginPath        = "/api/v2/auth/login"
+	testTorrentsFilesPath  = "/api/v2/torrents/files"
 )
 
 type syncLogBuffer struct {
@@ -519,7 +524,7 @@ func TestRunServesSeriesAnalysisFromConfigAndQBittorrent(t *testing.T) {
 			require.Equal(t, "sonarr", r.URL.Query().Get("category"))
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `[{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","size":2048,"progress":1,"state":"uploading"}]`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/torrents/files":
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsFilesPath:
 			require.Equal(t, "serieshash1", r.URL.Query().Get("hash"))
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `[{"name":"Stranger.Things.S05E01.1080p.mkv","size":1024},{"name":"Stranger.Things.S05E02.1080p.mkv","size":1024}]`)
@@ -545,6 +550,236 @@ func TestRunServesSeriesAnalysisFromConfigAndQBittorrent(t *testing.T) {
 	require.True(t, strings.HasPrefix(headers.Get("Content-Type"), "text/html"))
 	require.Contains(t, body, "Stranger Things - S05E01.mkv")
 	require.Contains(t, body, "Stranger Things - S05E02.mkv")
+
+	cancel()
+	require.NoError(t, waitFinished())
+}
+
+func postHTTPForm(t *testing.T, targetURL string, form url.Values) (status int, body string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, targetURL, strings.NewReader(form.Encode()))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := (&http.Client{Timeout: testReadyTimeout}).Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	rawBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(rawBody)
+}
+
+func TestNewAnimeParserFromConfigExtrasFallbackAndExplicitEmpty(t *testing.T) {
+	t.Run("falls back to default extras rules when extras section is absent", func(t *testing.T) {
+		cfg := &config.Config{
+			Extensions: config.ExtensionConfig{
+				Extensions: config.ExtensionsList{
+					Video:     []string{"mkv"},
+					Audio:     []string{"mka"},
+					Subtitles: []string{"ass"},
+				},
+			},
+			Anime: config.AnimeParserConfig{
+				Strategies: []config.Strategy{
+					{
+						Name:          "test-strategy",
+						HasRootFolder: true,
+						FolderPattern: "%t TV-%s",
+						FilePattern:   "%* S%s ep.%e%*",
+					},
+				},
+				HasExtras: false,
+			},
+		}
+
+		parser := newAnimeParserFromConfig(cfg)
+		require.Equal(t, mediaparse.DefaultAnimeExtrasRules(), parser.ExtrasRules())
+		require.Len(t, parser.Strategies(), 1)
+		require.Equal(t, []string{".mkv"}, parser.Extensions().Video)
+	})
+
+	t.Run("preserves explicit empty extras lists when extras section is present", func(t *testing.T) {
+		cfg := &config.Config{
+			Anime: config.AnimeParserConfig{
+				HasExtras: true,
+				Extras: config.AnimeExtrasConfig{
+					Directories: []string{},
+					Markers:     []string{},
+				},
+			},
+		}
+
+		parser := newAnimeParserFromConfig(cfg)
+		require.Empty(t, parser.ExtrasRules().Directories)
+		require.Empty(t, parser.ExtrasRules().Markers)
+	})
+
+	t.Run("uses configured custom extras rules when present", func(t *testing.T) {
+		cfg := &config.Config{
+			Anime: config.AnimeParserConfig{
+				HasExtras: true,
+				Extras: config.AnimeExtrasConfig{
+					Directories: []string{"Specials"},
+					Markers:     []string{"PV"},
+				},
+			},
+		}
+
+		parser := newAnimeParserFromConfig(cfg)
+		require.Equal(t, mediaparse.AnimeExtrasRules{
+			Directories: []string{"specials"},
+			Markers:     []string{"pv"},
+		}, parser.ExtrasRules())
+	})
+}
+
+func TestRunServesAnimeAnalysisFromConfigAndQBittorrent(t *testing.T) {
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == testQBLoginPath:
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath:
+			cat := r.URL.Query().Get("category")
+			w.Header().Set("Content-Type", "application/json")
+			switch cat {
+			case "ani-raw":
+				_, _ = io.WriteString(w, `[{"hash":"animehash1","name":"One Punch Man TV-2","category":"ani-raw","size":4096,"progress":1,"state":"uploading"}]`)
+			case "radarr":
+				_, _ = io.WriteString(w, `[{"hash":"moviehash1","name":"Dune (2021).mkv","category":"radarr","size":2048,"progress":1,"state":"uploading"}]`)
+			case "sonarr":
+				_, _ = io.WriteString(w, `[{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","size":2048,"progress":1,"state":"uploading"}]`)
+			default:
+				_, _ = io.WriteString(w, `[]`)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsFilesPath:
+			hash := r.URL.Query().Get("hash")
+			w.Header().Set("Content-Type", "application/json")
+			switch hash {
+			case "animehash1":
+				_, _ = io.WriteString(w, `[
+					{"name":"One Punch Man TV-2/One Punch Man S2 ep.01.mkv","size":1024},
+					{"name":"One Punch Man TV-2/One Punch Man S2 ep.02.mkv","size":1024},
+					{"name":"One Punch Man TV-2/RUS Sound/[SHIZA Project]/One Punch Man S2 ep.01.mka","size":256},
+					{"name":"One Punch Man TV-2/RUS Sound/[SHIZA Project]/One Punch Man S2 ep.02.mka","size":256},
+					{"name":"One Punch Man TV-2/RUS Subs/[AniDub]/One Punch Man S2 ep.01.ass","size":64},
+					{"name":"One Punch Man TV-2/RUS Subs/[AniDub]/One Punch Man S2 ep.02.ass","size":64},
+					{"name":"One Punch Man TV-2/Bonus/NCOP.mkv","size":512},
+					{"name":"One Punch Man TV-2/poster.jpg","size":128}
+				]`)
+			case "moviehash1":
+				_, _ = io.WriteString(w, `[{"name":"Dune (2021).mkv","size":2048}]`)
+			case "serieshash1":
+				_, _ = io.WriteString(w, `[{"name":"Stranger.Things.S05E01.1080p.mkv","size":2048}]`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer qbServer.Close()
+
+	fixture := newCLIConfigFixture(t, qbServer.URL, false)
+	// Strip [anime_parser.extras] to verify runtime fallback to mediaparse.DefaultAnimeExtrasRules.
+	withoutExtras := strings.Replace(
+		string(fixture.contents),
+		"[anime_parser.extras]\ndirectories = [\"extra\", \"extras\", \"bonus\", \"bonuses\", \"special\", \"specials\", \"ncop\", \"nced\", \"creditless\"]\nmarkers = [\"ncop\", \"nced\", \"nc avant\", \"nc b-part\", \"creditless\", \"textless\", \"clean op\", \"clean ed\", \"clean opening\", \"clean ending\"]",
+		"",
+		1,
+	)
+	require.NotEqual(t, string(fixture.contents), withoutExtras)
+	require.NoError(t, os.WriteFile(fixture.path, []byte(withoutExtras), 0600))
+
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d/zamazka", port)
+
+	// Overview, downloads list, movie and series routes keep working alongside wired anime analysis.
+	overviewStatus, _, _ := fetchHTTPText(t, baseURL+"/")
+	require.Equal(t, http.StatusOK, overviewStatus)
+
+	movieStatus, _, movieBody := fetchHTTPText(t, baseURL+"/analysis?type=kino&hash=moviehash1")
+	require.Equal(t, http.StatusOK, movieStatus)
+	require.Contains(t, movieBody, "Dune (2021).mkv")
+
+	seriesStatus, _, seriesBody := fetchHTTPText(t, baseURL+"/analysis?type=serial&hash=serieshash1")
+	require.Equal(t, http.StatusOK, seriesStatus)
+	require.Contains(t, seriesBody, "Stranger Things - S05E01.mkv")
+
+	dlStatus, _, dlBody := fetchHTTPText(t, baseURL+"/downloads?type=anime")
+	require.Equal(t, http.StatusOK, dlStatus)
+	dlDoc, err := goquery.NewDocumentFromReader(strings.NewReader(dlBody))
+	require.NoError(t, err)
+	analyzeHref, ok := dlDoc.Find(`a[href*="type=anime"][href*="hash=animehash1"]`).Attr("href")
+	require.True(t, ok)
+	require.Equal(t, "/zamazka/analysis?hash=animehash1&type=anime", analyzeHref)
+
+	// GET /analysis?type=anime&hash=animehash1 renders success state using default extras fallback.
+	getStatus, getHeaders, getBody := fetchHTTPText(t, baseURL+"/analysis?type=anime&hash=animehash1")
+	require.Equal(t, http.StatusOK, getStatus)
+	require.True(t, strings.HasPrefix(getHeaders.Get("Content-Type"), "text/html"))
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(getBody))
+	require.NoError(t, err)
+	require.Equal(t, 1, doc.Find(`[data-state="success"]`).Length())
+	require.Contains(t, getBody, "One Punch Man - S02E01.mkv")
+	require.Contains(t, getBody, "One Punch Man - S02E02.mkv")
+	require.Contains(t, getBody, "SHIZA Project")
+	require.Contains(t, getBody, "AniDub")
+	require.Contains(t, getBody, "NCOP.mkv")
+	require.Contains(t, getBody, "poster.jpg")
+
+	// POST /analysis recalculates with manual overrides.
+	postForm := url.Values{
+		"type":                  {"anime"},
+		"hash":                  {"animehash1"},
+		"pattern":               {"%* S%s ep.%e%*"},
+		"title":                 {"Custom Punch"},
+		"season":                {"3"},
+		"voice_group_name_0":    {"SHIZA Project"},
+		"voice_group_enabled_0": {"1"},
+		"voice_group_order_0":   {"1"},
+		"sub_group_name_0":      {"AniDub"},
+		"sub_group_enabled_0":   {"1"},
+		"sub_group_order_0":     {"1"},
+	}
+	postStatus, postBody := postHTTPForm(t, baseURL+"/analysis", postForm)
+	require.Equal(t, http.StatusOK, postStatus)
+	require.Contains(t, postBody, "Custom Punch - S03E01.mkv")
+	require.Contains(t, postBody, "Custom Punch - S03E02.mkv")
+
+	// GET /analysis/snapshot returns sanitized JSON including fallback extras rules and no secrets.
+	snapStatus, snapHeaders, snapBody := fetchHTTPText(t, baseURL+"/analysis/snapshot?type=anime&hash=animehash1")
+	require.Equal(t, http.StatusOK, snapStatus)
+	require.True(t, strings.HasPrefix(snapHeaders.Get("Content-Type"), "application/json"))
+	assertCLINoSecrets(t, snapBody, nil, cliEnvPassword, cliFilePassword, "cli-test-user")
+	var snap domain.AnimeDiagnosticSnapshot
+	require.NoError(t, json.Unmarshal([]byte(snapBody), &snap))
+	require.Equal(t, "animehash1", snap.TorrentHash)
+	require.Equal(t, domain.AnimeAnalysisStateSuccess, snap.State)
+	require.Contains(t, snap.Rules.Extras.Markers, "ncop")
+	require.Contains(t, snap.ExtraFiles, "One Punch Man TV-2/Bonus/NCOP.mkv")
+
+	// POST /analysis/apply returns 501 Not Implemented until anime-processing is wired.
+	applyForm := url.Values{
+		"type":                  {"anime"},
+		"hash":                  {"animehash1"},
+		"dry_run":               {"1"},
+		"manual":                {"0"},
+		"pattern":               {"%* S%s ep.%e%*"},
+		"title":                 {"One Punch Man"},
+		"season":                {"2"},
+		"voice_group_name_0":    {"SHIZA Project"},
+		"voice_group_enabled_0": {"1"},
+		"voice_group_order_0":   {"1"},
+		"sub_group_name_0":      {"AniDub"},
+		"sub_group_enabled_0":   {"1"},
+		"sub_group_order_0":     {"1"},
+	}
+	applyStatus, _ := postHTTPForm(t, baseURL+"/analysis/apply", applyForm)
+	require.Equal(t, http.StatusNotImplemented, applyStatus)
 
 	cancel()
 	require.NoError(t, waitFinished())
