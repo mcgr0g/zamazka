@@ -100,3 +100,15 @@
   - Прогнать форматирование, статический анализ, полный набор тестов с детектором гонок, линтер и сборку бинарника после интеграции, убедившись в отсутствии регрессий по всей кодовой базе.
   - Наблюдаемый результат: полная проверка репозитория (`mise run check`) и некешированные тесты затронутых пакетов завершаются с кодом `0` без предупреждений.
   - _Requirements: 1.1, 2.3, 2.6, 2.7, 3.2, 4.1, 6.4, 7.4, 8.3, 9.1_
+
+## Implementation Notes
+
+- **Вердикт `kiro-validate-impl` (2026-12-16): `GO`** (независимая проверка двумя субагентами: механические проверки и smoke-запуск + сквозной аудит требований `1.1–9.4`, `design.md`, `screen-map.md`, границ слоёв и ворот `development.md`).
+- **Свежие доказательства проверок:**
+  - `mise run check` — PASS (код `0`: `fmt-check`, `vet`, `test-quiet` `-race`, `golangci-lint` 0 issues, `build` `./bin/zamazka`).
+  - Некешированный прогон `mise exec -- go test -race -count=1 ./...` — PASS (все 15 пакетов с тестами).
+  - Runtime smoke: `./bin/zamazka --example-config` — PASS (код `0`); `TestRunServesAnimeAnalysisFromConfigAndQBittorrent` в `cmd/zamazka/main_test.go` — PASS.
+  - `grep` на `TBD|TODO|FIXME|HACK|XXX` и захардкоженные секреты по файлам фичи — CLEAN.
+- **Точки стыковки для следующих спецификаций (`Revalidation Triggers`):**
+  - При проектировании `anime-processing` и `apply-processing`: согласовать изменения `domain.AnimeEnrichmentPlan`, `domain.AnimeCompletedEpisodeRecord` и формата записи `anime_remux_episodes` (включая проверку `BuildEpisodeFingerprint`), а также заменить временные `*ApplyHandler` на общий контракт версионированного плана и отпечатка (`ADR-001`).
+  - При проектировании `external-lookup`: добавить кнопку «Подобрать название» рядом с полем названия на экране анализа аниме.
