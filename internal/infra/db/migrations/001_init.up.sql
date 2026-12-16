@@ -63,3 +63,20 @@ CREATE TABLE anime (
 
 CREATE INDEX idx_anime_hash ON anime(torrent_hash);
 CREATE INDEX idx_anime_orphaned_path ON anime(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог для переиспользования старой стратегии
+
+CREATE TABLE anime_remux_episodes (
+    torrent_hash TEXT NOT NULL,
+    episode_number INTEGER NOT NULL,
+    target_name TEXT NOT NULL,
+    target_file_path TEXT NOT NULL,
+    video_path TEXT NOT NULL,
+    audio_paths_json TEXT NOT NULL DEFAULT '[]',
+    subtitle_paths_json TEXT NOT NULL DEFAULT '[]',
+    font_paths_json TEXT NOT NULL DEFAULT '[]',
+    build_fingerprint TEXT NOT NULL,
+    file_size INTEGER NOT NULL DEFAULT 0,
+    completed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (torrent_hash, episode_number)
+);
+
+CREATE INDEX idx_anime_remux_episodes_hash ON anime_remux_episodes(torrent_hash);

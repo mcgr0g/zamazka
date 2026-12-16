@@ -375,3 +375,87 @@ func (r *Repository) DeletePendingByHash(ctx context.Context, contentType domain
 	}
 	return nil
 }
+
+// GetIncompleteRemux возвращает read-only контрольную точку незавершённой или сбойной переупаковки аниме.
+func (r *Repository) GetIncompleteRemux(ctx context.Context, hash string) (*domain.AnimeRemuxCheckpoint, error) {
+	animeQuery := `SELECT processing_status, target_path
+		FROM anime
+		WHERE torrent_hash = ? AND strategy = 'remux' AND (processing_status IN ('failed', 'processing') OR applied = 0)`
+
+	var status string
+	var targetPath sql.NullString
+	err := r.store.QueryRowContext(ctx, animeQuery, hash).Scan(&status, &targetPath)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to fetch incomplete remux anime: %w", err)
+	}
+
+	episodesQuery := `SELECT episode_number, target_name, target_file_path, video_path,
+		audio_paths_json, subtitle_paths_json, font_paths_json, build_fingerprint, file_size
+		FROM anime_remux_episodes
+		WHERE torrent_hash = ?
+		ORDER BY episode_number ASC`
+
+	rows, err := r.store.QueryContext(ctx, episodesQuery, hash)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list completed remux episodes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var episodes []domain.AnimeCompletedEpisodeRecord
+	for rows.Next() {
+		var ep domain.AnimeCompletedEpisodeRecord
+		var audioJSON, subtitleJSON, fontJSON string
+		if err := rows.Scan(
+			&ep.EpisodeNumber,
+			&ep.TargetName,
+			&ep.TargetFilePath,
+			&ep.VideoPath,
+			&audioJSON,
+			&subtitleJSON,
+			&fontJSON,
+			&ep.BuildFingerprint,
+			&ep.FileSize,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan completed remux episode: %w", err)
+		}
+		if err := unmarshalRemuxEpisodePaths(ep.EpisodeNumber, audioJSON, subtitleJSON, fontJSON, &ep); err != nil {
+			return nil, err
+		}
+		episodes = append(episodes, ep)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate completed remux episodes: %w", err)
+	}
+
+	if len(episodes) == 0 {
+		return nil, nil
+	}
+
+	return &domain.AnimeRemuxCheckpoint{
+		TorrentHash:       hash,
+		ProcessingStatus:  domain.AnimeProcessingStatus(status),
+		TargetPath:        targetPath.String,
+		CompletedEpisodes: episodes,
+	}, nil
+}
+
+func unmarshalRemuxEpisodePaths(episodeNumber int, audioJSON, subtitleJSON, fontJSON string, ep *domain.AnimeCompletedEpisodeRecord) error {
+	targets := []struct {
+		name string
+		raw  string
+		dest *[]string
+	}{
+		{name: "audio_paths_json", raw: audioJSON, dest: &ep.AudioPaths},
+		{name: "subtitle_paths_json", raw: subtitleJSON, dest: &ep.SubtitlePaths},
+		{name: "font_paths_json", raw: fontJSON, dest: &ep.FontPaths},
+	}
+	for _, target := range targets {
+		if err := json.Unmarshal([]byte(target.raw), target.dest); err != nil {
+			return fmt.Errorf("failed to unmarshal %s for episode %d: %w", target.name, episodeNumber, err)
+		}
+	}
+	return nil
+}

@@ -8,7 +8,7 @@
 
 ## Абстракция таблиц
 
-Физическое разделение истории на таблицы `serial`, `kino` и `anime` инкапсулируется в инфраструктурном пакете `internal/infra/db`. Прикладной слой (`internal/usecase`) работает с доменными сущностями (`domain.Serial`, `domain.Kino`, `domain.Anime`) через потребительский интерфейс репозитория (например, `processor.MediaRepository`), не зная деталей SQL-схемы и имён таблиц. Это предотвращает циклические зависимости и позволяет менять раскладку хранения без переписывания сценариев.
+Физическое разделение истории на таблицы `serial`, `kino`, `anime` и `anime_remux_episodes` инкапсулируется в инфраструктурном пакете `internal/infra/db`. Прикладной слой (`internal/usecase`) работает с доменными сущностями (`domain.Serial`, `domain.Kino`, `domain.Anime`, `domain.AnimeRemuxCheckpoint`) через потребительский интерфейс репозитория (например, `processor.MediaRepository`, `animeanalysis.RemuxHistoryReader`), не зная деталей SQL-схемы и имён таблиц. Это предотвращает циклические зависимости и позволяет менять раскладку хранения без переписывания сценариев.
 
 ## Таблицы и индексы
 
@@ -17,8 +17,9 @@
 | `serial` | `id`, `torrent_hash` (UNIQUE), `title`, `detected_base`, `detected_parts`, `custom_pattern`, `poster_url`, `mode`, `applied`, `orphaned`, `save_path`, `created_at`, `updated_at` | `idx_serial_applied_title`, `idx_serial_torrent_hash`, `idx_serial_orphaned` (`WHERE orphaned = 1`), `idx_serial_orphaned_path` (`WHERE orphaned = 0`) |
 | `kino` | `id`, `torrent_hash` (UNIQUE), `title`, `year`, `detected_base`, `detected_parts`, `poster_url`, `mode`, `applied`, `orphaned`, `save_path`, `created_at`, `updated_at` | `idx_kino_applied_title`, `idx_kino_torrent_hash`, `idx_kino_orphaned` (`WHERE orphaned = 1`), `idx_kino_orphaned_path` (`WHERE orphaned = 0`) |
 | `anime` | `id`, `torrent_hash` (UNIQUE), `title`, `season`, `detected_base`, `detected_parts`, `strategy`, `mode`, `processing_status`, `processing_error`, `applied`, `orphaned`, `save_path`, `target_path`, `voice_preference`, `subs_preference`, `created_at`, `updated_at` | `idx_anime_hash`, `idx_anime_orphaned_path` (`WHERE orphaned = 0`) |
+| `anime_remux_episodes` | `torrent_hash`, `episode_number`, `target_name`, `target_file_path`, `video_path`, `audio_paths_json`, `subtitle_paths_json`, `font_paths_json`, `build_fingerprint`, `file_size`, `completed_at` (PK `(torrent_hash, episode_number)`) | `idx_anime_remux_episodes_hash` |
 
-Хеш загрузки (`torrent_hash`) уникален в каждой таблице. `detected_parts` хранится как плоский JSON-массив строк в текстовом поле и сериализуется/десериализуется репозиторием. Ограничения `CHECK` контролируют допустимые значения `mode` (`auto`, `manual`), `strategy` (`remux`, `flat_rename`) и `processing_status` (`idle`, `processing`, `completed`, `failed`).
+Хеш загрузки (`torrent_hash`) уникален в основных таблицах `serial`, `kino` и `anime`, а в `anime_remux_episodes` составной первичный ключ `(torrent_hash, episode_number)` фиксирует контрольную точку каждого завершённого эпизода переупаковки. Поля `detected_parts`, `audio_paths_json`, `subtitle_paths_json` и `font_paths_json` хранятся как плоские JSON-массивы строк в текстовом поле и сериализуются/десериализуются репозиторием. Ограничения `CHECK` контролируют допустимые значения `mode` (`auto`, `manual`), `strategy` (`remux`, `flat_rename`) и `processing_status` (`idle`, `processing`, `completed`, `failed`).
 
 ## Семантика ключевых полей
 
@@ -34,6 +35,7 @@
 - **`processing_error`** (`anime`): текст причины последнего сбоя фоновой переупаковки (по умолчанию пустая строка).
 - **`target_path`** (`anime`): каталог готовых файлов `remux` (по актуальным требованиям [anime-processing](../specs/anime-processing/requirements.md) определяется по пути целевой категории qBittorrent).
 - **`season`, `voice_preference`, `subs_preference`** (`anime`): унаследованные поля, помеченные в `001_init.up.sql` к удалению/пересмотру. Одиночные строковые поля `voice_preference` и `subs_preference` не позволяют сохранить упорядоченный список нескольких выбранных групп озвучки и субтитров, требуемый в [anime-analysis](../specs/anime-analysis/requirements.md), [anime-processing](../specs/anime-processing/requirements.md) и [redownload](../specs/redownload/requirements.md); при проектировании этих спецификаций они подлежат замене на структуру упорядоченного списка групп.
+- **`anime_remux_episodes`** (`target_name`, `target_file_path`, `video_path`, `audio_paths_json`, `subtitle_paths_json`, `font_paths_json`, `build_fingerprint`, `file_size`, `completed_at`): контрольные точки завершённых эпизодов переупаковки для определения готовности к переиспользованию при повторном анализе сбойного или незавершённого `remux` (`GetIncompleteRemux`); `build_fingerprint` фиксирует детерминированный отпечаток сборки, а `target_file_path` и `file_size` используются для проверки целостности готового MKV на диске.
 
 ## Флаг `orphaned` в основных таблицах
 

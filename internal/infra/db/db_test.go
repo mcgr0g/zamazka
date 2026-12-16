@@ -13,6 +13,10 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/stretchr/testify/require"
+
+	"zamazka/internal/domain"
 )
 
 func TestNewPreparesHistory(t *testing.T) {
@@ -330,4 +334,220 @@ func prepareDeleteJournalSQLite(t *testing.T, dir string) string {
 		t.Fatal(chmodErr)
 	}
 	return path
+}
+
+func TestNewInitializesAnimeRemuxEpisodesTable(t *testing.T) {
+	store, err := New(t.TempDir(), slog.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	var tableCount int
+	err = store.QueryRowContext(t.Context(),
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'anime_remux_episodes'",
+	).Scan(&tableCount)
+	require.NoError(t, err)
+	require.Equal(t, 1, tableCount)
+
+	var indexCount int
+	err = store.QueryRowContext(t.Context(),
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_anime_remux_episodes_hash'",
+	).Scan(&indexCount)
+	require.NoError(t, err)
+	require.Equal(t, 1, indexCount)
+
+	_, err = store.ExecContext(t.Context(), `INSERT INTO anime_remux_episodes (
+		torrent_hash, episode_number, target_name, target_file_path, video_path, build_fingerprint
+	) VALUES ('h-init', 1, 'Show - S01E01.mkv', '/media/Show - S01E01.mkv', 'ep01.mkv', 'fp-1')`)
+	require.NoError(t, err)
+
+	var audioJSON, subJSON, fontJSON, completedAt string
+	var fileSize int64
+	err = store.QueryRowContext(t.Context(), `SELECT audio_paths_json, subtitle_paths_json, font_paths_json, file_size, completed_at
+		FROM anime_remux_episodes WHERE torrent_hash = 'h-init' AND episode_number = 1`).
+		Scan(&audioJSON, &subJSON, &fontJSON, &fileSize, &completedAt)
+	require.NoError(t, err)
+	require.Equal(t, "[]", audioJSON)
+	require.Equal(t, "[]", subJSON)
+	require.Equal(t, "[]", fontJSON)
+	require.Equal(t, int64(0), fileSize)
+	require.NotEmpty(t, completedAt)
+
+	_, err = store.ExecContext(t.Context(), `INSERT INTO anime_remux_episodes (
+		torrent_hash, episode_number, target_name, target_file_path, video_path, build_fingerprint
+	) VALUES ('h-init', 1, 'dup', '/media/dup.mkv', 'ep01.mkv', 'fp-dup')`)
+	require.Error(t, err)
+}
+
+func TestRepositoryGetIncompleteRemux(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-failed", TorrentHash: "h-failed", Title: "Frieren", Season: 1,
+		DetectedParts: []string{"01", "02"}, Strategy: string(domain.StrategyRemux), Mode: "manual",
+		ProcessingStatus: string(domain.StatusFailed), ProcessingError: "disk full",
+		Applied: false, SavePath: "/dl/frieren", TargetPath: "/media/Frieren/Season 01",
+	}))
+	// Insert episode 2 before episode 1 to verify deterministic ascending ordering.
+	_, err := repo.store.ExecContext(ctx, `INSERT INTO anime_remux_episodes (
+		torrent_hash, episode_number, target_name, target_file_path, video_path,
+		audio_paths_json, subtitle_paths_json, font_paths_json, build_fingerprint, file_size
+	) VALUES
+		('h-failed', 2, 'Frieren - S01E02.mkv', '/media/Frieren/Season 01/Frieren - S01E02.mkv', '02.mkv',
+		 '["RUS/02.mka"]', '["RUS/02.ass"]', '["Fonts/f1.ttf"]', 'fp-2', 2048),
+		('h-failed', 1, 'Frieren - S01E01.mkv', '/media/Frieren/Season 01/Frieren - S01E01.mkv', '01.mkv',
+		 '["RUS/01.mka","JAP/01.mka"]', '["RUS/01.ass"]', '[]', 'fp-1', 1024)`)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-proc", TorrentHash: "h-proc", Title: "Processing", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusProcessing), Applied: true, SavePath: "/dl/proc", TargetPath: "/media/Proc",
+	}))
+	_, err = repo.store.ExecContext(ctx, `INSERT INTO anime_remux_episodes (
+		torrent_hash, episode_number, target_name, target_file_path, video_path, build_fingerprint, file_size
+	) VALUES ('h-proc', 1, 'Proc - S01E01.mkv', '/media/Proc/Proc - S01E01.mkv', '01.mkv', 'fp-p1', 512)`)
+	require.NoError(t, err)
+
+	_, err = repo.store.ExecContext(ctx, `INSERT INTO anime (
+		id, torrent_hash, title, strategy, mode, processing_status, applied, save_path, target_path
+	) VALUES ('a-idle-null', 'h-idle-null', 'Idle Show', 'remux', 'auto', 'idle', 0, '/dl/idle', NULL)`)
+	require.NoError(t, err)
+	_, err = repo.store.ExecContext(ctx, `INSERT INTO anime_remux_episodes (
+		torrent_hash, episode_number, target_name, target_file_path, video_path, build_fingerprint, file_size
+	) VALUES ('h-idle-null', 1, 'Idle - S01E01.mkv', '/media/Idle/Idle - S01E01.mkv', '01.mkv', 'fp-i1', 256)`)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-completed", TorrentHash: "h-completed", Title: "Done", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusCompleted), Applied: true, SavePath: "/dl/done", TargetPath: "/media/Done",
+	}))
+	_, err = repo.store.ExecContext(ctx, `INSERT INTO anime_remux_episodes (
+		torrent_hash, episode_number, target_name, target_file_path, video_path, build_fingerprint, file_size
+	) VALUES ('h-completed', 1, 'Done - S01E01.mkv', '/media/Done/Done - S01E01.mkv', '01.mkv', 'fp-d1', 4096)`)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-flat", TorrentHash: "h-flat", Title: "Flat", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyFlatRename), Mode: "auto",
+		ProcessingStatus: string(domain.StatusFailed), Applied: false, SavePath: "/dl/flat",
+	}))
+	_, err = repo.store.ExecContext(ctx, `INSERT INTO anime_remux_episodes (
+		torrent_hash, episode_number, target_name, target_file_path, video_path, build_fingerprint, file_size
+	) VALUES ('h-flat', 1, 'Flat - S01E01.mkv', '/dl/flat/Flat - S01E01.mkv', '01.mkv', 'fp-f1', 100)`)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-empty-eps", TorrentHash: "h-empty-eps", Title: "No Episodes", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusFailed), Applied: false, SavePath: "/dl/noeps",
+	}))
+
+	cp, err := repo.GetIncompleteRemux(ctx, "h-failed")
+	require.NoError(t, err)
+	require.NotNil(t, cp)
+	require.Equal(t, "h-failed", cp.TorrentHash)
+	require.Equal(t, domain.StatusFailed, cp.ProcessingStatus)
+	require.Equal(t, "/media/Frieren/Season 01", cp.TargetPath)
+	require.Len(t, cp.CompletedEpisodes, 2)
+	require.Equal(t, domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber:    1,
+		TargetName:       "Frieren - S01E01.mkv",
+		TargetFilePath:   "/media/Frieren/Season 01/Frieren - S01E01.mkv",
+		VideoPath:        "01.mkv",
+		AudioPaths:       []string{"RUS/01.mka", "JAP/01.mka"},
+		SubtitlePaths:    []string{"RUS/01.ass"},
+		FontPaths:        []string{},
+		BuildFingerprint: "fp-1",
+		FileSize:         1024,
+	}, cp.CompletedEpisodes[0])
+	require.Equal(t, domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber:    2,
+		TargetName:       "Frieren - S01E02.mkv",
+		TargetFilePath:   "/media/Frieren/Season 01/Frieren - S01E02.mkv",
+		VideoPath:        "02.mkv",
+		AudioPaths:       []string{"RUS/02.mka"},
+		SubtitlePaths:    []string{"RUS/02.ass"},
+		FontPaths:        []string{"Fonts/f1.ttf"},
+		BuildFingerprint: "fp-2",
+		FileSize:         2048,
+	}, cp.CompletedEpisodes[1])
+
+	cpProc, err := repo.GetIncompleteRemux(ctx, "h-proc")
+	require.NoError(t, err)
+	require.NotNil(t, cpProc)
+	require.Equal(t, domain.StatusProcessing, cpProc.ProcessingStatus)
+	require.Len(t, cpProc.CompletedEpisodes, 1)
+
+	cpIdle, err := repo.GetIncompleteRemux(ctx, "h-idle-null")
+	require.NoError(t, err)
+	require.NotNil(t, cpIdle)
+	require.Equal(t, domain.AnimeProcessingStatus("idle"), cpIdle.ProcessingStatus)
+	require.Empty(t, cpIdle.TargetPath)
+	require.Len(t, cpIdle.CompletedEpisodes, 1)
+
+	for _, emptyHash := range []string{"h-completed", "h-flat", "h-empty-eps", "h-unknown"} {
+		emptyCP, getErr := repo.GetIncompleteRemux(ctx, emptyHash)
+		require.NoError(t, getErr, "hash %s", emptyHash)
+		require.Nil(t, emptyCP, "hash %s", emptyHash)
+	}
+}
+
+func TestRepositoryGetIncompleteRemuxReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	store, err := New(dir, slog.Default())
+	require.NoError(t, err)
+	repo := NewRepository(store, slog.Default())
+
+	require.NoError(t, repo.SaveAnime(t.Context(), &domain.Anime{
+		ID: "a-ro", TorrentHash: "h-ro", Title: "ReadOnly", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusFailed), Applied: false, SavePath: "/dl/ro", TargetPath: "/media/ro",
+	}))
+	_, err = store.ExecContext(t.Context(), `INSERT INTO anime_remux_episodes (
+		torrent_hash, episode_number, target_name, target_file_path, video_path, build_fingerprint, file_size
+	) VALUES ('h-ro', 1, 'RO - S01E01.mkv', '/media/ro/RO - S01E01.mkv', '01.mkv', 'fp-ro', 777)`)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	uri := url.URL{Scheme: "file", Path: filepath.Join(dir, "zamazka.db"), RawQuery: "mode=ro"}
+	roDB := openFixtureDB(t, uri.String())
+	roRepo := NewRepository(&Store{DB: roDB, logger: slog.Default()}, slog.Default())
+
+	cp, err := roRepo.GetIncompleteRemux(t.Context(), "h-ro")
+	require.NoError(t, err)
+	require.NotNil(t, cp)
+	require.Len(t, cp.CompletedEpisodes, 1)
+	require.Equal(t, int64(777), cp.CompletedEpisodes[0].FileSize)
+}
+
+func TestRepositoryGetIncompleteRemuxInvalidJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		column string
+	}{
+		{name: "audio_paths_json", column: "audio_paths_json"},
+		{name: "subtitle_paths_json", column: "subtitle_paths_json"},
+		{name: "font_paths_json", column: "font_paths_json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := openTestRepository(t)
+			ctx := t.Context()
+
+			require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+				ID: "a-bad", TorrentHash: "h-bad", Title: "BadJSON", Season: 1,
+				DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+				ProcessingStatus: string(domain.StatusFailed), Applied: false, SavePath: "/dl/bad",
+			}))
+			query := "INSERT INTO anime_remux_episodes (torrent_hash, episode_number, target_name, target_file_path, video_path, " +
+				tc.column + ", build_fingerprint) VALUES ('h-bad', 1, 'Bad - S01E01.mkv', '/media/Bad.mkv', '01.mkv', '{bad', 'fp')"
+			_, err := repo.store.ExecContext(ctx, query)
+			require.NoError(t, err)
+
+			cp, err := repo.GetIncompleteRemux(ctx, "h-bad")
+			require.Error(t, err)
+			require.Nil(t, cp)
+		})
+	}
 }
