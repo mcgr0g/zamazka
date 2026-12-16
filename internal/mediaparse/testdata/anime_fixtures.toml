@@ -1,0 +1,45 @@
+# ==============================================================================
+# ТЕСТ-КЕЙСЫ ДЛЯ АНИМЕ (МНОГОДОРОЖЕЧНЫЕ РЕЛИЗЫ С ВНЕШНИМ ЗВУКОМ/САБАМИ)
+# ==============================================================================
+
+[[fixtures]]
+name = "1. Многопапочный релиз One Punch Man S2 со спешлами"
+category = "anime"
+torrent_name = "One Punch Man TV-2"
+has_root_folder = true
+root_folder = "One Punch Man TV-2"
+files = [
+    # Видеофайлы в корне раздачи
+    "One Punch Man S2 ep.01 creditless OP ver.[BDRemux].mkv",
+    "One Punch Man S2 ep.01[BDRemux].mkv",
+    "One Punch Man S2 ep.02[BDRemux].mkv",
+    "One Punch Man S2 ep.03[BDRemux].mkv",
+    
+    # Внешние дорожки звука от AniPlague
+    "RUS Sound/[AniPlague]/One Punch Man S2 ep.01 creditless OP ver.[BDRemux].AniPlague.mka",
+    "RUS Sound/[AniPlague]/One Punch Man S2 ep.01[BDRemux].AniPlague.mka",
+    "RUS Sound/[AniPlague]/One Punch Man S2 ep.02[BDRemux].AniPlague.mka",
+    
+    # Внешние дорожки звука от SHIZA Project
+    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.01 creditless OP ver.[BDRemux].SHIZA Project.mka",
+    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.01[BDRemux].SHIZA Project.mka",
+    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.02[BDRemux].SHIZA Project.mka",
+    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.03[BDRemux].SHIZA Project.mka",
+    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.04[BDRemux].SHIZA Project.mka",
+    
+    # Внешние субтитры от Cafesubs
+    "RUS Subs/[Cafesubs]/One Punch Man S2 ep.01 creditless OP ver.[BDRemux].Cafesubs.ass",
+    "RUS Subs/[Cafesubs]/One Punch Man S2 ep.01[BDRemux].Cafesubs.ass",
+    "RUS Subs/[Cafesubs]/One Punch Man S2 ep.02[BDRemux].Cafesubs.ass",
+    "RUS Subs/[Cafesubs]/One Punch Man S2 ep.03[BDRemux].Cafesubs.ass",
+    
+    # Внешние субтитры от Crunchyroll
+    "RUS Subs/[Crunchyroll]/One Punch Man S2 ep.01 creditless OP ver.[BDRemux].Crunchyroll.ass",
+    "RUS Subs/[Crunchyroll]/One Punch Man S2 ep.01[BDRemux].Crunchyroll.ass"
+]
+[fixtures.expected]
+title = "One Punch Man"
+season = "2"
+episode = "01"
+# Примечание: Для аниме-теста мы будем проверять не просто одну строку, 
+# а способность алгоритма сгруппировать эти файлы по ключу "01" в единый AnimeEpisode.

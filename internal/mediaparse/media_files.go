@@ -2,6 +2,7 @@ package mediaparse
 
 import (
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -186,4 +187,16 @@ func toExtensionSet(exts []string) map[string]struct{} {
 func sanitizeNameComponent(val string) string {
 	replaced := strings.NewReplacer("/", " ", "\\", " ").Replace(val)
 	return strings.Join(strings.Fields(replaced), " ")
+}
+
+func parseNonNegativeInt(raw string) (int, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }

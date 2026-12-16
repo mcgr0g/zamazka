@@ -2,7 +2,6 @@ package mediaparse
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 )
 
@@ -226,16 +225,4 @@ func buildSeriesVideoMatch(filePath string, fileMeta, folderMeta map[string]stri
 	}
 
 	return match, true
-}
-
-func parseNonNegativeInt(raw string) (int, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return 0, false
-	}
-	n, err := strconv.Atoi(trimmed)
-	if err != nil || n < 0 {
-		return 0, false
-	}
-	return n, true
 }
