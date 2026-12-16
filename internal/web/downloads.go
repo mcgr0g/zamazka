@@ -206,6 +206,10 @@ func (h *appHandler) handleAnalysisHandoff(w http.ResponseWriter, r *http.Reques
 		h.handleSeriesAnalysisGet(w, r, hash)
 		return
 	}
+	if contentType == domain.CategoryAnime && h.animeAnalysis != nil {
+		h.handleAnimeAnalysisGet(w, r, hash)
+		return
+	}
 	h.dispatchNonMovieAnalysisHandoff(w, r, contentType, hash)
 }
 

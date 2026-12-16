@@ -47,15 +47,26 @@ type SeriesAnalysisService interface {
 // SeriesApplyHandler принимает подтверждённый план переименования сериала и признак пробного запуска (DryRun).
 type SeriesApplyHandler func(w http.ResponseWriter, r *http.Request, plan domain.SeriesRenamePlan, dryRun bool)
 
+// AnimeAnalysisService — минимальный потребительский интерфейс прикладного сервиса анализа сложного аниме.
+type AnimeAnalysisService interface {
+	AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error)
+	BuildAnimeSnapshot(ctx context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeDiagnosticSnapshot, error)
+}
+
+// AnimeApplyHandler принимает подтверждённый план обогащения аниме и признак пробного запуска (DryRun).
+type AnimeApplyHandler func(w http.ResponseWriter, r *http.Request, plan domain.AnimeEnrichmentPlan, dryRun bool)
+
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview           environment.Info
 	Downloads          DownloadsService
 	MovieAnalysis      MovieAnalysisService
 	SeriesAnalysis     SeriesAnalysisService
+	AnimeAnalysis      AnimeAnalysisService
 	AnalysisHandler    AnalysisHandler
 	MovieApplyHandler  MovieApplyHandler
 	SeriesApplyHandler SeriesApplyHandler
+	AnimeApplyHandler  AnimeApplyHandler
 	AnimeRetryHandler  AnimeRetryHandler
 	Logger             *slog.Logger
 }
@@ -75,9 +86,11 @@ type appHandler struct {
 	downloads          DownloadsService
 	movieAnalysis      MovieAnalysisService
 	seriesAnalysis     SeriesAnalysisService
+	animeAnalysis      AnimeAnalysisService
 	analysisHandler    AnalysisHandler
 	movieApplyHandler  MovieApplyHandler
 	seriesApplyHandler SeriesApplyHandler
+	animeApplyHandler  AnimeApplyHandler
 	animeRetryHandler  AnimeRetryHandler
 	logger             *slog.Logger
 	pages              *pageTemplates
@@ -152,9 +165,11 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		downloads:          deps.Downloads,
 		movieAnalysis:      deps.MovieAnalysis,
 		seriesAnalysis:     deps.SeriesAnalysis,
+		animeAnalysis:      deps.AnimeAnalysis,
 		analysisHandler:    deps.AnalysisHandler,
 		movieApplyHandler:  deps.MovieApplyHandler,
 		seriesApplyHandler: deps.SeriesApplyHandler,
+		animeApplyHandler:  deps.AnimeApplyHandler,
 		animeRetryHandler:  deps.AnimeRetryHandler,
 		logger:             log,
 		pages:              pages,
@@ -194,7 +209,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		mux.HandleFunc("POST "+retryPath, h.handleAnimeRetryHandoff)
 	}
 
-	if h.downloads != nil || h.movieAnalysis != nil || h.seriesAnalysis != nil {
+	if h.downloads != nil || h.movieAnalysis != nil || h.seriesAnalysis != nil || h.animeAnalysis != nil {
 		analysisPath := prefix + "/analysis"
 		snapshotPath := prefix + "/analysis/snapshot"
 		applyPath := prefix + "/analysis/apply"

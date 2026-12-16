@@ -2,12 +2,10 @@ package web
 
 import (
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"zamazka/internal/domain"
@@ -92,81 +90,6 @@ const (
 	noneSelectionValue = "__none__"
 )
 
-func (h *appHandler) handleAnalysisPost(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
-	if err := r.ParseForm(); err != nil {
-		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные формы анализа.")
-		return
-	}
-
-	contentType, ctErr := parseContentType(r.PostFormValue("type"), false)
-	hash := strings.TrimSpace(r.PostFormValue("hash"))
-	if ctErr != nil || hash == "" {
-		h.renderMovieAnalysisBadRequest(w, r, "Не указаны корректные параметры загрузки.")
-		return
-	}
-
-	switch contentType {
-	case domain.CategoryKino:
-		h.handleMovieAnalysisPost(w, r, hash)
-	case domain.CategorySerial:
-		if h.seriesAnalysis == nil {
-			h.dispatchNonMovieAnalysisHandoff(w, r, contentType, hash)
-			return
-		}
-		h.handleSeriesAnalysisPost(w, r, hash)
-	default:
-		h.dispatchNonMovieAnalysisHandoff(w, r, contentType, hash)
-	}
-}
-
-func (h *appHandler) handleAnalysisSnapshotGet(w http.ResponseWriter, r *http.Request) {
-	contentType, ctErr := parseContentType(r.URL.Query().Get("type"), false)
-	hash := strings.TrimSpace(r.URL.Query().Get("hash"))
-	if ctErr != nil || hash == "" {
-		h.renderMovieAnalysisBadRequest(w, r, "Не указан корректный идентификатор загрузки для снимка.")
-		return
-	}
-
-	switch contentType {
-	case domain.CategoryKino:
-		h.handleMovieSnapshotGet(w, r, hash)
-	case domain.CategorySerial:
-		h.handleSeriesSnapshotGet(w, r, hash)
-	default:
-		h.renderMovieAnalysisBadRequest(w, r, "Диагностический снимок не поддерживается для этого типа контента.")
-	}
-}
-
-func (h *appHandler) handleAnalysisApplyPost(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
-	if err := r.ParseForm(); err != nil {
-		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные подтверждения плана.")
-		return
-	}
-
-	rawType := strings.TrimSpace(r.PostFormValue("type"))
-	if rawType == "" {
-		h.handleMovieApplyPost(w, r)
-		return
-	}
-
-	contentType, ctErr := parseContentType(rawType, false)
-	if ctErr != nil {
-		h.renderMovieAnalysisBadRequest(w, r, "Неизвестный тип контента для применения плана.")
-		return
-	}
-
-	switch contentType {
-	case domain.CategoryKino:
-		h.handleMovieApplyPost(w, r)
-	case domain.CategorySerial:
-		h.handleSeriesApplyPost(w, r)
-	default:
-		h.renderMovieAnalysisBadRequest(w, r, "Применение плана не поддерживается для этого типа контента.")
-	}
-}
-
 func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Request, hash string) {
 	if h.movieAnalysis == nil {
 		h.renderMovieUnavailableHandoff(w, r)
@@ -204,25 +127,6 @@ func (h *appHandler) handleMovieSnapshotGet(w http.ResponseWriter, r *http.Reque
 	h.writeSnapshotJSON(w, r, hash, snap, "movie")
 }
 
-func (h *appHandler) writeSnapshotJSON(w http.ResponseWriter, r *http.Request, hash string, snap any, kind string) {
-	payload, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		h.logger.Error("failed to marshal diagnostic snapshot", "kind", kind, "err", err)
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-
-	filename := fmt.Sprintf("snapshot-%s.json", snapshotHashPrefix(hash))
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(payload)
-	}
-}
-
 func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request) {
 	hash := strings.TrimSpace(r.PostForm.Get("hash"))
 	mainFile := strings.TrimSpace(r.PostForm.Get("main_file"))
@@ -252,25 +156,16 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	headerTitle := "Применение плана"
-	heading := "Применение плана ещё не подключено"
-	message := "Подготовленный план переименования фильма передан корректно, но выполнение переименования будет подключено на этапе apply-processing."
-	if dryRun {
-		headerTitle = "Пробный запуск (DryRun)"
-		heading = "Пробный запуск ещё не подключён"
-		message = "Запрос пробного запуска (DryRun) по подготовленному плану передан корректно, но проверка без изменений будет подключена на этапе apply-processing."
-	}
-
-	data := handoffUnavailableViewData{
-		StylesheetURL: h.prefix + staticBulmaSuffix,
-		BackURL:       h.movieAnalysisURL(hash),
-		HeaderTitle:   headerTitle,
-		Heading:       heading,
-		Message:       message,
-		DetailLabel:   "Итоговое имя Jellyfin",
-		DetailValue:   plan.TargetName,
-	}
-	h.renderTemplate(w, r, http.StatusNotImplemented, h.pages.handoffUnavailable, data, "handoff_unavailable")
+	h.renderApplyUnavailableHandoff(
+		w,
+		r,
+		h.movieAnalysisURL(hash),
+		dryRun,
+		"Подготовленный план переименования фильма передан корректно, но выполнение переименования будет подключено на этапе apply-processing.",
+		"Запрос пробного запуска (DryRun) по подготовленному плану передан корректно, но проверка без изменений будет подключена на этапе apply-processing.",
+		"Итоговое имя Jellyfin",
+		plan.TargetName,
+	)
 }
 
 func (h *appHandler) renderMovieValidationError(w http.ResponseWriter, r *http.Request, req *domain.MovieAnalysisRequest, validationMsg string) {
@@ -536,13 +431,4 @@ func defaultMoviePlaceholders() []moviePlaceholderView {
 		{Token: "%v", Description: "Версия или издание"},
 		{Token: "%*", Description: "Прочий текст"},
 	}
-}
-
-func snapshotHashPrefix(hash string) string {
-	const maxPrefix = 8
-	clean := strings.TrimSpace(hash)
-	if len(clean) > maxPrefix {
-		return clean[:maxPrefix]
-	}
-	return clean
 }
