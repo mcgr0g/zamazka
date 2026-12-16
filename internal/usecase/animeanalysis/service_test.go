@@ -2,9 +2,13 @@ package animeanalysis
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -37,20 +41,34 @@ func (f *fakeTorrentReader) GetFiles(_ context.Context, hash string) ([]TorrentF
 }
 
 type fakeHistoryReader struct {
-	calls []string
+	checkpoint *domain.AnimeRemuxCheckpoint
+	err        error
+	calls      []string
 }
 
 func (f *fakeHistoryReader) GetIncompleteRemux(_ context.Context, hash string) (*domain.AnimeRemuxCheckpoint, error) {
 	f.calls = append(f.calls, "GetIncompleteRemux:"+hash)
-	return nil, nil
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.checkpoint, nil
 }
 
 type fakeArtifactChecker struct {
-	calls []string
+	statuses map[string]domain.RemuxFileStatus
+	errs     map[string]error
+	calls    []string
 }
 
-func (f *fakeArtifactChecker) CheckMKV(_ context.Context, path string, _ int64) (domain.RemuxFileStatus, error) {
+func (f *fakeArtifactChecker) CheckMKV(_ context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error) {
 	f.calls = append(f.calls, "CheckMKV:"+path)
+	if err := f.errs[path]; err != nil {
+		return "", err
+	}
+	if st, ok := f.statuses[path]; ok {
+		return st, nil
+	}
+	_ = expectedSize
 	return domain.RemuxFileMissing, nil
 }
 
@@ -615,5 +633,660 @@ func TestService_AnalyzeAnime_ConflictsCoverageContinuityAndDroppedElements(t *t
 		require.Equal(t, domain.AnimeAnalysisStateConflicts, res.State)
 		require.Nil(t, res.Plan)
 		require.NotEmpty(t, res.PlanUnavailableReason)
+	})
+}
+
+func TestService_AnalyzeAnime_ValidationErrors(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("manual recalculation with empty or whitespace pattern returns ErrAnalysisEmptyPattern before network calls", func(t *testing.T) {
+		t.Parallel()
+
+		for _, pattern := range []string{"", "   \t\n "} {
+			reader := &fakeTorrentReader{
+				download: TorrentDownload{Hash: "h1", Name: "Show TV-1", Progress: 1},
+			}
+			history := &fakeHistoryReader{}
+			svc := NewService(reader, history, nil, testAnimeParser(), Options{}, nil)
+
+			res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+				TorrentHash:     "h1",
+				ManualSubmitted: true,
+				Pattern:         pattern,
+				Title:           "Show",
+				Season:          "1",
+			})
+			require.ErrorIs(t, err, domain.ErrAnalysisEmptyPattern)
+			require.Nil(t, res.Plan)
+			require.Empty(t, reader.calls)
+			require.Empty(t, history.calls)
+		}
+	})
+
+	t.Run("multiple main videos selected for an episode returns ErrAnalysisMultipleMainVideos before network calls", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h1", Name: "Show TV-1", Progress: 1},
+		}
+		history := &fakeHistoryReader{}
+		svc := NewService(reader, history, nil, testAnimeParser(), Options{}, nil)
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash: "h1",
+			EpisodeSelections: []domain.AnimeEpisodeSelection{
+				{
+					EpisodeNumber: 1,
+					Videos: []domain.AnimeVideoSelection{
+						{Path: "Show S1 ep.01.a.mkv", Role: domain.AnimeVideoRoleMain},
+						{Path: "Show S1 ep.01.b.mkv", Role: domain.AnimeVideoRoleMain},
+					},
+				},
+			},
+		})
+		require.ErrorIs(t, err, domain.ErrAnalysisMultipleMainVideos)
+		require.Nil(t, res.Plan)
+		require.Empty(t, reader.calls)
+		require.Empty(t, history.calls)
+	})
+}
+
+func TestService_AnalyzeAnime_EpisodeConflictResolutionAndPartialAssembly(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("supports main, extra, and skip roles in conflict episodes and updates ExtraFiles and SkippedFiles", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-roles",
+				Name:     "Frieren TV-1",
+				Category: "ani-raw",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Frieren TV-1/Frieren S1 ep.01 720p.mkv", Size: 1000},
+				{Name: "Frieren TV-1/Frieren S1 ep.01 alt.mkv", Size: 2500},
+				{Name: "Frieren TV-1/Frieren S1 ep.01 recut.mkv", Size: 2000},
+				{Name: "Frieren TV-1/Frieren S1 ep.02.mkv", Size: 3000},
+				{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", Size: 100},
+				{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.02.mka", Size: 100},
+			},
+		}
+		svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyRemux})
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash: "h-roles",
+			EpisodeSelections: []domain.AnimeEpisodeSelection{
+				{
+					EpisodeNumber: 1,
+					Videos: []domain.AnimeVideoSelection{
+						{Path: "Frieren TV-1/Frieren S1 ep.01 720p.mkv", Role: domain.AnimeVideoRoleMain},
+						{Path: "Frieren TV-1/Frieren S1 ep.01 alt.mkv", Role: domain.AnimeVideoRoleExtra},
+						{Path: "Frieren TV-1/Frieren S1 ep.01 recut.mkv", Role: domain.AnimeVideoRoleSkip},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateConflicts, res.State)
+		require.Len(t, res.AllFiles, len(reader.files))
+
+		g1 := res.EpisodeGroups[0]
+		require.Equal(t, "Frieren TV-1/Frieren S1 ep.01 720p.mkv", g1.SelectedMain)
+		require.Equal(t, domain.AnimeVideoRoleMain, g1.VideoRoles["Frieren TV-1/Frieren S1 ep.01 720p.mkv"])
+		require.Equal(t, domain.AnimeVideoRoleExtra, g1.VideoRoles["Frieren TV-1/Frieren S1 ep.01 alt.mkv"])
+		require.Equal(t, domain.AnimeVideoRoleSkip, g1.VideoRoles["Frieren TV-1/Frieren S1 ep.01 recut.mkv"])
+
+		require.Len(t, res.ExtraFiles, 1)
+		require.Equal(t, "Frieren TV-1/Frieren S1 ep.01 alt.mkv", res.ExtraFiles[0].Path)
+		require.Equal(t, domain.AnimeFileRoleExtra, res.ExtraFiles[0].Role)
+
+		require.NotNil(t, res.Plan)
+		require.True(t, res.Plan.PartialAssembly)
+		require.Len(t, res.Plan.Episodes, 2)
+		require.Equal(t, "Frieren TV-1/Frieren S1 ep.01 720p.mkv", res.Plan.Episodes[0].VideoSourcePath)
+		require.Equal(t, []string{"Frieren TV-1/Frieren S1 ep.01 alt.mkv"}, res.Plan.ExtraFiles)
+		require.Equal(t, []string{"Frieren TV-1/Frieren S1 ep.01 recut.mkv"}, res.Plan.SkippedFiles)
+	})
+
+	t.Run("moving all videos of an episode to extra or skip moves its tracks to UnmatchedTracks and builds partial plan", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-skip-ep",
+				Name:     "Frieren TV-1",
+				Category: "ani-raw",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Frieren TV-1/Frieren S1 ep.01 a.mkv", Size: 1000},
+				{Name: "Frieren TV-1/Frieren S1 ep.01 b.mkv", Size: 2000},
+				{Name: "Frieren TV-1/Frieren S1 ep.02.mkv", Size: 2500},
+				{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", Size: 100},
+				{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.02.mka", Size: 100},
+			},
+		}
+		svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyFlatRename})
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash: "h-skip-ep",
+			EpisodeSelections: []domain.AnimeEpisodeSelection{
+				{
+					EpisodeNumber: 1,
+					Videos: []domain.AnimeVideoSelection{
+						{Path: "Frieren TV-1/Frieren S1 ep.01 a.mkv", Role: domain.AnimeVideoRoleExtra},
+						{Path: "Frieren TV-1/Frieren S1 ep.01 b.mkv", Role: domain.AnimeVideoRoleSkip},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateConflicts, res.State)
+		require.Empty(t, res.EpisodeGroups[0].SelectedMain)
+		require.Empty(t, res.EpisodeGroups[0].TargetName)
+		require.Len(t, res.UnmatchedTracks, 1)
+		require.Equal(t, "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", res.UnmatchedTracks[0].Path)
+		require.Len(t, res.ExtraFiles, 1)
+		require.Equal(t, "Frieren TV-1/Frieren S1 ep.01 a.mkv", res.ExtraFiles[0].Path)
+
+		require.NotNil(t, res.Plan)
+		require.True(t, res.Plan.PartialAssembly)
+		require.Len(t, res.Plan.Episodes, 1)
+		require.Equal(t, 2, res.Plan.Episodes[0].EpisodeNumber)
+		require.Equal(t, "Frieren - S01E02.mkv", res.Plan.FirstTargetName)
+		require.Equal(t, "Frieren - S01E02.mkv", res.Plan.LastTargetName)
+		require.Equal(t, []string{"Frieren TV-1/Frieren S1 ep.01 a.mkv"}, res.Plan.ExtraFiles)
+		require.ElementsMatch(t, []string{
+			"Frieren TV-1/Frieren S1 ep.01 b.mkv",
+			"Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka",
+		}, res.Plan.SkippedFiles)
+	})
+
+	t.Run("skipping all episodes blocks plan with PlanUnavailableReason", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-skip-all",
+				Name:     "Frieren TV-1",
+				Category: "ani-raw",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Frieren TV-1/Frieren S1 ep.01 a.mkv", Size: 1000},
+				{Name: "Frieren TV-1/Frieren S1 ep.01 b.mkv", Size: 2000},
+			},
+		}
+		svc := newTestService(reader, Options{})
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash: "h-skip-all",
+			EpisodeSelections: []domain.AnimeEpisodeSelection{
+				{
+					EpisodeNumber: 1,
+					Videos: []domain.AnimeVideoSelection{
+						{Path: "Frieren TV-1/Frieren S1 ep.01 a.mkv", Role: domain.AnimeVideoRoleSkip},
+						{Path: "Frieren TV-1/Frieren S1 ep.01 b.mkv", Role: domain.AnimeVideoRoleSkip},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateConflicts, res.State)
+		require.Nil(t, res.Plan)
+		require.NotEmpty(t, res.PlanUnavailableReason)
+	})
+}
+
+func TestService_AnalyzeAnime_GroupPreferences(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("reorders voice and subtitle groups by Order and disables incomplete group to achieve clean success", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-groups",
+				Name:     "Frieren TV-1",
+				Category: "ani-raw",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 4000},
+				{Name: "Frieren TV-1/Frieren S1 ep.02.mkv", Size: 4000},
+				{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", Size: 100},
+				{Name: "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.01.mka", Size: 100},
+				{Name: "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.02.mka", Size: 100},
+				{Name: "Frieren TV-1/RUS Sound/[Zeta]/Frieren S1 ep.01.mka", Size: 100},
+				{Name: "Frieren TV-1/RUS Sound/[Zeta]/Frieren S1 ep.02.mka", Size: 100},
+				{Name: "Frieren TV-1/RUS Subs/[Alpha]/Frieren S1 ep.01.ass", Size: 20},
+				{Name: "Frieren TV-1/RUS Subs/[Alpha]/Frieren S1 ep.02.ass", Size: 20},
+				{Name: "Frieren TV-1/RUS Subs/[Beta]/Frieren S1 ep.01.ass", Size: 20},
+				{Name: "Frieren TV-1/RUS Subs/[Beta]/Frieren S1 ep.02.ass", Size: 20},
+			},
+		}
+		svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyRemux})
+
+		// Disable incomplete "anilibria", promote "Zeta" ahead of "SHIZA Project", and swap "Beta" ahead of "Alpha".
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash: "h-groups",
+			VoiceGroups: []domain.AnimeGroupPreference{
+				{Name: "Zeta", Enabled: true, Order: 1},
+				{Name: "SHIZA Project", Enabled: true, Order: 2},
+				{Name: "anilibria", Enabled: false, Order: 3},
+			},
+			SubtitleGroups: []domain.AnimeGroupPreference{
+				{Name: "Beta", Enabled: true, Order: 1},
+				{Name: "Alpha", Enabled: true, Order: 2},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateSuccess, res.State)
+		require.Empty(t, res.Conflicts)
+
+		require.Len(t, res.VoiceGroups, 3)
+		require.Equal(t, "Zeta", res.VoiceGroups[0].Name)
+		require.True(t, res.VoiceGroups[0].Enabled)
+		require.Equal(t, 1, res.VoiceGroups[0].Order)
+		require.Equal(t, "SHIZA Project", res.VoiceGroups[1].Name)
+		require.Equal(t, 2, res.VoiceGroups[1].Order)
+		require.Equal(t, "anilibria", res.VoiceGroups[2].Name)
+		require.False(t, res.VoiceGroups[2].Enabled)
+		require.Equal(t, 3, res.VoiceGroups[2].Order)
+
+		require.NotNil(t, res.Plan)
+		require.False(t, res.Plan.PartialAssembly)
+		require.Equal(t, []string{"Zeta", "SHIZA Project"}, res.Plan.SelectedVoiceGroups)
+		require.Equal(t, []string{"Beta", "Alpha"}, res.Plan.SelectedSubtitleGroups)
+		require.Equal(t, []string{"Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka"}, res.Plan.SkippedFiles)
+
+		ep1Tracks := res.Plan.Episodes[0].Tracks
+		require.Len(t, ep1Tracks, 4)
+		require.Equal(t, "Zeta", ep1Tracks[0].Group)
+		require.Equal(t, "SHIZA Project", ep1Tracks[1].Group)
+		require.Equal(t, "Beta", ep1Tracks[2].Group)
+		require.Equal(t, "Alpha", ep1Tracks[3].Group)
+	})
+}
+
+func TestService_AnalyzeAnime_ManualRecalculation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("manual pattern, title, and season override extracted values without mutating parser", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-manual",
+				Name:     "Custom Release",
+				Category: "ani-raw",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Ep_01_1080p.mkv", Size: 4000},
+				{Name: "Ep_02_1080p.mkv", Size: 4000},
+				{Name: "RUS Sound/[anilibria]/Ep_01_1080p.mka", Size: 100},
+				{Name: "RUS Sound/[anilibria]/Ep_02_1080p.mka", Size: 100},
+			},
+		}
+		svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyRemux})
+
+		initial, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-manual"})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateUnrecognized, initial.State)
+		require.Nil(t, initial.Plan)
+
+		recalc, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash:     "h-manual",
+			ManualSubmitted: true,
+			Pattern:         "Ep_%e_%*",
+			Title:           "Frieren",
+			Season:          "1",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateSuccess, recalc.State)
+		require.Equal(t, "Frieren", recalc.Title)
+		require.Equal(t, "1", recalc.Season)
+		require.Equal(t, "S01", recalc.SeasonCode)
+		require.Equal(t, "Ep_%e_%*", recalc.EditablePattern)
+		require.NotNil(t, recalc.Plan)
+		require.Equal(t, "Frieren - S01E01.mkv", recalc.Plan.FirstTargetName)
+		require.Equal(t, "Frieren - S01E02.mkv", recalc.Plan.LastTargetName)
+		require.Equal(t, "Ep_%e_%*", recalc.Plan.MatchedPattern)
+		require.Len(t, recalc.VoiceGroups, 1)
+		require.Equal(t, "anilibria", recalc.VoiceGroups[0].Name)
+
+		// Subsequent initial call must not retain the temporary manual pattern.
+		after, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-manual"})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateUnrecognized, after.State)
+	})
+
+	t.Run("manual season resolves mixed seasons conflict and manual without title/season blocks plan", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-mixed-manual",
+				Name:     "Mixed Seasons",
+				Category: "ani-raw",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "[Sub] Show - S01E01.mkv", Size: 2000},
+				{Name: "[Sub] Show - S02E02.mkv", Size: 2000},
+			},
+		}
+		svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyFlatRename})
+
+		resolved, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash:     "h-mixed-manual",
+			ManualSubmitted: true,
+			Pattern:         "[%g] %t - S%sE%e%*",
+			Title:           "Custom Show",
+			Season:          "3",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateSuccess, resolved.State)
+		require.NotNil(t, resolved.Plan)
+		require.Equal(t, "Custom Show - S03E01.mkv", resolved.Plan.FirstTargetName)
+		require.Equal(t, "Custom Show - S03E02.mkv", resolved.Plan.LastTargetName)
+
+		// Pattern without %t and empty Title blocks plan with PlanUnavailableReason.
+		blocked, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash:     "h-mixed-manual",
+			ManualSubmitted: true,
+			Pattern:         "[%g] Show - S%sE%e%*",
+			Title:           "",
+			Season:          "3",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateConflicts, blocked.State)
+		require.Nil(t, blocked.Plan)
+		require.NotEmpty(t, blocked.PlanUnavailableReason)
+	})
+
+	t.Run("failed manual recalculation missing %e stays unrecognized with preserved inputs and warning", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-missing-e",
+				Name:     "Unknown Show",
+				Category: "ani-raw",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Episode 01.mkv", Size: 2000},
+			},
+		}
+		svc := newTestService(reader, Options{})
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash:     "h-missing-e",
+			ManualSubmitted: true,
+			Pattern:         "  %t.%*  ",
+			Title:           "  My Anime  ",
+			Season:          " 2 ",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateUnrecognized, res.State)
+		require.Equal(t, "%t.%*", res.EditablePattern)
+		require.Equal(t, "My Anime", res.Title)
+		require.Equal(t, "2", res.Season)
+		require.Equal(t, "S02", res.SeasonCode)
+		require.Nil(t, res.Plan)
+		require.NotEmpty(t, res.PlanUnavailableReason)
+		require.Contains(t, res.Warnings, "Паттерн аниме должен содержать плейсхолдер номера серии %e.")
+	})
+}
+
+func TestService_AnalyzeAnime_RemuxReuseVerification(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	baseFiles := []TorrentFile{
+		{Name: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 4000},
+		{Name: "Frieren TV-1/Frieren S1 ep.02.mkv", Size: 4000},
+		{Name: "Frieren TV-1/Frieren S1 ep.03.mkv", Size: 4000},
+		{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", Size: 100},
+		{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.02.mka", Size: 100},
+		{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.03.mka", Size: 100},
+		{Name: "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.01.mka", Size: 100},
+		{Name: "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.02.mka", Size: 100},
+		{Name: "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.03.mka", Size: 100},
+		{Name: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.01.ass", Size: 20},
+		{Name: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.02.ass", Size: 20},
+		{Name: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.03.ass", Size: 20},
+		{Name: "Frieren TV-1/Fonts/font_b.ttf", Size: 40},
+		{Name: "Frieren TV-1/Fonts/font_a.ttf", Size: 40},
+	}
+
+	t.Run("history read error adds non-blocking warning without failing analysis", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-hist-err", Name: "Frieren TV-1", Progress: 1},
+			files:    baseFiles,
+		}
+		history := &fakeHistoryReader{err: errors.New("sqlite busy")}
+		checker := &fakeArtifactChecker{}
+		svc := NewService(reader, history, checker, testAnimeParser(), Options{DefaultStrategy: domain.StrategyRemux}, nil)
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-hist-err"})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateSuccess, res.State)
+		require.NotNil(t, res.Plan)
+		require.False(t, res.HasIncompleteRemuxHistory)
+		require.Equal(t, 0, res.ReusableEpisodesCount)
+		require.Equal(t, 3, res.BuildEpisodesCount)
+		require.NotEmpty(t, res.Warnings)
+		require.Empty(t, checker.calls)
+	})
+
+	t.Run("marks intact matching episodes reuse_ready, corrupted/missing needs_rebuild, and unbuilt needs_build", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-reuse", Name: "Frieren TV-1", Progress: 1},
+			files:    baseFiles,
+		}
+
+		fonts := []string{"Frieren TV-1/Fonts/font_a.ttf", "Frieren TV-1/Fonts/font_b.ttf"}
+		ep1FP := BuildEpisodeFingerprint(
+			"Frieren - S01E01.mkv",
+			"Frieren TV-1/Frieren S1 ep.01.mkv",
+			[]string{"Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.01.mka"},
+			[]string{"Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.01.ass"},
+			fonts,
+		)
+		ep2FP := BuildEpisodeFingerprint(
+			"Frieren - S01E02.mkv",
+			"Frieren TV-1/Frieren S1 ep.02.mkv",
+			[]string{"Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.02.mka", "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.02.mka"},
+			[]string{"Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.02.ass"},
+			fonts,
+		)
+
+		targetDir := filepath.Join(string(filepath.Separator)+"media", "anime", "Frieren", "Season 01")
+		ep1Path := filepath.Join(targetDir, "Frieren - S01E01.mkv")
+		ep2FallbackPath := filepath.Join(targetDir, "Frieren - S01E02.mkv")
+
+		history := &fakeHistoryReader{
+			checkpoint: &domain.AnimeRemuxCheckpoint{
+				TorrentHash:      "h-reuse",
+				ProcessingStatus: domain.StatusFailed,
+				TargetPath:       targetDir,
+				CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
+					{
+						EpisodeNumber:    1,
+						TargetName:       "Frieren - S01E01.mkv",
+						TargetFilePath:   ep1Path,
+						VideoPath:        "Frieren TV-1/Frieren S1 ep.01.mkv",
+						BuildFingerprint: ep1FP,
+						FileSize:         5000,
+					},
+					{
+						EpisodeNumber:    2,
+						TargetName:       "Frieren - S01E02.mkv",
+						TargetFilePath:   "", // falls back to filepath.Join(checkpoint.TargetPath, ep.RemuxTargetName)
+						VideoPath:        "Frieren TV-1/Frieren S1 ep.02.mkv",
+						BuildFingerprint: ep2FP,
+						FileSize:         5000,
+					},
+				},
+			},
+		}
+		checker := &fakeArtifactChecker{
+			statuses: map[string]domain.RemuxFileStatus{
+				ep1Path:         domain.RemuxFileIntact,
+				ep2FallbackPath: domain.RemuxFileCorrupted,
+			},
+		}
+		svc := NewService(reader, history, checker, testAnimeParser(), Options{DefaultStrategy: domain.StrategyRemux}, nil)
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-reuse"})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateSuccess, res.State)
+		require.True(t, res.HasIncompleteRemuxHistory)
+		require.Equal(t, 1, res.ReusableEpisodesCount)
+		require.Equal(t, 2, res.BuildEpisodesCount)
+		require.NotEmpty(t, res.Warnings) // E02 corrupted triggers rebuild warning
+
+		require.NotNil(t, res.Plan)
+		require.True(t, res.Plan.HasIncompleteRemuxHistory)
+		require.Equal(t, 1, res.Plan.ReusableEpisodesCount)
+		require.Equal(t, 2, res.Plan.BuildEpisodesCount)
+
+		ep1 := res.Plan.Episodes[0]
+		require.True(t, ep1.ReuseReady)
+		require.Equal(t, domain.AnimeEpisodeRemuxStatusReuseReady, ep1.RemuxStatus)
+		require.Equal(t, ep1Path, ep1.ExistingTargetPath)
+		require.Equal(t, ep1FP, ep1.BuildFingerprint)
+
+		ep2 := res.Plan.Episodes[1]
+		require.False(t, ep2.ReuseReady)
+		require.Equal(t, domain.AnimeEpisodeRemuxStatusNeedsRebuild, ep2.RemuxStatus)
+		require.Equal(t, ep2FallbackPath, ep2.ExistingTargetPath)
+
+		ep3 := res.Plan.Episodes[2]
+		require.False(t, ep3.ReuseReady)
+		require.Equal(t, domain.AnimeEpisodeRemuxStatusNeedsBuild, ep3.RemuxStatus)
+
+		// Changing voice group order invalidates fingerprint -> E01 transitions from reuse_ready to needs_rebuild.
+		reordered, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash: "h-reuse",
+			VoiceGroups: []domain.AnimeGroupPreference{
+				{Name: "SHIZA Project", Enabled: true, Order: 1},
+				{Name: "anilibria", Enabled: true, Order: 2},
+			},
+		})
+		require.NoError(t, err)
+		require.True(t, reordered.HasIncompleteRemuxHistory)
+		require.Equal(t, 0, reordered.ReusableEpisodesCount)
+		require.Equal(t, 3, reordered.BuildEpisodesCount)
+		require.False(t, reordered.Plan.Episodes[0].ReuseReady)
+		require.Equal(t, domain.AnimeEpisodeRemuxStatusNeedsRebuild, reordered.Plan.Episodes[0].RemuxStatus)
+		require.NotEmpty(t, reordered.Warnings)
+	})
+}
+
+func TestService_BuildAnimeSnapshot_ExcludesSecrets(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("includes allowlisted rules, extras, groups, and files without qBittorrent secrets", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "deadbeef-anime",
+				Name:     "Frieren TV-1",
+				Category: "ani-raw",
+				Size:     8192,
+				Progress: 0.75,
+			},
+			files: []TorrentFile{
+				{Name: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 4000},
+				{Name: "Frieren TV-1/Frieren S1 ep.03.mkv", Size: 4000},
+				{Name: "Frieren TV-1/Bonus/PV01.mp4", Size: 100},
+				{Name: "Frieren TV-1/poster.jpg", Size: 20},
+				{Name: "Frieren TV-1/Fonts/font.ttf", Size: 30},
+				{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", Size: 100},
+				{Name: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.01.ass", Size: 20},
+			},
+		}
+		svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyRemux})
+		fixedNow := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+		svc.now = func() time.Time {
+			return fixedNow
+		}
+
+		snap, err := svc.BuildAnimeSnapshot(ctx, domain.AnimeAnalysisRequest{TorrentHash: "deadbeef-anime"})
+		require.NoError(t, err)
+		require.Equal(t, fixedNow, snap.GeneratedAt)
+		require.Equal(t, "deadbeef-anime", snap.TorrentHash)
+		require.Equal(t, "Frieren TV-1", snap.TorrentName)
+		require.Equal(t, "ani-raw", snap.Category)
+		require.Equal(t, domain.AnimeAnalysisStateConflicts, snap.State)
+		require.Len(t, snap.Files, 7)
+		require.Len(t, snap.Rules.Strategies, 2)
+		require.Equal(t, []string{".mkv", ".mp4", ".avi"}, snap.Rules.Extensions.Video)
+		require.NotEmpty(t, snap.Rules.Extras.Directories)
+		require.NotEmpty(t, snap.Rules.Extras.Markers)
+		require.Equal(t, "%* S%s ep.%e%*", snap.Rules.ActivePattern)
+		require.Equal(t, "%* S%s ep.%e%*", snap.Rules.MatchedPattern)
+		require.Equal(t, "Frieren TV-1/poster.jpg", snap.PosterFile)
+		require.Equal(t, []string{"Frieren TV-1/Bonus/PV01.mp4"}, snap.ExtraFiles)
+		require.Equal(t, []string{"Frieren TV-1/Fonts/font.ttf"}, snap.FontFiles)
+		require.Equal(t, []int{2}, snap.MissingEpisodes)
+		require.Len(t, snap.VoiceGroups, 1)
+		require.Equal(t, "anilibria", snap.VoiceGroups[0].Name)
+		require.Len(t, snap.SubtitleGroups, 1)
+		require.Equal(t, "Cafesubs", snap.SubtitleGroups[0].Name)
+		require.NotEmpty(t, snap.Warnings)
+		require.NotEmpty(t, snap.Conflicts)
+
+		raw, err := json.Marshal(snap)
+		require.NoError(t, err)
+		body := string(raw)
+		require.Contains(t, body, "Frieren TV-1/Frieren S1 ep.01.mkv")
+		require.Contains(t, body, "extras")
+		require.Contains(t, body, "voice_groups")
+		require.NotContains(t, body, "password")
+		require.NotContains(t, body, "username")
+		require.NotContains(t, body, "address")
+		require.NotContains(t, body, "cookie")
+	})
+
+	t.Run("propagates validation and reader errors", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			downloadErr: domain.ErrAnalysisDownloadNotFound,
+		}
+		svc := newTestService(reader, Options{})
+
+		_, err := svc.BuildAnimeSnapshot(ctx, domain.AnimeAnalysisRequest{TorrentHash: "missing"})
+		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
+
+		_, err = svc.BuildAnimeSnapshot(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash:     "empty-pat",
+			ManualSubmitted: true,
+			Pattern:         "   ",
+		})
+		require.ErrorIs(t, err, domain.ErrAnalysisEmptyPattern)
 	})
 }

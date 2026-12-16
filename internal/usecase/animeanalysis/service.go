@@ -2,9 +2,13 @@ package animeanalysis
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -95,6 +99,9 @@ func NewService(
 //
 //nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
 func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+	if err := validateAnimeRequest(&req); err != nil {
+		return domain.AnimeAnalysisResult{}, err
+	}
 	if s.torrents == nil {
 		return domain.AnimeAnalysisResult{}, domain.ErrAnalysisQBittorrentUnavailable
 	}
@@ -118,15 +125,16 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 	}
 
 	classified := s.parser.ClassifyAnimeFiles(paths)
-	outcome := s.parser.ParseAnimeWithStrategies(classified, dl.Name)
+	outcome := s.parseAnime(&classified, dl.Name, &req)
+	editablePattern := resolveEditablePattern(&req, &outcome, s.parser.DefaultAnimePattern())
 
-	result := initAnimeResult(&dl, len(files), totalSize, s.opts.DefaultStrategy, &classified, &outcome, s.parser.DefaultAnimePattern())
-	extraEntries := buildExtraEntries(&classified, sizeByPath)
+	result := initAnimeResult(&dl, len(files), totalSize, s.opts.DefaultStrategy, &classified, &outcome, editablePattern)
+	parserExtraEntries := buildExtraEntries(&classified, sizeByPath)
 	fontEntries := buildSimpleEntries(classified.FontFiles, sizeByPath, domain.AnimeFileRoleFont, "Файл шрифта субтитров")
 	nonMediaEntries := buildSimpleEntries(classified.NonMediaFiles, sizeByPath, domain.AnimeFileRoleIgnoredNonMedia, "Немедийный файл (игнорируется)")
 	posterEntries := buildPosterEntries(classified.PosterFile, sizeByPath)
 
-	result.ExtraFiles = extraEntries
+	result.ExtraFiles = parserExtraEntries
 	result.FontFiles = fontEntries
 	result.IgnoredNonMediaFiles = nonMediaEntries
 
@@ -134,25 +142,49 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 	result.UnrecognizedMedia = unrecEntries
 
 	if len(classified.VideoFiles) == 0 || len(outcome.MatchedVideos) == 0 {
-		populateUnrecognizedResult(&result, &classified, unrecEntries, extraEntries, posterEntries, fontEntries, nonMediaEntries)
+		populateUnrecognizedResult(&result, &req, &classified, &outcome, unrecEntries, parserExtraEntries, posterEntries, fontEntries, nonMediaEntries)
 		return result, nil
 	}
 
-	mixedSeasons := hasMixedExtractedSeasons(outcome.MatchedVideos)
-	title, season := resolveAnimeMetadata(outcome.MatchedVideos, mixedSeasons)
+	mixedSeasons := hasMixedExtractedSeasons(outcome.MatchedVideos) && (!req.ManualSubmitted || strings.TrimSpace(req.Season) == "")
+	title, season := resolveAnimeMetadata(&req, outcome.MatchedVideos, mixedSeasons)
 	seasonCode := formatSeasonCode(season)
 	result.Title = title
 	result.Season = season
 	result.SeasonCode = seasonCode
 
-	episodeGroups, conflictGroups, videoEntries, activeEpisodes, hasEpisodeConflict := buildEpisodeGroups(
-		outcome.MatchedVideos, sizeByPath, title, season, s.opts.DefaultStrategy,
+	selectionByEp := indexEpisodeSelections(req.EpisodeSelections)
+	epBuild := buildEpisodeGroups(
+		outcome.MatchedVideos, sizeByPath, selectionByEp, title, season, s.opts.DefaultStrategy,
 	)
+	episodeGroups := epBuild.groups
+	conflictGroups := epBuild.conflictGroups
+	videoEntries := epBuild.videoEntries
+	userExtraEntries := epBuild.userExtraEntries
+	activeEpisodes := epBuild.activeEpisodes
+	skippedEpisodesCount := epBuild.skippedEpisodesCount
+	hasEpisodeConflict := epBuild.hasAnyConflict
+
+	allExtraEntries := make([]domain.AnimeFileEntry, 0, len(parserExtraEntries)+len(userExtraEntries))
+	allExtraEntries = append(allExtraEntries, parserExtraEntries...)
+	allExtraEntries = append(allExtraEntries, userExtraEntries...)
+	result.ExtraFiles = allExtraEntries
+
 	missingEpisodes := findMissingEpisodes(episodeGroups)
 
 	trackData := analyzeTracks(&outcome, sizeByPath, activeEpisodes)
-	voiceGroups := buildGroupSummaries(domain.AnimeTrackKindAudio, trackData.audioMatched, trackData.audioUnmatched, activeEpisodes)
-	subtitleGroups := buildGroupSummaries(domain.AnimeTrackKindSubtitles, trackData.subMatched, trackData.subUnmatched, activeEpisodes)
+	voiceGroups := applyGroupPreferences(
+		buildGroupSummaries(domain.AnimeTrackKindAudio, trackData.audioMatched, trackData.audioUnmatched, activeEpisodes),
+		req.VoiceGroups,
+	)
+	subtitleGroups := applyGroupPreferences(
+		buildGroupSummaries(domain.AnimeTrackKindSubtitles, trackData.subMatched, trackData.subUnmatched, activeEpisodes),
+		req.SubtitleGroups,
+	)
+
+	disabledTrackPaths := make([]string, 0)
+	disabledTrackPaths = append(disabledTrackPaths, markDisabledGroupTracks(trackData.audioEntries, voiceGroups)...)
+	disabledTrackPaths = append(disabledTrackPaths, markDisabledGroupTracks(trackData.subEntries, subtitleGroups)...)
 
 	result.VoiceGroups = voiceGroups
 	result.SubtitleGroups = subtitleGroups
@@ -166,7 +198,7 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 		trackData.subEntries,
 		trackData.unmatchedEntries,
 		unrecEntries,
-		extraEntries,
+		parserExtraEntries,
 		posterEntries,
 		fontEntries,
 		nonMediaEntries,
@@ -180,25 +212,27 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 	result.Conflicts = conflicts
 
 	plan, unavailableReason := buildAnimeEnrichmentPlan(&planBuildInput{
-		hash:               dl.Hash,
-		title:              title,
-		season:             season,
-		seasonCode:         seasonCode,
-		defaultStrategy:    s.opts.DefaultStrategy,
-		matchedPattern:     result.EditablePattern,
-		posterFile:         classified.PosterFile,
-		extraFiles:         collectPaths(extraEntries),
-		fontFiles:          append([]string(nil), classified.FontFiles...),
-		episodeGroups:      episodeGroups,
-		missingEpisodes:    missingEpisodes,
-		voiceGroups:        voiceGroups,
-		subtitleGroups:     subtitleGroups,
-		audioByEpisode:     trackData.audioByEpisode,
-		subsByEpisode:      trackData.subsByEpisode,
-		unmatchedTracks:    trackData.unmatchedEntries,
-		unrecognizedMedia:  unrecEntries,
-		mixedSeasons:       mixedSeasons,
-		hasEpisodeConflict: hasEpisodeConflict,
+		hash:                 dl.Hash,
+		title:                title,
+		season:               season,
+		seasonCode:           seasonCode,
+		defaultStrategy:      s.opts.DefaultStrategy,
+		matchedPattern:       result.EditablePattern,
+		posterFile:           classified.PosterFile,
+		extraFiles:           collectPaths(allExtraEntries),
+		fontFiles:            append([]string(nil), classified.FontFiles...),
+		episodeGroups:        episodeGroups,
+		missingEpisodes:      missingEpisodes,
+		voiceGroups:          voiceGroups,
+		subtitleGroups:       subtitleGroups,
+		audioByEpisode:       trackData.audioByEpisode,
+		subsByEpisode:        trackData.subsByEpisode,
+		disabledTrackPaths:   disabledTrackPaths,
+		unmatchedTracks:      trackData.unmatchedEntries,
+		unrecognizedMedia:    unrecEntries,
+		mixedSeasons:         mixedSeasons,
+		hasEpisodeConflict:   hasEpisodeConflict,
+		skippedEpisodesCount: skippedEpisodesCount,
 	})
 	result.Plan = plan
 	result.PlanUnavailableReason = unavailableReason
@@ -206,13 +240,166 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 		result.BuildEpisodesCount = plan.BuildEpisodesCount
 	}
 
-	if isCleanAnimeSuccess(hasEpisodeConflict, missingEpisodes, trackData.unmatchedEntries, unrecEntries, voiceGroups, subtitleGroups, mixedSeasons, title, season, plan) {
+	applyRemuxReuseStatus(ctx, s.history, s.checker, s.log, dl.Hash, &result)
+
+	if isCleanAnimeSuccess(hasEpisodeConflict, missingEpisodes, trackData.unmatchedEntries, unrecEntries, voiceGroups, subtitleGroups, mixedSeasons, title, season, result.Plan, skippedEpisodesCount) {
 		result.State = domain.AnimeAnalysisStateSuccess
 	} else {
 		result.State = domain.AnimeAnalysisStateConflicts
 	}
 
 	return result, nil
+}
+
+// BuildAnimeSnapshot формирует санитизированный диагностический снимок аниме-загрузки по белому списку полей без секретов qBittorrent.
+//
+//nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
+func (s *Service) BuildAnimeSnapshot(ctx context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeDiagnosticSnapshot, error) {
+	analysis, err := s.AnalyzeAnime(ctx, req)
+	if err != nil {
+		return domain.AnimeDiagnosticSnapshot{}, err
+	}
+
+	snapshotFiles := make([]domain.AnimeSnapshotFile, 0, len(analysis.AllFiles))
+	for i := range analysis.AllFiles {
+		f := &analysis.AllFiles[i]
+		snapshotFiles = append(snapshotFiles, domain.AnimeSnapshotFile{
+			Path:      f.Path,
+			Size:      f.Size,
+			Role:      f.Role,
+			GroupName: f.GroupName,
+		})
+	}
+
+	strategies := s.parser.Strategies()
+	snapshotStrategies := make([]domain.AnimeSnapshotStrategy, 0, len(strategies))
+	for _, st := range strategies {
+		snapshotStrategies = append(snapshotStrategies, domain.AnimeSnapshotStrategy{
+			Name:          st.Name,
+			HasRootFolder: st.HasRootFolder,
+			FolderPattern: st.FolderPattern,
+			FilePattern:   st.FilePattern,
+		})
+	}
+
+	ext := s.parser.Extensions()
+	extras := s.parser.ExtrasRules()
+
+	return domain.AnimeDiagnosticSnapshot{
+		GeneratedAt: s.now().UTC(),
+		TorrentHash: analysis.TorrentHash,
+		TorrentName: analysis.TorrentName,
+		Category:    analysis.Category,
+		State:       analysis.State,
+		Files:       snapshotFiles,
+		Rules: domain.AnimeSnapshotRules{
+			Strategies: snapshotStrategies,
+			Extensions: domain.AnimeSnapshotExtensions{
+				Video:     append([]string(nil), ext.Video...),
+				Audio:     append([]string(nil), ext.Audio...),
+				Subtitles: append([]string(nil), ext.Subtitles...),
+			},
+			Extras: domain.AnimeSnapshotExtras{
+				Directories: append([]string(nil), extras.Directories...),
+				Markers:     append([]string(nil), extras.Markers...),
+			},
+			ActivePattern:  analysis.EditablePattern,
+			MatchedPattern: analysis.MatchedPattern,
+		},
+		VoiceGroups:           toSnapshotGroups(analysis.VoiceGroups),
+		SubtitleGroups:        toSnapshotGroups(analysis.SubtitleGroups),
+		PosterFile:            analysis.PosterFile,
+		ExtraFiles:            collectPaths(analysis.ExtraFiles),
+		FontFiles:             collectPaths(analysis.FontFiles),
+		Warnings:              append([]string(nil), analysis.Warnings...),
+		Conflicts:             append([]string(nil), analysis.Conflicts...),
+		MissingEpisodes:       append([]int(nil), analysis.MissingEpisodes...),
+		PlanUnavailableReason: analysis.PlanUnavailableReason,
+	}, nil
+}
+
+// BuildEpisodeFingerprint вычисляет детерминированный SHA-256 отпечаток сборки одного эпизода аниме.
+func BuildEpisodeFingerprint(targetName, videoPath string, audioPaths, subtitlePaths, fontPaths []string) string {
+	sortedFonts := append([]string(nil), fontPaths...)
+	sort.Strings(sortedFonts)
+
+	h := sha256.New()
+	writeFingerprintString(h, targetName)
+	writeFingerprintString(h, videoPath)
+	writeFingerprintSlice(h, audioPaths)
+	writeFingerprintSlice(h, subtitlePaths)
+	writeFingerprintSlice(h, sortedFonts)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func writeFingerprintString(h interface{ Write([]byte) (int, error) }, s string) {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s))) //nolint:gosec // длина пути/имени не превышает uint32
+	_, _ = h.Write(lenBuf[:])
+	_, _ = h.Write([]byte(s))
+}
+
+func writeFingerprintSlice(h interface{ Write([]byte) (int, error) }, items []string) {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(items))) //nolint:gosec // количество дорожек/шрифтов не превышает uint32
+	_, _ = h.Write(lenBuf[:])
+	for _, item := range items {
+		writeFingerprintString(h, item)
+	}
+}
+
+func toSnapshotGroups(groups []domain.AnimeGroupSummary) []domain.AnimeSnapshotGroup {
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make([]domain.AnimeSnapshotGroup, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, domain.AnimeSnapshotGroup{
+			Kind:                  g.Kind,
+			Name:                  g.Name,
+			Enabled:               g.Enabled,
+			Order:                 g.Order,
+			CoverageCount:         g.CoverageCount,
+			TotalEpisodes:         g.TotalEpisodes,
+			MissingEpisodeNumbers: append([]int(nil), g.MissingEpisodeNumbers...),
+		})
+	}
+	return out
+}
+
+func validateAnimeRequest(req *domain.AnimeAnalysisRequest) error {
+	if req.ManualSubmitted && strings.TrimSpace(req.Pattern) == "" {
+		return domain.ErrAnalysisEmptyPattern
+	}
+	mainCountByEp := make(map[int]int)
+	for _, sel := range req.EpisodeSelections {
+		for _, v := range sel.Videos {
+			if v.Role == domain.AnimeVideoRoleMain {
+				mainCountByEp[sel.EpisodeNumber]++
+				if mainCountByEp[sel.EpisodeNumber] > 1 {
+					return domain.ErrAnalysisMultipleMainVideos
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) parseAnime(classified *mediaparse.AnimeClassification, torrentName string, req *domain.AnimeAnalysisRequest) mediaparse.AnimeParseOutcome {
+	if req.ManualSubmitted {
+		return s.parser.ParseAnimeWithPattern(*classified, torrentName, req.Pattern)
+	}
+	return s.parser.ParseAnimeWithStrategies(*classified, torrentName)
+}
+
+func resolveEditablePattern(req *domain.AnimeAnalysisRequest, outcome *mediaparse.AnimeParseOutcome, defaultPattern string) string {
+	if req.ManualSubmitted {
+		return strings.TrimSpace(req.Pattern)
+	}
+	if outcome.MatchedPattern != "" {
+		return outcome.MatchedPattern
+	}
+	return defaultPattern
 }
 
 func initAnimeResult(
@@ -222,13 +409,8 @@ func initAnimeResult(
 	defaultStrategy domain.AnimeStrategy,
 	classified *mediaparse.AnimeClassification,
 	outcome *mediaparse.AnimeParseOutcome,
-	defaultPattern string,
+	editablePattern string,
 ) domain.AnimeAnalysisResult {
-	editablePattern := outcome.MatchedPattern
-	if editablePattern == "" {
-		editablePattern = defaultPattern
-	}
-
 	res := domain.AnimeAnalysisResult{
 		TorrentHash:         dl.Hash,
 		TorrentName:         dl.Name,
@@ -278,15 +460,30 @@ func pickSampleFile(classified *mediaparse.AnimeClassification, fallback string)
 
 func populateUnrecognizedResult(
 	result *domain.AnimeAnalysisResult,
+	req *domain.AnimeAnalysisRequest,
 	classified *mediaparse.AnimeClassification,
+	outcome *mediaparse.AnimeParseOutcome,
 	unrecEntries, extraEntries, posterEntries, fontEntries, nonMediaEntries []domain.AnimeFileEntry,
 ) {
 	result.State = domain.AnimeAnalysisStateUnrecognized
+	if req.ManualSubmitted {
+		result.Title = strings.TrimSpace(req.Title)
+		result.Season = strings.TrimSpace(req.Season)
+		result.SeasonCode = formatSeasonCode(result.Season)
+	}
+
 	if len(classified.VideoFiles) == 0 {
 		result.Warnings = append(result.Warnings, "В загрузке не найдено ни одного видеофайла по настроенным расширениям.")
 		result.PlanUnavailableReason = "Нет видеофайлов для формирования плана обогащения."
 	} else {
-		result.Warnings = append(result.Warnings, "Ни одна настроенная стратегия аниме не распознала ни один видеофайл — ни один настроенный паттерн имён файлов не подошёл.")
+		switch {
+		case outcome.MissingEpisodeToken:
+			result.Warnings = append(result.Warnings, "Паттерн аниме должен содержать плейсхолдер номера серии %e.")
+		case req.ManualSubmitted:
+			result.Warnings = append(result.Warnings, "Заданный ручной паттерн не совпал ни с одним видеофайлом.")
+		default:
+			result.Warnings = append(result.Warnings, "Ни одна настроенная стратегия аниме не распознала ни один видеофайл — ни один настроенный паттерн имён файлов не подошёл.")
+		}
 		result.PlanUnavailableReason = "План недоступен, пока не распознан хотя бы один видеофайл."
 	}
 	result.AllFiles = collectAllFiles(unrecEntries, extraEntries, posterEntries, fontEntries, nonMediaEntries)
@@ -306,7 +503,7 @@ func hasMixedExtractedSeasons(matched []mediaparse.AnimeMediaMatch) bool {
 	return false
 }
 
-func resolveAnimeMetadata(matched []mediaparse.AnimeMediaMatch, mixedSeasons bool) (title, season string) {
+func resolveAnimeMetadata(req *domain.AnimeAnalysisRequest, matched []mediaparse.AnimeMediaMatch, mixedSeasons bool) (title, season string) {
 	for _, m := range matched {
 		if title == "" && m.Title != "" {
 			title = m.Title
@@ -318,6 +515,16 @@ func resolveAnimeMetadata(matched []mediaparse.AnimeMediaMatch, mixedSeasons boo
 			break
 		}
 	}
+
+	if req.ManualSubmitted {
+		if v := strings.TrimSpace(req.Title); v != "" {
+			title = v
+		}
+		if v := strings.TrimSpace(req.Season); v != "" {
+			season = v
+		}
+	}
+
 	return title, season
 }
 
@@ -329,18 +536,46 @@ func formatSeasonCode(season string) string {
 	return fmt.Sprintf("S%02d", n)
 }
 
+func indexEpisodeSelections(selections []domain.AnimeEpisodeSelection) map[int]map[string]domain.AnimeVideoRole {
+	if len(selections) == 0 {
+		return nil
+	}
+	out := make(map[int]map[string]domain.AnimeVideoRole, len(selections))
+	for _, sel := range selections {
+		if len(sel.Videos) == 0 {
+			continue
+		}
+		byPath := out[sel.EpisodeNumber]
+		if byPath == nil {
+			byPath = make(map[string]domain.AnimeVideoRole, len(sel.Videos))
+			out[sel.EpisodeNumber] = byPath
+		}
+		for _, v := range sel.Videos {
+			if v.Path != "" {
+				byPath[v.Path] = v.Role
+			}
+		}
+	}
+	return out
+}
+
+type episodeGroupBuildResult struct {
+	groups               []domain.AnimeEpisodeConflictGroup
+	conflictGroups       []domain.AnimeEpisodeConflictGroup
+	videoEntries         []domain.AnimeFileEntry
+	userExtraEntries     []domain.AnimeFileEntry
+	activeEpisodes       []int
+	skippedEpisodesCount int
+	hasAnyConflict       bool
+}
+
 func buildEpisodeGroups(
 	matched []mediaparse.AnimeMediaMatch,
 	sizeByPath map[string]int64,
+	selectionByEp map[int]map[string]domain.AnimeVideoRole,
 	title, season string,
 	defaultStrategy domain.AnimeStrategy,
-) (
-	groups []domain.AnimeEpisodeConflictGroup,
-	conflictGroups []domain.AnimeEpisodeConflictGroup,
-	videoEntries []domain.AnimeFileEntry,
-	activeEpisodes []int,
-	hasAnyConflict bool,
-) {
+) episodeGroupBuildResult {
 	byEp := make(map[int][]mediaparse.AnimeMediaMatch)
 	epNumbers := make([]int, 0)
 	for _, m := range matched {
@@ -351,20 +586,25 @@ func buildEpisodeGroups(
 	}
 	sort.Ints(epNumbers)
 
-	groups = make([]domain.AnimeEpisodeConflictGroup, 0, len(epNumbers))
-	videoEntries = make([]domain.AnimeFileEntry, 0, len(matched))
-	activeEpisodes = make([]int, 0, len(epNumbers))
+	res := episodeGroupBuildResult{
+		groups:         make([]domain.AnimeEpisodeConflictGroup, 0, len(epNumbers)),
+		videoEntries:   make([]domain.AnimeFileEntry, 0, len(matched)),
+		activeEpisodes: make([]int, 0, len(epNumbers)),
+	}
 
 	for _, epNum := range epNumbers {
 		videos := byEp[epNum]
 		hasConflict := len(videos) >= 2
 		if hasConflict {
-			hasAnyConflict = true
+			res.hasAnyConflict = true
 		}
 
-		selectedMain := selectLargestVideo(videos, sizeByPath)
+		selMap := selectionByEp[epNum]
+		selectedMain := resolveSelectedMainVideo(videos, sizeByPath, selMap)
 		if selectedMain != "" {
-			activeEpisodes = append(activeEpisodes, epNum)
+			res.activeEpisodes = append(res.activeEpisodes, epNum)
+		} else {
+			res.skippedEpisodesCount++
 		}
 
 		targetName := formatGroupTargetName(title, season, epNum, selectedMain, defaultStrategy)
@@ -372,19 +612,12 @@ func buildEpisodeGroups(
 		groupEntries := make([]domain.AnimeFileEntry, 0, len(videos))
 
 		for _, v := range videos {
-			role := domain.AnimeFileRoleSkip
-			videoRole := domain.AnimeVideoRoleSkip
-			reason := "Лишний видеофайл эпизода (будет пропущен)"
-			if v.Path == selectedMain {
-				role = domain.AnimeFileRoleMain
-				videoRole = domain.AnimeVideoRoleMain
-				reason = "Основной видеофайл эпизода"
-			}
+			videoRole, fileRole, reason := resolveVideoEntryRole(v.Path, selectedMain, selMap)
 			videoRoles[v.Path] = videoRole
 			entry := domain.AnimeFileEntry{
 				Path:             v.Path,
 				Size:             sizeByPath[v.Path],
-				Role:             role,
+				Role:             fileRole,
 				RoleReason:       reason,
 				ExtractedTitle:   v.Title,
 				ExtractedSeason:  v.Season,
@@ -393,7 +626,10 @@ func buildEpisodeGroups(
 				HasEpisode:       true,
 			}
 			groupEntries = append(groupEntries, entry)
-			videoEntries = append(videoEntries, entry)
+			res.videoEntries = append(res.videoEntries, entry)
+			if videoRole == domain.AnimeVideoRoleExtra {
+				res.userExtraEntries = append(res.userExtraEntries, entry)
+			}
 		}
 
 		group := domain.AnimeEpisodeConflictGroup{
@@ -405,13 +641,38 @@ func buildEpisodeGroups(
 			Videos:        groupEntries,
 			VideoRoles:    videoRoles,
 		}
-		groups = append(groups, group)
+		res.groups = append(res.groups, group)
 		if hasConflict {
-			conflictGroups = append(conflictGroups, group)
+			res.conflictGroups = append(res.conflictGroups, group)
 		}
 	}
 
-	return groups, conflictGroups, videoEntries, activeEpisodes, hasAnyConflict
+	return res
+}
+
+func resolveSelectedMainVideo(videos []mediaparse.AnimeMediaMatch, sizeByPath map[string]int64, selMap map[string]domain.AnimeVideoRole) string {
+	if len(selMap) > 0 {
+		for _, v := range videos {
+			if selMap[v.Path] == domain.AnimeVideoRoleMain {
+				return v.Path
+			}
+		}
+		return ""
+	}
+	return selectLargestVideo(videos, sizeByPath)
+}
+
+func resolveVideoEntryRole(videoPath, selectedMain string, selMap map[string]domain.AnimeVideoRole) (domain.AnimeVideoRole, domain.AnimeFileRole, string) {
+	if videoPath == selectedMain {
+		return domain.AnimeVideoRoleMain, domain.AnimeFileRoleMain, "Основной видеофайл эпизода"
+	}
+	if len(selMap) > 0 && selMap[videoPath] == domain.AnimeVideoRoleExtra {
+		return domain.AnimeVideoRoleExtra, domain.AnimeFileRoleExtra, "Бонусное видео (extra, выбрано пользователем)"
+	}
+	if len(selMap) > 0 && selMap[videoPath] == domain.AnimeVideoRoleSkip {
+		return domain.AnimeVideoRoleSkip, domain.AnimeFileRoleSkip, "Видеофайл пропущен пользователем"
+	}
+	return domain.AnimeVideoRoleSkip, domain.AnimeFileRoleSkip, "Лишний видеофайл эпизода (будет пропущен)"
 }
 
 func selectLargestVideo(videos []mediaparse.AnimeMediaMatch, sizeByPath map[string]int64) string {
@@ -638,6 +899,80 @@ func buildGroupSummaries(
 	return summaries
 }
 
+func applyGroupPreferences(groups []domain.AnimeGroupSummary, prefs []domain.AnimeGroupPreference) []domain.AnimeGroupSummary {
+	if len(groups) == 0 || len(prefs) == 0 {
+		return groups
+	}
+
+	prefByName := make(map[string]domain.AnimeGroupPreference, len(prefs))
+	maxOrder := 0
+	for _, pref := range prefs {
+		prefByName[pref.Name] = pref
+		if pref.Order > maxOrder {
+			maxOrder = pref.Order
+		}
+	}
+
+	type orderedGroup struct {
+		summary      domain.AnimeGroupSummary
+		sortOrder    int
+		defaultOrder int
+	}
+
+	ordered := make([]orderedGroup, 0, len(groups))
+	for _, g := range groups {
+		sortOrder := maxOrder + g.Order
+		if pref, ok := prefByName[g.Name]; ok {
+			g.Enabled = pref.Enabled
+			sortOrder = pref.Order
+		}
+		ordered = append(ordered, orderedGroup{
+			summary:      g,
+			sortOrder:    sortOrder,
+			defaultOrder: g.Order,
+		})
+	}
+
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].sortOrder != ordered[j].sortOrder {
+			return ordered[i].sortOrder < ordered[j].sortOrder
+		}
+		return ordered[i].defaultOrder < ordered[j].defaultOrder
+	})
+
+	out := make([]domain.AnimeGroupSummary, len(ordered))
+	for idx, item := range ordered {
+		item.summary.Order = idx + 1
+		out[idx] = item.summary
+	}
+	return out
+}
+
+func markDisabledGroupTracks(entries []domain.AnimeFileEntry, groups []domain.AnimeGroupSummary) []string {
+	if len(entries) == 0 || len(groups) == 0 {
+		return nil
+	}
+	disabled := make(map[string]struct{})
+	for _, g := range groups {
+		if !g.Enabled {
+			disabled[g.Name] = struct{}{}
+		}
+	}
+	if len(disabled) == 0 {
+		return nil
+	}
+
+	var skipped []string
+	for i := range entries {
+		if _, isDisabled := disabled[entries[i].GroupName]; isDisabled {
+			entries[i].Role = domain.AnimeFileRoleSkip
+			entries[i].RoleReason = "Дорожка отключённой группы (будет пропущена)"
+			skipped = append(skipped, entries[i].Path)
+		}
+	}
+	return skipped
+}
+
 func collectAnimeIssues(
 	episodeGroups []domain.AnimeEpisodeConflictGroup,
 	missingEpisodes []int,
@@ -676,6 +1011,11 @@ func collectAnimeIssues(
 	if len(unrecognizedMedia) > 0 {
 		warnings = append(warnings, "Обнаружены нераспознанные медиафайлы, не подходящие под текущий паттерн — они исключены из плана.")
 	}
+	for _, g := range episodeGroups {
+		if g.SelectedMain == "" {
+			warnings = append(warnings, fmt.Sprintf("Эпизод %s пропущен (не выбран основной видеофайл).", g.EpisodeCode))
+		}
+	}
 	return warnings, conflicts
 }
 
@@ -689,25 +1029,27 @@ func appendIncompleteGroupConflicts(conflicts []string, groups []domain.AnimeGro
 }
 
 type planBuildInput struct {
-	hash               string
-	title              string
-	season             string
-	seasonCode         string
-	defaultStrategy    domain.AnimeStrategy
-	matchedPattern     string
-	posterFile         string
-	extraFiles         []string
-	fontFiles          []string
-	episodeGroups      []domain.AnimeEpisodeConflictGroup
-	missingEpisodes    []int
-	voiceGroups        []domain.AnimeGroupSummary
-	subtitleGroups     []domain.AnimeGroupSummary
-	audioByEpisode     map[int]map[string][]mediaparse.AnimeMediaMatch
-	subsByEpisode      map[int]map[string][]mediaparse.AnimeMediaMatch
-	unmatchedTracks    []domain.AnimeFileEntry
-	unrecognizedMedia  []domain.AnimeFileEntry
-	mixedSeasons       bool
-	hasEpisodeConflict bool
+	hash                 string
+	title                string
+	season               string
+	seasonCode           string
+	defaultStrategy      domain.AnimeStrategy
+	matchedPattern       string
+	posterFile           string
+	extraFiles           []string
+	fontFiles            []string
+	episodeGroups        []domain.AnimeEpisodeConflictGroup
+	missingEpisodes      []int
+	voiceGroups          []domain.AnimeGroupSummary
+	subtitleGroups       []domain.AnimeGroupSummary
+	audioByEpisode       map[int]map[string][]mediaparse.AnimeMediaMatch
+	subsByEpisode        map[int]map[string][]mediaparse.AnimeMediaMatch
+	disabledTrackPaths   []string
+	unmatchedTracks      []domain.AnimeFileEntry
+	unrecognizedMedia    []domain.AnimeFileEntry
+	mixedSeasons         bool
+	hasEpisodeConflict   bool
+	skippedEpisodesCount int
 }
 
 func buildAnimeEnrichmentPlan(in *planBuildInput) (plan *domain.AnimeEnrichmentPlan, unavailableReason string) {
@@ -740,6 +1082,7 @@ func buildAnimeEnrichmentPlan(in *planBuildInput) (plan *domain.AnimeEnrichmentP
 	}
 
 	partial := in.hasEpisodeConflict ||
+		in.skippedEpisodesCount > 0 ||
 		len(in.missingEpisodes) > 0 ||
 		len(in.unmatchedTracks) > 0 ||
 		len(in.unrecognizedMedia) > 0 ||
@@ -772,30 +1115,33 @@ func buildEpisodePlansAndSkipped(
 	selectedVoices, selectedSubs []string,
 ) (episodes []domain.AnimeEpisodePlan, skipped []string, ok bool) {
 	episodes = make([]domain.AnimeEpisodePlan, 0, len(in.episodeGroups))
-	skipped = make([]string, 0, len(in.unmatchedTracks)+len(in.unrecognizedMedia))
+	skipped = make([]string, 0, len(in.disabledTrackPaths)+len(in.unmatchedTracks)+len(in.unrecognizedMedia))
 
 	for i := range in.episodeGroups {
 		g := &in.episodeGroups[i]
 		if g.SelectedMain == "" {
 			for j := range g.Videos {
-				skipped = append(skipped, g.Videos[j].Path)
+				if g.Videos[j].Role != domain.AnimeFileRoleExtra {
+					skipped = append(skipped, g.Videos[j].Path)
+				}
 			}
 			continue
 		}
 
-		epPlan, built := buildSingleEpisodePlan(g, in.title, in.season, selectedVoices, selectedSubs, in.audioByEpisode, in.subsByEpisode)
+		epPlan, built := buildSingleEpisodePlan(g, in.title, in.season, selectedVoices, selectedSubs, in.audioByEpisode, in.subsByEpisode, in.fontFiles)
 		if !built {
 			return nil, nil, false
 		}
 		episodes = append(episodes, epPlan)
 
 		for j := range g.Videos {
-			if g.Videos[j].Path != g.SelectedMain {
+			if g.Videos[j].Path != g.SelectedMain && g.Videos[j].Role != domain.AnimeFileRoleExtra {
 				skipped = append(skipped, g.Videos[j].Path)
 			}
 		}
 	}
 
+	skipped = append(skipped, in.disabledTrackPaths...)
 	skipped = append(skipped, collectPaths(in.unmatchedTracks)...)
 	skipped = append(skipped, collectPaths(in.unrecognizedMedia)...)
 	return episodes, skipped, true
@@ -806,6 +1152,7 @@ func buildSingleEpisodePlan(
 	title, season string,
 	selectedVoices, selectedSubs []string,
 	audioByEpisode, subsByEpisode map[int]map[string][]mediaparse.AnimeMediaMatch,
+	fontFiles []string,
 ) (domain.AnimeEpisodePlan, bool) {
 	epStr := strconv.Itoa(g.EpisodeNumber)
 	baseName, ok := mediaparse.FormatAnimeEpisodeBaseName(title, season, epStr)
@@ -827,17 +1174,135 @@ func buildSingleEpisodePlan(
 		return domain.AnimeEpisodePlan{}, false
 	}
 
+	audioPaths, subPaths := splitTrackPaths(tracks)
+	fingerprint := BuildEpisodeFingerprint(remuxName, g.SelectedMain, audioPaths, subPaths, fontFiles)
+
 	return domain.AnimeEpisodePlan{
-		EpisodeNumber:   g.EpisodeNumber,
-		EpisodeCode:     g.EpisodeCode,
-		VideoSourcePath: g.SelectedMain,
-		BaseTargetName:  baseName,
-		RemuxTargetName: remuxName,
-		FlatVideoTarget: baseName + normalizedSourceExt(g.SelectedMain),
-		Tracks:          tracks,
-		RemuxStatus:     domain.AnimeEpisodeRemuxStatusNeedsBuild,
-		ReuseReady:      false,
+		EpisodeNumber:    g.EpisodeNumber,
+		EpisodeCode:      g.EpisodeCode,
+		VideoSourcePath:  g.SelectedMain,
+		BaseTargetName:   baseName,
+		RemuxTargetName:  remuxName,
+		FlatVideoTarget:  baseName + normalizedSourceExt(g.SelectedMain),
+		Tracks:           tracks,
+		RemuxStatus:      domain.AnimeEpisodeRemuxStatusNeedsBuild,
+		ReuseReady:       false,
+		BuildFingerprint: fingerprint,
 	}, true
+}
+
+func splitTrackPaths(tracks []domain.AnimeEpisodeTrackPlan) (audioPaths, subPaths []string) {
+	for _, tr := range tracks {
+		switch tr.Kind {
+		case domain.AnimeTrackKindAudio:
+			audioPaths = append(audioPaths, tr.SourcePath)
+		case domain.AnimeTrackKindSubtitles:
+			subPaths = append(subPaths, tr.SourcePath)
+		}
+	}
+	return audioPaths, subPaths
+}
+
+func applyRemuxReuseStatus(
+	ctx context.Context,
+	history RemuxHistoryReader,
+	checker RemuxArtifactChecker,
+	log *slog.Logger,
+	hash string,
+	result *domain.AnimeAnalysisResult,
+) {
+	if history == nil {
+		return
+	}
+
+	checkpoint, err := history.GetIncompleteRemux(ctx, hash)
+	if err != nil {
+		log.WarnContext(ctx, "failed to read incomplete remux history", "hash", hash, "error", err)
+		result.Warnings = append(result.Warnings, "Не удалось прочитать историю незавершённой переупаковки — статус переиспользования MKV недоступен, потребуется полная сборка.")
+		return
+	}
+	if checkpoint == nil || len(checkpoint.CompletedEpisodes) == 0 {
+		return
+	}
+
+	result.HasIncompleteRemuxHistory = true
+	if result.Plan == nil {
+		return
+	}
+	result.Plan.HasIncompleteRemuxHistory = true
+
+	completedByEp := make(map[int]domain.AnimeCompletedEpisodeRecord, len(checkpoint.CompletedEpisodes))
+	for i := range checkpoint.CompletedEpisodes {
+		rec := checkpoint.CompletedEpisodes[i]
+		completedByEp[rec.EpisodeNumber] = rec
+	}
+
+	reusableCount := 0
+	buildCount := 0
+	var rebuildEpisodes []string
+
+	for i := range result.Plan.Episodes {
+		ep := &result.Plan.Episodes[i]
+		prev, found := completedByEp[ep.EpisodeNumber]
+		if !found {
+			ep.ReuseReady = false
+			ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsBuild
+			buildCount++
+			continue
+		}
+
+		targetPath := strings.TrimSpace(prev.TargetFilePath)
+		if targetPath == "" && strings.TrimSpace(checkpoint.TargetPath) != "" {
+			targetPath = filepath.Join(checkpoint.TargetPath, ep.RemuxTargetName)
+		}
+		ep.ExistingTargetPath = targetPath
+
+		if isEpisodeReusable(ctx, checker, log, ep, &prev, targetPath) {
+			ep.ReuseReady = true
+			ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusReuseReady
+			reusableCount++
+			continue
+		}
+
+		ep.ReuseReady = false
+		ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsRebuild
+		buildCount++
+		rebuildEpisodes = append(rebuildEpisodes, ep.EpisodeCode)
+	}
+
+	result.ReusableEpisodesCount = reusableCount
+	result.BuildEpisodesCount = buildCount
+	result.Plan.ReusableEpisodesCount = reusableCount
+	result.Plan.BuildEpisodesCount = buildCount
+
+	if len(rebuildEpisodes) > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf(
+			"Параметры сборки изменились или готовые MKV отсутствуют/повреждены для эпизодов (%s) — потребуется их пересборка.",
+			strings.Join(rebuildEpisodes, ", "),
+		))
+	}
+}
+
+func isEpisodeReusable(
+	ctx context.Context,
+	checker RemuxArtifactChecker,
+	log *slog.Logger,
+	ep *domain.AnimeEpisodePlan,
+	prev *domain.AnimeCompletedEpisodeRecord,
+	targetPath string,
+) bool {
+	if prev.BuildFingerprint == "" || prev.BuildFingerprint != ep.BuildFingerprint {
+		return false
+	}
+	if checker == nil {
+		return false
+	}
+	status, err := checker.CheckMKV(ctx, targetPath, prev.FileSize)
+	if err != nil {
+		log.WarnContext(ctx, "failed to check existing remux mkv", "episode", ep.EpisodeCode, "path", targetPath, "error", err)
+		return false
+	}
+	return status == domain.RemuxFileIntact
 }
 
 func appendGroupTracksForEpisode(
@@ -914,8 +1379,10 @@ func isCleanAnimeSuccess(
 	mixedSeasons bool,
 	title, season string,
 	plan *domain.AnimeEnrichmentPlan,
+	skippedEpisodesCount int,
 ) bool {
 	return !hasEpisodeConflict &&
+		skippedEpisodesCount == 0 &&
 		len(missingEpisodes) == 0 &&
 		len(unmatchedTracks) == 0 &&
 		len(unrecognizedMedia) == 0 &&
