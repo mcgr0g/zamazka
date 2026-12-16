@@ -2,10 +2,13 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/PuerkitoBio/goquery"
@@ -482,5 +485,595 @@ func TestAnimeAnalysisGet_ErrorsAndUnavailable(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 1, doc.Find(`header a[href="/zamazka/downloads?type=anime"]`).Length())
 		require.Equal(t, 1, doc.Find(`section a[href="/zamazka/downloads?type=anime"]`).Length())
+	})
+}
+
+func TestAnimeAnalysisPost_RecalculateGroupsRolesAndValidation422(t *testing.T) {
+	t.Parallel()
+
+	baseResult := func() domain.AnimeAnalysisResult {
+		return domain.AnimeAnalysisResult{
+			State:               domain.AnimeAnalysisStateConflicts,
+			TorrentHash:         "conf12345678",
+			TorrentName:         "One Punch Man TV-2",
+			Category:            "ani-raw",
+			TotalSize:           10240,
+			TotalFiles:          6,
+			DefaultStrategy:     domain.StrategyRemux,
+			Title:               "One Punch Man",
+			Season:              "2",
+			SeasonCode:          "S02",
+			MatchedStrategyName: "AnimeGroup",
+			MatchedPattern:      "[%g] %t S%s ep.%e%*",
+			EditablePattern:     "[%g] %t S%s ep.%e%*",
+			SampleFile:          "RUS/[anti-raws]One Punch Man S2 ep.01[BDRemux].mkv",
+			PosterFile:          "poster.jpg",
+			VoiceGroups: []domain.AnimeGroupSummary{
+				{Kind: domain.AnimeTrackKindAudio, Name: "SHIZA Project", Enabled: true, Order: 1, CoverageCount: 2, TotalEpisodes: 2},
+				{Kind: domain.AnimeTrackKindAudio, Name: "AniPlague", Enabled: true, Order: 2, CoverageCount: 2, TotalEpisodes: 2},
+			},
+			SubtitleGroups: []domain.AnimeGroupSummary{
+				{Kind: domain.AnimeTrackKindSubtitles, Name: "Crunchyroll", Enabled: false, Order: 1, CoverageCount: 2, TotalEpisodes: 2},
+				{Kind: domain.AnimeTrackKindSubtitles, Name: "Cafesubs", Enabled: true, Order: 2, CoverageCount: 2, TotalEpisodes: 2},
+			},
+			ConflictGroups: []domain.AnimeEpisodeConflictGroup{
+				{
+					EpisodeNumber: 1,
+					EpisodeCode:   "E01",
+					SelectedMain:  "ep.01[BDRemux].mkv",
+					TargetName:    "One Punch Man - S02E01.mkv",
+					HasConflict:   true,
+					Videos: []domain.AnimeFileEntry{
+						{Path: "ep.01[BDRemux].mkv", Size: 4000, Role: domain.AnimeFileRoleMain},
+						{Path: "ep.01 alt.mkv", Size: 2500, Role: domain.AnimeFileRoleExtra},
+						{Path: "ep.01 sample.mkv", Size: 500, Role: domain.AnimeFileRoleSkip},
+					},
+					VideoRoles: map[string]domain.AnimeVideoRole{
+						"ep.01[BDRemux].mkv": domain.AnimeVideoRoleMain,
+						"ep.01 alt.mkv":      domain.AnimeVideoRoleExtra,
+						"ep.01 sample.mkv":   domain.AnimeVideoRoleSkip,
+					},
+				},
+			},
+		}
+	}
+
+	var lastReq domain.AnimeAnalysisRequest
+	svc := &fakeAnimeAnalysisService{
+		analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+			lastReq = req
+			if req.ManualSubmitted && strings.TrimSpace(req.Pattern) == "" {
+				return domain.AnimeAnalysisResult{}, domain.ErrAnalysisEmptyPattern
+			}
+			for _, sel := range req.EpisodeSelections {
+				mainCount := 0
+				for _, v := range sel.Videos {
+					if v.Role == domain.AnimeVideoRoleMain {
+						mainCount++
+					}
+				}
+				if mainCount > 1 {
+					return domain.AnimeAnalysisResult{}, domain.ErrAnalysisMultipleMainVideos
+				}
+			}
+
+			res := baseResult()
+			if !req.ManualSubmitted {
+				return res, nil
+			}
+
+			res.State = domain.AnimeAnalysisStateConflicts
+			res.Title = req.Title
+			res.Season = req.Season
+			res.SeasonCode = "S0" + req.Season
+			res.MatchedPattern = req.Pattern
+			res.EditablePattern = req.Pattern
+			res.HasIncompleteRemuxHistory = true
+			res.ReusableEpisodesCount = 1
+			res.BuildEpisodesCount = 1
+			res.Warnings = []string{"Состав дорожек для E01 изменился — требуется пересборка."}
+			res.VoiceGroups = []domain.AnimeGroupSummary{
+				{Kind: domain.AnimeTrackKindAudio, Name: "AniPlague", Enabled: true, Order: 1, CoverageCount: 2, TotalEpisodes: 2},
+				{Kind: domain.AnimeTrackKindAudio, Name: "SHIZA Project", Enabled: false, Order: 2, CoverageCount: 2, TotalEpisodes: 2},
+			}
+			res.SubtitleGroups = []domain.AnimeGroupSummary{
+				{Kind: domain.AnimeTrackKindSubtitles, Name: "Crunchyroll", Enabled: true, Order: 1, CoverageCount: 2, TotalEpisodes: 2},
+				{Kind: domain.AnimeTrackKindSubtitles, Name: "Cafesubs", Enabled: false, Order: 2, CoverageCount: 2, TotalEpisodes: 2},
+			}
+			res.ConflictGroups[0].SelectedMain = "ep.01 alt.mkv"
+			res.ConflictGroups[0].TargetName = req.Title + " - S0" + req.Season + "E01.mkv"
+			res.ConflictGroups[0].VideoRoles = map[string]domain.AnimeVideoRole{
+				"ep.01[BDRemux].mkv": domain.AnimeVideoRoleExtra,
+				"ep.01 alt.mkv":      domain.AnimeVideoRoleMain,
+				"ep.01 sample.mkv":   domain.AnimeVideoRoleSkip,
+			}
+			res.Plan = &domain.AnimeEnrichmentPlan{
+				TorrentHash:               req.TorrentHash,
+				Title:                     req.Title,
+				SeasonCode:                res.SeasonCode,
+				DefaultStrategy:           domain.StrategyRemux,
+				MatchedPattern:            req.Pattern,
+				FirstTargetName:           req.Title + " - S0" + req.Season + "E01.mkv",
+				LastTargetName:            req.Title + " - S0" + req.Season + "E02.mkv",
+				RangeSummary:              req.Title + " - S0" + req.Season + "E01.mkv ... " + req.Title + " - S0" + req.Season + "E02.mkv",
+				HasIncompleteRemuxHistory: true,
+				ReusableEpisodesCount:     1,
+				BuildEpisodesCount:        1,
+				PosterFile:                "poster.jpg",
+				ExtraFiles:                []string{"ep.01[BDRemux].mkv"},
+				SelectedVoiceGroups:       []string{"AniPlague"},
+				SelectedSubtitleGroups:    []string{"Crunchyroll"},
+				Episodes: []domain.AnimeEpisodePlan{
+					{
+						EpisodeNumber:   1,
+						EpisodeCode:     "E01",
+						VideoSourcePath: "ep.01 alt.mkv",
+						RemuxTargetName: req.Title + " - S0" + req.Season + "E01.mkv",
+						RemuxStatus:     domain.AnimeEpisodeRemuxStatusNeedsRebuild,
+						ReuseReady:      false,
+						Tracks: []domain.AnimeEpisodeTrackPlan{
+							{Kind: domain.AnimeTrackKindAudio, Group: "AniPlague", Language: "ru", SourcePath: "RUS/AniPlague/ep.01.mka"},
+						},
+					},
+					{
+						EpisodeNumber:   2,
+						EpisodeCode:     "E02",
+						VideoSourcePath: "ep.02.mkv",
+						RemuxTargetName: req.Title + " - S0" + req.Season + "E02.mkv",
+						RemuxStatus:     domain.AnimeEpisodeRemuxStatusReuseReady,
+						ReuseReady:      true,
+					},
+				},
+			}
+			return res, nil
+		},
+	}
+
+	h := newAnimeTestHandler(t, svc, nil)
+
+	t.Run("recalculates with manual fields, group reorder/toggle, video roles, MKV reuse, apply hidden fields, and snapshot URL", func(t *testing.T) {
+		form := url.Values{
+			"type":                  {"anime"},
+			"hash":                  {"conf12345678"},
+			"pattern":               {"%t - S%sE%e [%g]"},
+			"title":                 {"One Punch Man Custom"},
+			"season":                {"3"},
+			"voice_group_name_0":    {"SHIZA Project"},
+			"voice_group_order_0":   {"2"},
+			"voice_group_name_1":    {"AniPlague"},
+			"voice_group_enabled_1": {"1"},
+			"voice_group_order_1":   {"1"},
+			"sub_group_name_0":      {"Crunchyroll"},
+			"sub_group_enabled_0":   {"1"},
+			"sub_group_order_0":     {"1"},
+			"sub_group_name_1":      {"Cafesubs"},
+			"sub_group_order_1":     {"2"},
+			"ep_num_0":              {"1"},
+			"ep_0_path_0":           {"ep.01[BDRemux].mkv"},
+			"ep_0_role_0":           {"extra"},
+			"ep_0_path_1":           {"ep.01 alt.mkv"},
+			"ep_0_role_1":           {"main"},
+			"ep_0_path_2":           {"ep.01 sample.mkv"},
+			"ep_0_role_2":           {"skip"},
+		}
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.True(t, lastReq.ManualSubmitted)
+		require.Equal(t, "%t - S%sE%e [%g]", lastReq.Pattern)
+		require.Equal(t, "One Punch Man Custom", lastReq.Title)
+		require.Equal(t, "3", lastReq.Season)
+		require.Equal(t, []domain.AnimeGroupPreference{
+			{Name: "SHIZA Project", Enabled: false, Order: 2},
+			{Name: "AniPlague", Enabled: true, Order: 1},
+		}, lastReq.VoiceGroups)
+		require.Equal(t, []domain.AnimeGroupPreference{
+			{Name: "Crunchyroll", Enabled: true, Order: 1},
+			{Name: "Cafesubs", Enabled: false, Order: 2},
+		}, lastReq.SubtitleGroups)
+		require.Equal(t, []domain.AnimeEpisodeSelection{
+			{
+				EpisodeNumber: 1,
+				Videos: []domain.AnimeVideoSelection{
+					{Path: "ep.01[BDRemux].mkv", Role: domain.AnimeVideoRoleExtra},
+					{Path: "ep.01 alt.mkv", Role: domain.AnimeVideoRoleMain},
+					{Path: "ep.01 sample.mkv", Role: domain.AnimeVideoRoleSkip},
+				},
+			},
+		}, lastReq.EpisodeSelections)
+
+		doc, err := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, err)
+		pageText := doc.Text()
+		require.Contains(t, pageText, "One Punch Man Custom - S03E01.mkv")
+		require.Contains(t, pageText, "One Punch Man Custom - S03E02.mkv")
+		require.Contains(t, pageText, "Требуется пересборка")
+		require.Contains(t, pageText, "Готов к переиспользованию")
+		require.Contains(t, pageText, "Состав дорожек для E01 изменился")
+
+		// Updated group order and checkbox state in form
+		recalcForm := doc.Find(`form[action="/zamazka/analysis"]`)
+		require.Equal(t, "AniPlague", recalcForm.Find(`input[name="voice_group_name_0"]`).AttrOr("value", ""))
+		_, aniChecked := recalcForm.Find(`input[name="voice_group_enabled_0"]`).Attr("checked")
+		require.True(t, aniChecked)
+		require.Equal(t, "SHIZA Project", recalcForm.Find(`input[name="voice_group_name_1"]`).AttrOr("value", ""))
+		_, shizaChecked := recalcForm.Find(`input[name="voice_group_enabled_1"]`).Attr("checked")
+		require.False(t, shizaChecked)
+
+		// Apply form hidden fields match updated manual parameters, groups, and conflict roles
+		applyForm := doc.Find(`form[action="/zamazka/analysis/apply"]`)
+		require.Equal(t, 1, applyForm.Length())
+		require.Equal(t, "1", applyForm.Find(`input[name="manual"]`).AttrOr("value", ""))
+		require.Equal(t, "%t - S%sE%e [%g]", applyForm.Find(`input[name="pattern"]`).AttrOr("value", ""))
+		require.Equal(t, "One Punch Man Custom", applyForm.Find(`input[name="title"]`).AttrOr("value", ""))
+		require.Equal(t, "3", applyForm.Find(`input[name="season"]`).AttrOr("value", ""))
+		require.Equal(t, "AniPlague", applyForm.Find(`input[name="voice_group_name_0"]`).AttrOr("value", ""))
+		require.Equal(t, "1", applyForm.Find(`input[name="voice_group_enabled_0"]`).AttrOr("value", ""))
+		require.Equal(t, "1", applyForm.Find(`input[name="voice_group_order_0"]`).AttrOr("value", ""))
+		require.Equal(t, "SHIZA Project", applyForm.Find(`input[name="voice_group_name_1"]`).AttrOr("value", ""))
+		require.Equal(t, "0", applyForm.Find(`input[name="voice_group_enabled_1"]`).AttrOr("value", ""))
+		require.Equal(t, "2", applyForm.Find(`input[name="voice_group_order_1"]`).AttrOr("value", ""))
+		require.Equal(t, "extra", applyForm.Find(`input[name="ep_0_role_0"]`).AttrOr("value", ""))
+		require.Equal(t, "main", applyForm.Find(`input[name="ep_0_role_1"]`).AttrOr("value", ""))
+		require.Equal(t, "skip", applyForm.Find(`input[name="ep_0_role_2"]`).AttrOr("value", ""))
+
+		// Snapshot URL carries manual params, groups, and video roles
+		snapHref := doc.Find(`a[href*="/zamazka/analysis/snapshot"]`).AttrOr("href", "")
+		require.NotEmpty(t, snapHref)
+		parsedURL, err := url.Parse(snapHref)
+		require.NoError(t, err)
+		q := parsedURL.Query()
+		require.Equal(t, "anime", q.Get("type"))
+		require.Equal(t, "1", q.Get("manual"))
+		require.Equal(t, "%t - S%sE%e [%g]", q.Get("pattern"))
+		require.Equal(t, "One Punch Man Custom", q.Get("title"))
+		require.Equal(t, "3", q.Get("season"))
+		require.Equal(t, []string{"0:2:SHIZA Project", "1:1:AniPlague"}, q["vg"])
+		require.Equal(t, []string{"1:1:Crunchyroll", "0:2:Cafesubs"}, q["sg"])
+		require.Equal(t, []string{"1:extra:ep.01[BDRemux].mkv", "1:main:ep.01 alt.mkv", "1:skip:ep.01 sample.mkv"}, q["ep_role"])
+	})
+
+	t.Run("422 on empty pattern preserves title, season, group preferences, and conflict video roles", func(t *testing.T) {
+		form := url.Values{
+			"type":                  {"anime"},
+			"hash":                  {"conf12345678"},
+			"pattern":               {"   "},
+			"title":                 {"Kept Title"},
+			"season":                {"4"},
+			"voice_group_name_0":    {"SHIZA Project"},
+			"voice_group_order_0":   {"5"},
+			"voice_group_name_1":    {"AniPlague"},
+			"voice_group_enabled_1": {"1"},
+			"voice_group_order_1":   {"1"},
+			"sub_group_name_0":      {"Crunchyroll"},
+			"sub_group_enabled_0":   {"1"},
+			"sub_group_order_0":     {"3"},
+			"ep_num_0":              {"1"},
+			"ep_0_path_0":           {"ep.01[BDRemux].mkv"},
+			"ep_0_role_0":           {"extra"},
+			"ep_0_path_1":           {"ep.01 alt.mkv"},
+			"ep_0_role_1":           {"main"},
+			"ep_0_path_2":           {"ep.01 sample.mkv"},
+			"ep_0_role_2":           {"skip"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		doc, err := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, err)
+
+		require.Contains(t, doc.Find(`[role="alert"]`).Text(), "паттерн")
+		require.Equal(t, "", doc.Find(`input[name="pattern"]`).AttrOr("value", ""))
+		require.Equal(t, "Kept Title", doc.Find(`input[name="title"]`).AttrOr("value", ""))
+		require.Equal(t, "4", doc.Find(`input[name="season"]`).AttrOr("value", ""))
+
+		_, shizaChecked := doc.Find(`input[name="voice_group_enabled_0"]`).Attr("checked")
+		require.False(t, shizaChecked)
+		require.Equal(t, "5", doc.Find(`input[name="voice_group_order_0"]`).AttrOr("value", ""))
+		_, aniChecked := doc.Find(`input[name="voice_group_enabled_1"]`).Attr("checked")
+		require.True(t, aniChecked)
+		require.Equal(t, "1", doc.Find(`input[name="voice_group_order_1"]`).AttrOr("value", ""))
+
+		_, crunchyChecked := doc.Find(`input[name="sub_group_enabled_0"]`).Attr("checked")
+		require.True(t, crunchyChecked)
+		require.Equal(t, "3", doc.Find(`input[name="sub_group_order_0"]`).AttrOr("value", ""))
+
+		require.Equal(t, "extra", doc.Find(`select[name="ep_0_role_0"] option[selected]`).AttrOr("value", ""))
+		require.Equal(t, "main", doc.Find(`select[name="ep_0_role_1"] option[selected]`).AttrOr("value", ""))
+		require.Equal(t, "skip", doc.Find(`select[name="ep_0_role_2"] option[selected]`).AttrOr("value", ""))
+	})
+
+	t.Run("422 on multiple main videos for one episode preserves all main selections and inputs", func(t *testing.T) {
+		form := url.Values{
+			"type":                  {"anime"},
+			"hash":                  {"conf12345678"},
+			"pattern":               {"[%g] %t S%s ep.%e%*"},
+			"title":                 {"Multi Main Title"},
+			"season":                {"2"},
+			"voice_group_name_0":    {"SHIZA Project"},
+			"voice_group_enabled_0": {"1"},
+			"voice_group_order_0":   {"2"},
+			"ep_num_0":              {"1"},
+			"ep_0_path_0":           {"ep.01[BDRemux].mkv"},
+			"ep_0_role_0":           {"main"},
+			"ep_0_path_1":           {"ep.01 alt.mkv"},
+			"ep_0_role_1":           {"main"},
+			"ep_0_path_2":           {"ep.01 sample.mkv"},
+			"ep_0_role_2":           {"extra"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		doc, err := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, err)
+
+		require.Contains(t, doc.Find(`[role="alert"]`).Text(), "более одного")
+		require.Equal(t, "[%g] %t S%s ep.%e%*", doc.Find(`input[name="pattern"]`).AttrOr("value", ""))
+		require.Equal(t, "Multi Main Title", doc.Find(`input[name="title"]`).AttrOr("value", ""))
+		require.Equal(t, "2", doc.Find(`input[name="season"]`).AttrOr("value", ""))
+		require.Equal(t, "2", doc.Find(`input[name="voice_group_order_0"]`).AttrOr("value", ""))
+
+		require.Equal(t, "main", doc.Find(`select[name="ep_0_role_0"] option[selected]`).AttrOr("value", ""))
+		require.Equal(t, "main", doc.Find(`select[name="ep_0_role_1"] option[selected]`).AttrOr("value", ""))
+		require.Equal(t, "extra", doc.Find(`select[name="ep_0_role_2"] option[selected]`).AttrOr("value", ""))
+	})
+}
+
+func TestAnimeAnalysis_SnapshotAndApply(t *testing.T) {
+	t.Parallel()
+
+	t.Run("snapshot downloads JSON without secrets and restores manual params, groups, and roles with colons", func(t *testing.T) {
+		var capturedSnapReq domain.AnimeAnalysisRequest
+		svc := &fakeAnimeAnalysisService{
+			snapshotFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeDiagnosticSnapshot, error) {
+				capturedSnapReq = req
+				return domain.AnimeDiagnosticSnapshot{
+					TorrentHash: req.TorrentHash,
+					TorrentName: "One Punch Man TV-2",
+					Category:    "ani-raw",
+					State:       domain.AnimeAnalysisStateConflicts,
+					Files: []domain.AnimeSnapshotFile{
+						{Path: "Season 2: Ep/ep:01.mkv", Size: 4000, Role: domain.AnimeFileRoleMain},
+					},
+					VoiceGroups: []domain.AnimeSnapshotGroup{
+						{Kind: domain.AnimeTrackKindAudio, Name: "SHIZA:Project", Enabled: false, Order: 2, CoverageCount: 1, TotalEpisodes: 2},
+					},
+				}, nil
+			},
+		}
+		h := newAnimeTestHandler(t, svc, nil)
+
+		q := url.Values{
+			"type":    {"anime"},
+			"hash":    {"1234567890abcdef"},
+			"manual":  {"1"},
+			"pattern": {"[%g] %t - %e%*"},
+			"title":   {"One Punch Man"},
+			"season":  {"2"},
+			"vg":      {"0:2:SHIZA:Project", "1:1:AniPlague"},
+			"sg":      {"1:1:Crunchyroll"},
+			"ep_role": {"1:extra:Season 2: Ep/ep:01.mkv", "1:main:Season 2: Ep/ep:01 alt.mkv"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis/snapshot?"+q.Encode(), http.NoBody)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "application/json; charset=utf-8", rec.Header().Get("Content-Type"))
+		require.Equal(t, `attachment; filename="snapshot-12345678.json"`, rec.Header().Get("Content-Disposition"))
+		require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+
+		require.True(t, capturedSnapReq.ManualSubmitted)
+		require.Equal(t, "[%g] %t - %e%*", capturedSnapReq.Pattern)
+		require.Equal(t, "One Punch Man", capturedSnapReq.Title)
+		require.Equal(t, "2", capturedSnapReq.Season)
+		require.Equal(t, []domain.AnimeGroupPreference{
+			{Name: "SHIZA:Project", Enabled: false, Order: 2},
+			{Name: "AniPlague", Enabled: true, Order: 1},
+		}, capturedSnapReq.VoiceGroups)
+		require.Equal(t, []domain.AnimeGroupPreference{
+			{Name: "Crunchyroll", Enabled: true, Order: 1},
+		}, capturedSnapReq.SubtitleGroups)
+		require.Equal(t, []domain.AnimeEpisodeSelection{
+			{
+				EpisodeNumber: 1,
+				Videos: []domain.AnimeVideoSelection{
+					{Path: "Season 2: Ep/ep:01.mkv", Role: domain.AnimeVideoRoleExtra},
+					{Path: "Season 2: Ep/ep:01 alt.mkv", Role: domain.AnimeVideoRoleMain},
+				},
+			},
+		}, capturedSnapReq.EpisodeSelections)
+
+		var snap domain.AnimeDiagnosticSnapshot
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &snap))
+		require.Equal(t, "1234567890abcdef", snap.TorrentHash)
+		bodyText := rec.Body.String()
+		require.NotContains(t, bodyText, "password")
+		require.NotContains(t, bodyText, "username")
+	})
+
+	t.Run("apply returns 501 fallback when AnimeApplyHandler is nil", func(t *testing.T) {
+		svc := &fakeAnimeAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+				return domain.AnimeAnalysisResult{
+					State:       domain.AnimeAnalysisStateSuccess,
+					TorrentHash: req.TorrentHash,
+					TorrentName: "One Punch Man TV-2",
+					Category:    "ani-raw",
+					Plan: &domain.AnimeEnrichmentPlan{
+						TorrentHash:  req.TorrentHash,
+						Title:        "One Punch Man",
+						SeasonCode:   "S02",
+						RangeSummary: "One Punch Man - S02E01.mkv ... One Punch Man - S02E02.mkv",
+					},
+				}, nil
+			},
+		}
+		h := newAnimeTestHandler(t, svc, nil)
+
+		for _, dryRun := range []string{"1", "0"} {
+			form := url.Values{
+				"type":    {"anime"},
+				"hash":    {"h123"},
+				"dry_run": {dryRun},
+			}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusNotImplemented, rec.Code)
+			doc, err := goquery.NewDocumentFromReader(rec.Body)
+			require.NoError(t, err)
+			require.Contains(t, doc.Text(), "One Punch Man - S02E01.mkv ... One Punch Man - S02E02.mkv")
+			require.Equal(t, "/zamazka/analysis?type=anime&hash=h123", doc.Find(`a[href="/zamazka/analysis?type=anime&hash=h123"]`).AttrOr("href", ""))
+		}
+	})
+
+	t.Run("apply reconstructs request, runs AnalyzeAnime, and forwards full plan and dryRun to AnimeApplyHandler", func(t *testing.T) {
+		var analyzedReq domain.AnimeAnalysisRequest
+		expectedPlan := domain.AnimeEnrichmentPlan{
+			TorrentHash:            "h123",
+			Title:                  "One Punch Man",
+			SeasonCode:             "S02",
+			DefaultStrategy:        domain.StrategyRemux,
+			MatchedPattern:         "[%g] %t - %e%*",
+			FirstTargetName:        "One Punch Man - S02E01.mkv",
+			LastTargetName:         "One Punch Man - S02E02.mkv",
+			RangeSummary:           "One Punch Man - S02E01.mkv ... One Punch Man - S02E02.mkv",
+			PartialAssembly:        true,
+			PosterFile:             "poster.jpg",
+			ExtraFiles:             []string{"ep.01[BDRemux].mkv"},
+			FontFiles:              []string{"Fonts/Main.ttf"},
+			SelectedVoiceGroups:    []string{"AniPlague"},
+			SelectedSubtitleGroups: []string{"Crunchyroll"},
+			Episodes: []domain.AnimeEpisodePlan{
+				{EpisodeNumber: 1, EpisodeCode: "E01", VideoSourcePath: "ep.01 alt.mkv", RemuxTargetName: "One Punch Man - S02E01.mkv", RemuxStatus: domain.AnimeEpisodeRemuxStatusNeedsBuild},
+				{EpisodeNumber: 2, EpisodeCode: "E02", VideoSourcePath: "ep.02.mkv", RemuxTargetName: "One Punch Man - S02E02.mkv", RemuxStatus: domain.AnimeEpisodeRemuxStatusReuseReady, ReuseReady: true},
+			},
+		}
+		svc := &fakeAnimeAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+				analyzedReq = req
+				return domain.AnimeAnalysisResult{
+					State:       domain.AnimeAnalysisStateConflicts,
+					TorrentHash: req.TorrentHash,
+					TorrentName: "One Punch Man",
+					Category:    "ani-raw",
+					Plan:        &expectedPlan,
+				}, nil
+			},
+		}
+
+		var gotPlan domain.AnimeEnrichmentPlan
+		var gotDryRun bool
+		h := newAnimeTestHandler(t, svc, func(w http.ResponseWriter, _ *http.Request, plan domain.AnimeEnrichmentPlan, dryRun bool) {
+			gotPlan = plan
+			gotDryRun = dryRun
+			w.WriteHeader(http.StatusAccepted)
+		})
+
+		form := url.Values{
+			"type":                  {"anime"},
+			"hash":                  {"h123"},
+			"manual":                {"1"},
+			"pattern":               {"[%g] %t - %e%*"},
+			"title":                 {"One Punch Man"},
+			"season":                {"2"},
+			"voice_group_name_0":    {"AniPlague"},
+			"voice_group_enabled_0": {"1"},
+			"voice_group_order_0":   {"1"},
+			"sub_group_name_0":      {"Crunchyroll"},
+			"sub_group_enabled_0":   {"1"},
+			"sub_group_order_0":     {"1"},
+			"ep_num_0":              {"1"},
+			"ep_0_path_0":           {"ep.01[BDRemux].mkv"},
+			"ep_0_role_0":           {"extra"},
+			"ep_0_path_1":           {"ep.01 alt.mkv"},
+			"ep_0_role_1":           {"main"},
+			"dry_run":               {"1"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusAccepted, rec.Code)
+		require.True(t, gotDryRun)
+		require.True(t, analyzedReq.ManualSubmitted)
+		require.Equal(t, "[%g] %t - %e%*", analyzedReq.Pattern)
+		require.Equal(t, "One Punch Man", analyzedReq.Title)
+		require.Equal(t, "2", analyzedReq.Season)
+		require.Equal(t, []domain.AnimeGroupPreference{{Name: "AniPlague", Enabled: true, Order: 1}}, analyzedReq.VoiceGroups)
+		require.Equal(t, []domain.AnimeGroupPreference{{Name: "Crunchyroll", Enabled: true, Order: 1}}, analyzedReq.SubtitleGroups)
+		require.Equal(t, []domain.AnimeEpisodeSelection{
+			{
+				EpisodeNumber: 1,
+				Videos: []domain.AnimeVideoSelection{
+					{Path: "ep.01[BDRemux].mkv", Role: domain.AnimeVideoRoleExtra},
+					{Path: "ep.01 alt.mkv", Role: domain.AnimeVideoRoleMain},
+				},
+			},
+		}, analyzedReq.EpisodeSelections)
+		require.Equal(t, expectedPlan, gotPlan)
+	})
+
+	t.Run("apply blocks with 422 and PlanUnavailableReason when Plan is nil", func(t *testing.T) {
+		var applyCalled bool
+		svc := &fakeAnimeAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+				return domain.AnimeAnalysisResult{
+					State:                 domain.AnimeAnalysisStateConflicts,
+					TorrentHash:           req.TorrentHash,
+					TorrentName:           "No Title Anime",
+					Category:              "ani-raw",
+					EditablePattern:       "%* - %e",
+					PlanUnavailableReason: "Укажите название аниме, чтобы сформировать итоговые имена Jellyfin.",
+				}, nil
+			},
+		}
+		h := newAnimeTestHandler(t, svc, func(w http.ResponseWriter, _ *http.Request, _ domain.AnimeEnrichmentPlan, _ bool) {
+			applyCalled = true
+			w.WriteHeader(http.StatusAccepted)
+		})
+
+		form := url.Values{
+			"type":    {"anime"},
+			"hash":    {"blocked"},
+			"dry_run": {"0"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		require.False(t, applyCalled)
+		doc, err := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, err)
+		require.Contains(t, doc.Find(`[role="alert"]`).Text(), "Укажите название аниме")
+	})
+
+	t.Run("apply returns 400 when hash is missing", func(t *testing.T) {
+		h := newAnimeTestHandler(t, &fakeAnimeAnalysisService{}, nil)
+
+		form := url.Values{
+			"type": {"anime"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 }

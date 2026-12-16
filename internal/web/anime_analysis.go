@@ -4,9 +4,9 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"html"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"zamazka/internal/domain"
@@ -86,6 +86,7 @@ type animeAnalysisViewData struct {
 	IsIncomplete               bool
 	IsSuccess                  bool
 	IsConflicts                bool
+	ManualSubmitted            bool
 	MatchedStrategyName        string
 	MatchedPattern             string
 	EditablePattern            string
@@ -157,24 +158,21 @@ func (h *appHandler) handleAnimeAnalysisPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), domain.AnimeAnalysisRequest{
-		TorrentHash:     hash,
-		ManualSubmitted: true,
-		Pattern:         r.PostForm.Get("pattern"),
-		Title:           r.PostForm.Get("title"),
-		Season:          r.PostForm.Get("season"),
-	})
+	req := parseAnimeAnalysisRequest(r, hash, true)
+	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), req)
 	if err != nil {
-		if errors.Is(err, domain.ErrAnalysisEmptyPattern) || errors.Is(err, domain.ErrAnalysisMultipleMainVideos) {
-			writeHTMLResponse(w, r, http.StatusUnprocessableEntity, []byte("<!doctype html><html><body><p>Ошибка валидации анализа аниме</p></body></html>"))
+		if validationMsg := animeValidationMessage(err); validationMsg != "" {
+			h.renderAnimeValidationError(w, r, &req, validationMsg)
 			return
 		}
 		h.renderAnimeAnalysisError(w, r, hash, err)
 		return
 	}
 
-	body := fmt.Sprintf("<!doctype html><html><body><h1>Анализ аниме</h1><p>%s</p></body></html>", html.EscapeString(res.TorrentName))
-	writeHTMLResponse(w, r, http.StatusOK, []byte(body))
+	data := h.buildAnimeAnalysisViewData(&res, "")
+	data.ManualSubmitted = req.ManualSubmitted
+	data.SnapshotURL = h.animeSnapshotURLForRequest(&req)
+	h.renderTemplate(w, r, http.StatusOK, h.pages.animeAnalysis, data, "anime_analysis")
 }
 
 func (h *appHandler) handleAnimeSnapshotGet(w http.ResponseWriter, r *http.Request, hash string) {
@@ -183,10 +181,13 @@ func (h *appHandler) handleAnimeSnapshotGet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	snap, err := h.animeAnalysis.BuildAnimeSnapshot(r.Context(), domain.AnimeAnalysisRequest{
-		TorrentHash: hash,
-	})
+	req := parseAnimeRequestFromQuery(r, hash)
+	snap, err := h.animeAnalysis.BuildAnimeSnapshot(r.Context(), req)
 	if err != nil {
+		if validationMsg := animeValidationMessage(err); validationMsg != "" {
+			h.renderAnimeValidationError(w, r, &req, validationMsg)
+			return
+		}
 		h.renderAnimeAnalysisError(w, r, hash, err)
 		return
 	}
@@ -195,27 +196,56 @@ func (h *appHandler) handleAnimeSnapshotGet(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *appHandler) handleAnimeApplyPost(w http.ResponseWriter, r *http.Request) {
+	if h.animeAnalysis == nil {
+		h.renderAnimeUnavailableHandoff(w, r)
+		return
+	}
+
 	hash := strings.TrimSpace(r.PostForm.Get("hash"))
 	if hash == "" {
-		data := handoffUnavailableViewData{
-			StylesheetURL: h.prefix + staticBulmaSuffix,
-			BackURL:       h.downloadsListURL(domain.CategoryAnime),
-			HeaderTitle:   "Анализ аниме",
-			Heading:       "Некорректные данные подтверждения плана",
-			Message:       "Для подтверждения плана не хватает идентификатора аниме-загрузки.",
+		h.renderAnimeAnalysisBadRequest(w, r, "Для подтверждения плана не хватает идентификатора аниме-загрузки.")
+		return
+	}
+
+	manualSubmitted := r.PostForm.Has("pattern")
+	if r.PostForm.Has("manual") {
+		manualSubmitted = r.PostForm.Get("manual") == "1"
+	}
+
+	req := parseAnimeAnalysisRequest(r, hash, manualSubmitted)
+	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), req)
+	if err != nil {
+		if validationMsg := animeValidationMessage(err); validationMsg != "" {
+			h.renderAnimeValidationError(w, r, &req, validationMsg)
+			return
 		}
-		h.renderTemplate(w, r, http.StatusBadRequest, h.pages.handoffUnavailable, data, "handoff_unavailable")
+		h.renderAnimeAnalysisError(w, r, hash, err)
 		return
 	}
 
-	plan := domain.AnimeEnrichmentPlan{
-		TorrentHash: hash,
+	if res.Plan == nil {
+		reason := strings.TrimSpace(res.PlanUnavailableReason)
+		if reason == "" {
+			reason = "План обогащения недоступен для подтверждения. Уточните обязательные сведения и повторите анализ."
+		}
+		data := h.buildAnimeAnalysisViewData(&res, reason)
+		data.ManualSubmitted = req.ManualSubmitted
+		data.SnapshotURL = h.animeSnapshotURLForRequest(&req)
+		h.renderTemplate(w, r, http.StatusUnprocessableEntity, h.pages.animeAnalysis, data, "anime_analysis")
+		return
 	}
+
 	dryRun := strings.TrimSpace(r.PostForm.Get("dry_run")) == "1"
-
 	if h.animeApplyHandler != nil {
-		h.animeApplyHandler(w, r, plan, dryRun)
+		h.animeApplyHandler(w, r, *res.Plan, dryRun)
 		return
+	}
+
+	detailLabel := "Тип контента"
+	detailValue := contentTypeLabel(domain.CategoryAnime)
+	if res.Plan.RangeSummary != "" {
+		detailLabel = "Диапазон имён Jellyfin"
+		detailValue = res.Plan.RangeSummary
 	}
 
 	h.renderApplyUnavailableHandoff(
@@ -225,9 +255,49 @@ func (h *appHandler) handleAnimeApplyPost(w http.ResponseWriter, r *http.Request
 		dryRun,
 		"Подготовленный план обогащения аниме передан корректно, но выполнение обработки будет подключено на этапе anime-processing.",
 		"Запрос пробного запуска (DryRun) по подготовленному плану аниме передан корректно, но проверка без изменений будет подключена на этапе apply-processing.",
-		"Тип контента",
-		contentTypeLabel(domain.CategoryAnime),
+		detailLabel,
+		detailValue,
 	)
+}
+
+func (h *appHandler) renderAnimeValidationError(w http.ResponseWriter, r *http.Request, req *domain.AnimeAnalysisRequest, validationMsg string) {
+	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), domain.AnimeAnalysisRequest{
+		TorrentHash: req.TorrentHash,
+	})
+	if err != nil {
+		h.renderAnimeAnalysisError(w, r, req.TorrentHash, err)
+		return
+	}
+
+	if req.ManualSubmitted {
+		res.EditablePattern = strings.TrimSpace(req.Pattern)
+		if r.PostForm.Has("title") {
+			res.Title = strings.TrimSpace(req.Title)
+		} else if v := strings.TrimSpace(req.Title); v != "" {
+			res.Title = v
+		}
+		if r.PostForm.Has("season") {
+			res.Season = strings.TrimSpace(req.Season)
+		} else if v := strings.TrimSpace(req.Season); v != "" {
+			res.Season = v
+		}
+	}
+
+	data := h.buildAnimeAnalysisViewData(&res, validationMsg)
+	data.ManualSubmitted = req.ManualSubmitted
+	applyAnimeGroupPreferencesToViewData(data.VoiceGroups, req.VoiceGroups)
+	applyAnimeGroupPreferencesToViewData(data.SubtitleGroups, req.SubtitleGroups)
+	applyAnimeEpisodeSelectionsToViewData(&data, req.EpisodeSelections)
+	h.renderTemplate(w, r, http.StatusUnprocessableEntity, h.pages.animeAnalysis, data, "anime_analysis")
+}
+
+func (h *appHandler) renderAnimeAnalysisBadRequest(w http.ResponseWriter, r *http.Request, message string) {
+	data := animeAnalysisViewData{
+		StylesheetURL: h.prefix + staticBulmaSuffix,
+		BackURL:       h.downloadsListURL(domain.CategoryAnime),
+		ErrorMessage:  message,
+	}
+	h.renderTemplate(w, r, http.StatusBadRequest, h.pages.animeAnalysis, data, "anime_analysis")
 }
 
 func (h *appHandler) renderAnimeAnalysisError(w http.ResponseWriter, r *http.Request, hash string, err error) {
@@ -578,4 +648,252 @@ func (h *appHandler) animeAnalysisURL(hash string) string {
 
 func (h *appHandler) animeSnapshotURL(hash string) string {
 	return fmt.Sprintf("%s/analysis/snapshot?type=%s&hash=%s", h.prefix, domain.CategoryAnime, url.QueryEscape(hash))
+}
+
+// animeSnapshotURLForRequest добавляет к ссылке на снимок текущие ручные правки, настройки групп и роли спорных видео.
+func (h *appHandler) animeSnapshotURLForRequest(req *domain.AnimeAnalysisRequest) string {
+	base := h.animeSnapshotURL(req.TorrentHash)
+	if !req.ManualSubmitted && len(req.VoiceGroups) == 0 && len(req.SubtitleGroups) == 0 && len(req.EpisodeSelections) == 0 {
+		return base
+	}
+
+	q := url.Values{}
+	if req.ManualSubmitted {
+		q.Set("manual", "1")
+		q.Set("pattern", req.Pattern)
+		q.Set("title", req.Title)
+		q.Set("season", req.Season)
+	}
+	appendAnimeGroupQuery(q, "vg", req.VoiceGroups)
+	appendAnimeGroupQuery(q, "sg", req.SubtitleGroups)
+	for _, sel := range req.EpisodeSelections {
+		for _, v := range sel.Videos {
+			q.Add("ep_role", fmt.Sprintf("%d:%s:%s", sel.EpisodeNumber, v.Role, v.Path))
+		}
+	}
+	if len(q) == 0 {
+		return base
+	}
+	return base + "&" + q.Encode()
+}
+
+func appendAnimeGroupQuery(q url.Values, key string, groups []domain.AnimeGroupPreference) {
+	for _, g := range groups {
+		enabled := "0"
+		if g.Enabled {
+			enabled = "1"
+		}
+		q.Add(key, fmt.Sprintf("%s:%d:%s", enabled, g.Order, g.Name))
+	}
+}
+
+func parseAnimeRequestFromQuery(r *http.Request, hash string) domain.AnimeAnalysisRequest {
+	q := r.URL.Query()
+	req := domain.AnimeAnalysisRequest{
+		TorrentHash:       hash,
+		VoiceGroups:       parseAnimeGroupPrefsFromQuery(q["vg"]),
+		SubtitleGroups:    parseAnimeGroupPrefsFromQuery(q["sg"]),
+		EpisodeSelections: parseAnimeEpisodeSelectionsFromQuery(q["ep_role"]),
+	}
+	if q.Get("manual") == "1" && strings.TrimSpace(q.Get("pattern")) != "" {
+		req.ManualSubmitted = true
+		req.Pattern = q.Get("pattern")
+		req.Title = q.Get("title")
+		req.Season = q.Get("season")
+	}
+	return req
+}
+
+func parseAnimeGroupPrefsFromQuery(raw []string) []domain.AnimeGroupPreference {
+	var prefs []domain.AnimeGroupPreference
+	for i, item := range raw {
+		parts := strings.SplitN(item, ":", 3)
+		if len(parts) != 3 || parts[2] == "" {
+			continue
+		}
+		order, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err != nil {
+			order = i + 1
+		}
+		prefs = append(prefs, domain.AnimeGroupPreference{
+			Name:    parts[2],
+			Enabled: parts[0] == "1",
+			Order:   order,
+		})
+	}
+	return prefs
+}
+
+func parseAnimeEpisodeSelectionsFromQuery(raw []string) []domain.AnimeEpisodeSelection {
+	byEp := make(map[int][]domain.AnimeVideoSelection)
+	var epOrder []int
+	for _, item := range raw {
+		parts := strings.SplitN(item, ":", 3)
+		if len(parts) != 3 || parts[2] == "" {
+			continue
+		}
+		epNum, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil {
+			continue
+		}
+		if _, exists := byEp[epNum]; !exists {
+			epOrder = append(epOrder, epNum)
+		}
+		byEp[epNum] = append(byEp[epNum], domain.AnimeVideoSelection{
+			Path: parts[2],
+			Role: parseAnimeVideoRole(parts[1]),
+		})
+	}
+	if len(epOrder) == 0 {
+		return nil
+	}
+	out := make([]domain.AnimeEpisodeSelection, 0, len(epOrder))
+	for _, epNum := range epOrder {
+		out = append(out, domain.AnimeEpisodeSelection{
+			EpisodeNumber: epNum,
+			Videos:        byEp[epNum],
+		})
+	}
+	return out
+}
+
+func parseAnimeAnalysisRequest(r *http.Request, hash string, manualSubmitted bool) domain.AnimeAnalysisRequest {
+	return domain.AnimeAnalysisRequest{
+		TorrentHash:       hash,
+		ManualSubmitted:   manualSubmitted,
+		Pattern:           r.PostForm.Get("pattern"),
+		Title:             r.PostForm.Get("title"),
+		Season:            r.PostForm.Get("season"),
+		VoiceGroups:       parseAnimeGroupPreferencesFromPost(r, "voice_group"),
+		SubtitleGroups:    parseAnimeGroupPreferencesFromPost(r, "sub_group"),
+		EpisodeSelections: parseAnimeEpisodeSelectionsFromPost(r),
+	}
+}
+
+func parseAnimeGroupPreferencesFromPost(r *http.Request, prefix string) []domain.AnimeGroupPreference {
+	var prefs []domain.AnimeGroupPreference
+	for i := 0; ; i++ {
+		nameKey := fmt.Sprintf("%s_name_%d", prefix, i)
+		if !r.PostForm.Has(nameKey) {
+			break
+		}
+		name := r.PostForm.Get(nameKey)
+		if name == "" {
+			continue
+		}
+		enabledVal := strings.TrimSpace(r.PostForm.Get(fmt.Sprintf("%s_enabled_%d", prefix, i)))
+		enabled := enabledVal == "1" || enabledVal == "true" || enabledVal == "on"
+		order, err := strconv.Atoi(strings.TrimSpace(r.PostForm.Get(fmt.Sprintf("%s_order_%d", prefix, i))))
+		if err != nil {
+			order = i + 1
+		}
+		prefs = append(prefs, domain.AnimeGroupPreference{
+			Name:    name,
+			Enabled: enabled,
+			Order:   order,
+		})
+	}
+	return prefs
+}
+
+func parseAnimeEpisodeSelectionsFromPost(r *http.Request) []domain.AnimeEpisodeSelection {
+	var selections []domain.AnimeEpisodeSelection
+	for i := 0; ; i++ {
+		epNumKey := fmt.Sprintf("ep_num_%d", i)
+		if !r.PostForm.Has(epNumKey) {
+			break
+		}
+		epNum, err := strconv.Atoi(strings.TrimSpace(r.PostForm.Get(epNumKey)))
+		if err != nil {
+			continue
+		}
+
+		var videos []domain.AnimeVideoSelection
+		for j := 0; ; j++ {
+			pathKey := fmt.Sprintf("ep_%d_path_%d", i, j)
+			roleKey := fmt.Sprintf("ep_%d_role_%d", i, j)
+			if !r.PostForm.Has(pathKey) && !r.PostForm.Has(roleKey) {
+				break
+			}
+			path := r.PostForm.Get(pathKey)
+			if path == "" {
+				continue
+			}
+			videos = append(videos, domain.AnimeVideoSelection{
+				Path: path,
+				Role: parseAnimeVideoRole(r.PostForm.Get(roleKey)),
+			})
+		}
+
+		selections = append(selections, domain.AnimeEpisodeSelection{
+			EpisodeNumber: epNum,
+			Videos:        videos,
+		})
+	}
+	return selections
+}
+
+func parseAnimeVideoRole(raw string) domain.AnimeVideoRole {
+	switch strings.TrimSpace(raw) {
+	case string(domain.AnimeVideoRoleMain):
+		return domain.AnimeVideoRoleMain
+	case string(domain.AnimeVideoRoleExtra):
+		return domain.AnimeVideoRoleExtra
+	default:
+		return domain.AnimeVideoRoleSkip
+	}
+}
+
+func applyAnimeGroupPreferencesToViewData(groups []animeGroupView, prefs []domain.AnimeGroupPreference) {
+	if len(groups) == 0 || len(prefs) == 0 {
+		return
+	}
+	byName := make(map[string]domain.AnimeGroupPreference, len(prefs))
+	for _, p := range prefs {
+		byName[p.Name] = p
+	}
+	for i := range groups {
+		if pref, ok := byName[groups[i].Name]; ok {
+			groups[i].Enabled = pref.Enabled
+			groups[i].Order = pref.Order
+		}
+	}
+}
+
+func applyAnimeEpisodeSelectionsToViewData(data *animeAnalysisViewData, selections []domain.AnimeEpisodeSelection) {
+	if len(selections) == 0 || len(data.ConflictGroups) == 0 {
+		return
+	}
+	byEp := make(map[int]map[string]domain.AnimeVideoRole, len(selections))
+	for _, sel := range selections {
+		if len(sel.Videos) == 0 {
+			continue
+		}
+		roleByPath := make(map[string]domain.AnimeVideoRole, len(sel.Videos))
+		for _, v := range sel.Videos {
+			roleByPath[v.Path] = v.Role
+		}
+		byEp[sel.EpisodeNumber] = roleByPath
+	}
+
+	for i := range data.ConflictGroups {
+		g := &data.ConflictGroups[i]
+		roleByPath, ok := byEp[g.EpisodeNumber]
+		if !ok {
+			continue
+		}
+		for j := range g.Videos {
+			role, hasRole := roleByPath[g.Videos[j].Path]
+			if !hasRole {
+				continue
+			}
+			g.Videos[j].IsMain = role == domain.AnimeVideoRoleMain
+			g.Videos[j].IsExtra = role == domain.AnimeVideoRoleExtra
+			g.Videos[j].IsSkip = role == domain.AnimeVideoRoleSkip
+		}
+	}
+}
+
+func animeValidationMessage(err error) string {
+	return seriesValidationMessage(err)
 }

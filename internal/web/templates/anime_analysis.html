@@ -170,35 +170,26 @@
         <form method="post" action="{{.ApplyActionURL}}" class="mb-3">
           <input type="hidden" name="type" value="anime">
           <input type="hidden" name="hash" value="{{.TorrentHash}}">
-          <input type="hidden" name="title" value="{{.PlanTitle}}">
-          <input type="hidden" name="season_code" value="{{.PlanSeasonCode}}">
-          <input type="hidden" name="default_strategy" value="{{.DefaultStrategy}}">
-          <input type="hidden" name="matched_pattern" value="{{.PlanMatchedPattern}}">
-          <input type="hidden" name="first_target_name" value="{{.PlanFirstTargetName}}">
-          <input type="hidden" name="last_target_name" value="{{.PlanLastTargetName}}">
-          <input type="hidden" name="range_summary" value="{{.PlanRangeSummary}}">
-          <input type="hidden" name="partial_assembly" value="{{if .PlanPartialAssembly}}1{{else}}0{{end}}">
-          <input type="hidden" name="has_incomplete_remux_history" value="{{if .HasIncompleteRemuxHistory}}1{{else}}0{{end}}">
-          <input type="hidden" name="reusable_episodes_count" value="{{.ReusableEpisodesCount}}">
-          <input type="hidden" name="build_episodes_count" value="{{.BuildEpisodesCount}}">
-          <input type="hidden" name="poster_file" value="{{.PlanPosterFile}}">
-          {{- range .PlanExtraFiles}}
-          <input type="hidden" name="extra_file" value="{{.}}">
+          <input type="hidden" name="manual" value="{{if .ManualSubmitted}}1{{else}}0{{end}}">
+          <input type="hidden" name="pattern" value="{{.EditablePattern}}">
+          <input type="hidden" name="title" value="{{.Title}}">
+          <input type="hidden" name="season" value="{{.Season}}">
+          {{- range $i, $g := .VoiceGroups}}
+          <input type="hidden" name="voice_group_name_{{$i}}" value="{{$g.Name}}">
+          <input type="hidden" name="voice_group_enabled_{{$i}}" value="{{if $g.Enabled}}1{{else}}0{{end}}">
+          <input type="hidden" name="voice_group_order_{{$i}}" value="{{$g.Order}}">
           {{- end}}
-          {{- range .PlanFontFiles}}
-          <input type="hidden" name="font_file" value="{{.}}">
+          {{- range $i, $g := .SubtitleGroups}}
+          <input type="hidden" name="sub_group_name_{{$i}}" value="{{$g.Name}}">
+          <input type="hidden" name="sub_group_enabled_{{$i}}" value="{{if $g.Enabled}}1{{else}}0{{end}}">
+          <input type="hidden" name="sub_group_order_{{$i}}" value="{{$g.Order}}">
           {{- end}}
-          {{- range .PlanSelectedVoiceGroups}}
-          <input type="hidden" name="selected_voice_group" value="{{.}}">
+          {{- range $g := .ConflictGroups}}
+          <input type="hidden" name="ep_num_{{$g.Index}}" value="{{$g.EpisodeNumber}}">
+          {{- range $j, $v := $g.Videos}}
+          <input type="hidden" name="ep_{{$g.Index}}_path_{{$j}}" value="{{$v.Path}}">
+          <input type="hidden" name="ep_{{$g.Index}}_role_{{$j}}" value="{{if $v.IsMain}}main{{else if $v.IsExtra}}extra{{else}}skip{{end}}">
           {{- end}}
-          {{- range .PlanSelectedSubtitleGroups}}
-          <input type="hidden" name="selected_subtitle_group" value="{{.}}">
-          {{- end}}
-          {{- range .MissingEpisodes}}
-          <input type="hidden" name="missing_ep" value="{{.}}">
-          {{- end}}
-          {{- range .PlanSkippedFiles}}
-          <input type="hidden" name="skipped" value="{{.}}">
           {{- end}}
           <div class="buttons">
             <button type="submit" name="dry_run" value="1" class="button is-light is-fullwidth">Пробный запуск (DryRun)</button>

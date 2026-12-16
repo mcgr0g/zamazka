@@ -29,6 +29,9 @@ func (f *fakeAnimeAnalysisService) AnalyzeAnime(ctx context.Context, req domain.
 		TorrentHash: req.TorrentHash,
 		TorrentName: "Frieren",
 		Category:    "ani-raw",
+		Plan: &domain.AnimeEnrichmentPlan{
+			TorrentHash: req.TorrentHash,
+		},
 	}, nil
 }
 
@@ -109,6 +112,9 @@ func TestAnalysisDispatch_AnimeServiceRoutesAndApplyCompatibility(t *testing.T) 
 					TorrentHash: req.TorrentHash,
 					TorrentName: "Dandadan",
 					Category:    "ani-raw",
+					Plan: &domain.AnimeEnrichmentPlan{
+						TorrentHash: req.TorrentHash,
+					},
 				}, nil
 			},
 			snapshotFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeDiagnosticSnapshot, error) {
