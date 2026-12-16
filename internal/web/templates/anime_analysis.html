@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Анализ аниме — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .break-name { overflow-wrap: anywhere; }
+    .ph-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.35rem 0.75rem;
+    }
+    .file-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.5rem 0;
+      border-bottom: 1px solid var(--bulma-border-weak, #ececec);
+    }
+    .file-row:last-child { border-bottom: 0; }
+    .group-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.5rem 0;
+      border-bottom: 1px solid var(--bulma-border-weak, #ececec);
+    }
+    .group-row:last-child { border-bottom: 0; }
+    .group-order-input { width: 4.5rem; }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Назад</a>
+        <h1 class="title is-4 mb-0">Анализ аниме</h1>
+      </header>
+
+      {{- if .ErrorMessage}}
+      <section class="notification is-danger is-light" role="alert">
+        <p class="mb-3">{{.ErrorMessage}}</p>
+        <div class="buttons">
+          {{- if .CanRetry}}
+          <a class="button is-danger is-outlined" href="{{.RetryURL}}">Повторить</a>
+          {{- end}}
+          <a class="button is-light" href="{{.BackURL}}">Вернуться к загрузкам</a>
+        </div>
+      </section>
+      {{- else}}
+
+      {{- if .IsSuccess}}
+      <section class="notification is-success is-light" data-state="success" role="status">
+        <p class="has-text-weight-semibold">Получится</p>
+        {{- if .TorrentName}}
+        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.TorrentName}}</p>
+        {{- end}}
+        <p class="is-size-7 mt-1">Аниме распознано, последовательность эпизодов непрерывна и все выбранные группы покрывают серии.</p>
+        {{- if .Warnings}}
+        <ul class="mt-2 is-size-7">
+          {{- range .Warnings}}
+          <li>• {{.}}</li>
+          {{- end}}
+        </ul>
+        {{- else if .IsIncomplete}}
+        <p class="is-size-7 mt-2">• Загрузка ещё не завершена: план собран по текущим файлам.</p>
+        {{- end}}
+      </section>
+      {{- else if .IsConflicts}}
+      <section class="notification is-warning is-light" data-state="conflicts" role="status">
+        <p class="has-text-weight-semibold">Нестыковки</p>
+        {{- if .TorrentName}}
+        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.TorrentName}}</p>
+        {{- end}}
+        <p class="is-size-7 mt-1">Обнаружены нестыковки в эпизодах, группах или файлах — проверьте состав и сведения ниже.</p>
+        {{- if .Conflicts}}
+        <ul class="mt-2 is-size-7">
+          {{- range .Conflicts}}
+          <li>• {{.}}</li>
+          {{- end}}
+        </ul>
+        {{- end}}
+        {{- if .Warnings}}
+        <ul class="mt-2 is-size-7">
+          {{- range .Warnings}}
+          <li>• {{.}}</li>
+          {{- end}}
+        </ul>
+        {{- else if .IsIncomplete}}
+        <p class="is-size-7 mt-2">• Загрузка ещё не завершена: план собран по текущим файлам.</p>
+        {{- end}}
+      </section>
+      {{- else}}
+      <section class="notification is-danger is-light" data-state="unrecognized" role="status">
+        <p class="has-text-weight-semibold">Не распознано</p>
+        {{- if .TorrentName}}
+        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.TorrentName}}</p>
+        {{- end}}
+        <p class="is-size-7 mt-1">Ни один настроенный паттерн имён файлов не подошёл к видеофайлам раздачи. Уточните паттерн и сведения вручную.</p>
+        {{- if .Warnings}}
+        <ul class="mt-2 is-size-7">
+          {{- range .Warnings}}
+          <li>• {{.}}</li>
+          {{- end}}
+        </ul>
+        {{- else if .IsIncomplete}}
+        <p class="is-size-7 mt-2">• Загрузка ещё не завершена.</p>
+        {{- end}}
+      </section>
+      {{- end}}
+
+      <section class="box mb-4">
+        <h2 class="title is-5 mb-3">План обогащения</h2>
+        {{- if or .PlanTitle .PlanSeasonCode}}
+        <p class="is-size-7 mb-2">
+          <strong>Название и сезон:</strong>
+          {{- if .PlanTitle}} {{.PlanTitle}}{{end}}
+          {{- if and .PlanTitle .PlanSeasonCode}} · {{end}}
+          {{- if .PlanSeasonCode}}{{.PlanSeasonCode}}{{end}}
+        </p>
+        {{- end}}
+        <p class="is-size-7 has-text-grey mb-2">
+          <strong>Категория:</strong> {{.Category}} · <strong>Стратегия по умолчанию:</strong> <code>{{.DefaultStrategy}}</code> · <strong>Размер:</strong> {{.TotalSizeLabel}} · <strong>Файлов:</strong> {{.TotalFiles}}
+          {{- if .HasPlan}} · <strong>Эпизодов в плане:</strong> {{.PlanEpisodesCount}}{{end}}
+        </p>
+        <p class="is-size-7 has-text-grey mb-2">
+          <strong>Постер:</strong>
+          {{- if .PosterFile}} <code class="break-name">{{.PosterFile}}</code>{{else}} нет{{end}}
+          · <strong>Бонусы (extra):</strong> {{.ExtraCount}}
+          {{- if gt .FontCount 0}} · <strong>Шрифты:</strong> {{.FontCount}}{{end}}
+        </p>
+        {{- if .MatchedPattern}}
+        <p class="is-size-7 mb-3">
+          <strong>Паттерн</strong>{{if .MatchedStrategyName}} ({{.MatchedStrategyName}}){{end}}:
+          <code class="break-name">{{.MatchedPattern}}</code>
+        </p>
+        {{- end}}
+
+        {{- if .HasPlan}}
+        <div class="mb-3">
+          {{- if .PlanFirstTargetName}}
+          <p class="is-size-7 mb-1"><code class="break-name">{{.PlanFirstTargetName}}</code></p>
+          {{- end}}
+          {{- if .PlanRangeSummary}}
+          <p class="is-size-7 has-text-grey mb-1">{{.PlanRangeSummary}}</p>
+          {{- end}}
+          {{- if and .PlanLastTargetName (ne .PlanLastTargetName .PlanFirstTargetName)}}
+          <p class="is-size-7 mb-1"><code class="break-name">{{.PlanLastTargetName}}</code></p>
+          {{- end}}
+        </div>
+
+        {{- if .HasIncompleteRemuxHistory}}
+        <div class="notification is-info is-light py-2 px-3 mb-3 is-size-7">
+          <strong>Повторная переупаковка MKV:</strong> готовы к переиспользованию — {{.ReusableEpisodesCount}} эп., требуют сборки/пересборки — {{.BuildEpisodesCount}} эп.
+        </div>
+        {{- end}}
+
+        <form method="post" action="{{.ApplyActionURL}}" class="mb-3">
+          <input type="hidden" name="type" value="anime">
+          <input type="hidden" name="hash" value="{{.TorrentHash}}">
+          <input type="hidden" name="title" value="{{.PlanTitle}}">
+          <input type="hidden" name="season_code" value="{{.PlanSeasonCode}}">
+          <input type="hidden" name="default_strategy" value="{{.DefaultStrategy}}">
+          <input type="hidden" name="matched_pattern" value="{{.PlanMatchedPattern}}">
+          <input type="hidden" name="first_target_name" value="{{.PlanFirstTargetName}}">
+          <input type="hidden" name="last_target_name" value="{{.PlanLastTargetName}}">
+          <input type="hidden" name="range_summary" value="{{.PlanRangeSummary}}">
+          <input type="hidden" name="partial_assembly" value="{{if .PlanPartialAssembly}}1{{else}}0{{end}}">
+          <input type="hidden" name="has_incomplete_remux_history" value="{{if .HasIncompleteRemuxHistory}}1{{else}}0{{end}}">
+          <input type="hidden" name="reusable_episodes_count" value="{{.ReusableEpisodesCount}}">
+          <input type="hidden" name="build_episodes_count" value="{{.BuildEpisodesCount}}">
+          <input type="hidden" name="poster_file" value="{{.PlanPosterFile}}">
+          {{- range .PlanExtraFiles}}
+          <input type="hidden" name="extra_file" value="{{.}}">
+          {{- end}}
+          {{- range .PlanFontFiles}}
+          <input type="hidden" name="font_file" value="{{.}}">
+          {{- end}}
+          {{- range .PlanSelectedVoiceGroups}}
+          <input type="hidden" name="selected_voice_group" value="{{.}}">
+          {{- end}}
+          {{- range .PlanSelectedSubtitleGroups}}
+          <input type="hidden" name="selected_subtitle_group" value="{{.}}">
+          {{- end}}
+          {{- range .MissingEpisodes}}
+          <input type="hidden" name="missing_ep" value="{{.}}">
+          {{- end}}
+          {{- range .PlanSkippedFiles}}
+          <input type="hidden" name="skipped" value="{{.}}">
+          {{- end}}
+          <div class="buttons">
+            <button type="submit" name="dry_run" value="1" class="button is-light is-fullwidth">Пробный запуск (DryRun)</button>
+            <button type="submit" name="dry_run" value="0" class="button is-primary is-fullwidth">{{if .PlanPartialAssembly}}Применить частичную сборку{{else}}Применить{{end}}</button>
+          </div>
+          <p class="is-size-7 has-text-grey mt-2">Пробный запуск ничего не меняет. «Применить» выполняет план сразу.</p>
+        </form>
+        {{- else}}
+        <p class="is-size-7 has-text-grey mb-3">{{.PlanUnavailableReason}}</p>
+        {{- end}}
+
+        <details>
+          <summary class="is-size-7 has-text-link" style="cursor: pointer;">Полный состав эпизодов и файлов ({{.TotalFiles}})</summary>
+          <div class="mt-3">
+            {{- if .PlanEpisodes}}
+            <p class="is-size-7 has-text-weight-semibold mb-2">Эпизоды в плане ({{len .PlanEpisodes}})</p>
+            <div class="mb-3">
+              {{- range $ep := .PlanEpisodes}}
+              <div class="file-row">
+                <div class="break-name is-size-7">
+                  <strong>{{$ep.EpisodeCode}}</strong> → <code>{{$ep.TargetName}}</code>
+                  <div class="has-text-grey">Видео: <code>{{$ep.VideoSourcePath}}</code></div>
+                  {{- if $ep.Tracks}}
+                  <div class="has-text-grey">
+                    Дорожки:
+                    {{- range $ti, $tr := $ep.Tracks}}{{if gt $ti 0}}, {{end}}{{$tr.KindLabel}} «{{$tr.Group}}» ({{$tr.Language}}){{- end}}
+                  </div>
+                  {{- end}}
+                </div>
+                {{- if $.HasIncompleteRemuxHistory}}
+                <span class="tag {{$ep.RemuxStatusClass}}">{{$ep.RemuxStatusLabel}}</span>
+                {{- end}}
+              </div>
+              {{- end}}
+            </div>
+            {{- end}}
+
+            {{- if .ExtraFiles}}
+            <p class="is-size-7 has-text-weight-semibold mb-1">Бонусы extra ({{len .ExtraFiles}})</p>
+            <div class="mb-3">
+              {{- range .ExtraFiles}}
+              <div class="file-row">
+                <div class="break-name is-size-7">
+                  <code>{{.Path}}</code> <span class="has-text-grey">({{.SizeLabel}})</span>
+                </div>
+                <span class="tag is-light">{{.RoleLabel}}</span>
+              </div>
+              {{- end}}
+            </div>
+            {{- end}}
+
+            {{- if .FontFiles}}
+            <p class="is-size-7 has-text-weight-semibold mb-1">Шрифты ({{len .FontFiles}})</p>
+            <div class="mb-3">
+              {{- range .FontFiles}}
+              <div class="file-row">
+                <div class="break-name is-size-7">
+                  <code>{{.Path}}</code> <span class="has-text-grey">({{.SizeLabel}})</span>
+                </div>
+                <span class="tag is-light">{{.RoleLabel}}</span>
+              </div>
+              {{- end}}
+            </div>
+            {{- end}}
+
+            {{- if .AllFiles}}
+            <p class="is-size-7 has-text-weight-semibold mb-1">Все файлы раздачи ({{len .AllFiles}})</p>
+            {{- range .AllFiles}}
+            <div class="file-row">
+              <div class="break-name is-size-7">
+                <code>{{.Path}}</code>
+                <span class="has-text-grey">({{.SizeLabel}})</span>
+                {{- if .GroupName}} <span class="has-text-grey">· {{.GroupName}}</span>{{end}}
+              </div>
+              <span class="tag is-light">{{.RoleLabel}}</span>
+            </div>
+            {{- end}}
+            {{- end}}
+          </div>
+        </details>
+      </section>
+
+      <form method="post" action="{{.FormActionURL}}">
+        <input type="hidden" name="type" value="anime">
+        <input type="hidden" name="hash" value="{{.TorrentHash}}">
+
+        {{- if or .VoiceGroups .SubtitleGroups}}
+        <section class="box mb-4">
+          <h2 class="title is-5 mb-3">Аниме-группы озвучки и субтитров</h2>
+
+          {{- if .VoiceGroups}}
+          <div class="mb-3">
+            <h3 class="title is-6 mb-2">Озвучка</h3>
+            {{- range $i, $g := .VoiceGroups}}
+            <div class="group-row">
+              <input type="hidden" name="voice_group_name_{{$i}}" value="{{$g.Name}}">
+              <div>
+                <label class="checkbox is-size-7 has-text-weight-semibold">
+                  <input type="checkbox" name="voice_group_enabled_{{$i}}" value="1"{{if $g.Enabled}} checked{{end}}>
+                  {{$g.Name}}
+                </label>
+                <p class="is-size-7 has-text-grey">
+                  Покрытие: {{$g.CoverageCount}} из {{$g.TotalEpisodes}}
+                  {{- if $g.MissingEpisodesLabel}} · нет: {{$g.MissingEpisodesLabel}}{{end}}
+                  {{- if gt $g.UnmatchedTrackCount 0}} · вне плана: {{$g.UnmatchedTrackCount}}{{end}}
+                </p>
+              </div>
+              <div class="is-flex is-align-items-center" style="gap: 0.4rem;">
+                <span class="is-size-7 has-text-grey">Порядок</span>
+                <input class="input is-small group-order-input" type="number" min="1" name="voice_group_order_{{$i}}" value="{{$g.Order}}" aria-label="Порядок группы озвучки {{$g.Name}}">
+              </div>
+            </div>
+            {{- end}}
+          </div>
+          {{- end}}
+
+          {{- if .SubtitleGroups}}
+          <div>
+            <h3 class="title is-6 mb-2">Субтитры</h3>
+            {{- range $i, $g := .SubtitleGroups}}
+            <div class="group-row">
+              <input type="hidden" name="sub_group_name_{{$i}}" value="{{$g.Name}}">
+              <div>
+                <label class="checkbox is-size-7 has-text-weight-semibold">
+                  <input type="checkbox" name="sub_group_enabled_{{$i}}" value="1"{{if $g.Enabled}} checked{{end}}>
+                  {{$g.Name}}
+                </label>
+                <p class="is-size-7 has-text-grey">
+                  Покрытие: {{$g.CoverageCount}} из {{$g.TotalEpisodes}}
+                  {{- if $g.MissingEpisodesLabel}} · нет: {{$g.MissingEpisodesLabel}}{{end}}
+                  {{- if gt $g.UnmatchedTrackCount 0}} · вне плана: {{$g.UnmatchedTrackCount}}{{end}}
+                </p>
+              </div>
+              <div class="is-flex is-align-items-center" style="gap: 0.4rem;">
+                <span class="is-size-7 has-text-grey">Порядок</span>
+                <input class="input is-small group-order-input" type="number" min="1" name="sub_group_order_{{$i}}" value="{{$g.Order}}" aria-label="Порядок группы субтитров {{$g.Name}}">
+              </div>
+            </div>
+            {{- end}}
+          </div>
+          {{- end}}
+        </section>
+        {{- end}}
+
+        {{- if .HasConflictsSection}}
+        <section class="box mb-4">
+          <h2 class="title is-5 mb-3">Нестыковки</h2>
+
+          {{- if .ConflictGroups}}
+          <div class="mb-3">
+            <h3 class="title is-6 mb-2">Выбор ролей спорных видеофайлов</h3>
+            <p class="is-size-7 has-text-grey mb-2">Для каждого спорного эпизода оставьте не более одного основного видеофайла; лишние можно перенести в extra или пропустить.</p>
+            {{- range $g := .ConflictGroups}}
+            <div class="mb-3">
+              <p class="is-size-7 has-text-weight-semibold mb-1">
+                Эпизод {{$g.EpisodeCode}}{{if $g.TargetName}} → <code class="break-name">{{$g.TargetName}}</code>{{end}}
+              </p>
+              <input type="hidden" name="ep_num_{{$g.Index}}" value="{{$g.EpisodeNumber}}">
+              {{- range $j, $v := $g.Videos}}
+              <div class="file-row">
+                <div class="break-name is-size-7">
+                  <code>{{$v.Path}}</code>
+                  <span class="has-text-grey">({{$v.SizeLabel}})</span>
+                  <input type="hidden" name="ep_{{$g.Index}}_path_{{$j}}" value="{{$v.Path}}">
+                </div>
+                <div class="select is-small">
+                  <select name="ep_{{$g.Index}}_role_{{$j}}" aria-label="Роль для {{$v.Path}}">
+                    <option value="main"{{if $v.IsMain}} selected{{end}}>Основной</option>
+                    <option value="extra"{{if $v.IsExtra}} selected{{end}}>В extra</option>
+                    <option value="skip"{{if $v.IsSkip}} selected{{end}}>Пропустить</option>
+                  </select>
+                </div>
+              </div>
+              {{- end}}
+            </div>
+            {{- end}}
+          </div>
+          {{- end}}
+
+          {{- if .MissingEpisodesLabel}}
+          <p class="is-size-7 mb-2">
+            <strong>Пропущенные эпизоды:</strong> {{.MissingEpisodesLabel}}
+          </p>
+          {{- end}}
+
+          {{- if .UnmatchedTracks}}
+          <div class="mt-2">
+            <p class="is-size-7 has-text-grey mb-1">Дорожки без подходящего видео (выпадают из плана):</p>
+            {{- range .UnmatchedTracks}}
+            <p class="is-size-7 break-name">• <code>{{.Path}}</code>{{if .GroupName}} ({{.GroupName}}){{end}} — {{.SizeLabel}}</p>
+            {{- end}}
+          </div>
+          {{- end}}
+
+          {{- if .UnrecognizedMedia}}
+          <div class="mt-2">
+            <p class="is-size-7 has-text-grey mb-1">Нераспознанные медиафайлы (выпадают из плана):</p>
+            {{- range .UnrecognizedMedia}}
+            <p class="is-size-7 break-name">• <code>{{.Path}}</code> ({{.SizeLabel}})</p>
+            {{- end}}
+          </div>
+          {{- end}}
+        </section>
+        {{- end}}
+
+        <section class="box mb-4">
+          <h2 class="title is-5 mb-3">Уточнение сведений и паттерна</h2>
+
+          {{- if .ValidationError}}
+          <div class="notification is-danger is-light py-3 px-4 mb-4" role="alert">
+            <p class="is-size-7">{{.ValidationError}}</p>
+          </div>
+          {{- end}}
+
+          {{- if .SampleFile}}
+          <div class="mb-4">
+            <p class="is-size-7 has-text-grey mb-1">Пример пути файла из раздачи:</p>
+            <p class="is-size-7 break-name"><code>{{.SampleFile}}</code></p>
+          </div>
+          {{- end}}
+
+          <div class="field">
+            <label class="label is-small" for="anime-pattern">Временный паттерн имён файлов</label>
+            <div class="control">
+              <input id="anime-pattern" class="input is-small" type="text" name="pattern" value="{{.EditablePattern}}" placeholder="[%g] %t - %e%*">
+            </div>
+            <div class="ph-grid mt-2 is-size-7 has-text-grey">
+              {{- range .Placeholders}}
+              <div><code>{{.Token}}</code> — {{.Description}}</div>
+              {{- end}}
+            </div>
+          </div>
+
+          <div class="columns is-mobile">
+            <div class="column">
+              <div class="field">
+                <label class="label is-small" for="anime-title">Название аниме</label>
+                <div class="control">
+                  <input id="anime-title" class="input is-small" type="text" name="title" value="{{.Title}}" placeholder="Например, One Punch Man">
+                </div>
+              </div>
+            </div>
+            <div class="column is-one-third">
+              <div class="field">
+                <label class="label is-small" for="anime-season">Сезон</label>
+                <div class="control">
+                  <input id="anime-season" class="input is-small" type="text" name="season" value="{{.Season}}" placeholder="1">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="control">
+            <button type="submit" class="button is-link is-fullwidth">Пересчитать</button>
+          </div>
+        </section>
+      </form>
+
+      <section class="mb-5">
+        <a class="button is-light is-fullwidth" href="{{.SnapshotURL}}">Скачать диагностический снимок (JSON)</a>
+      </section>
+
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>
