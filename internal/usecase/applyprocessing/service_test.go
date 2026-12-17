@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -17,23 +18,53 @@ import (
 	"zamazka/internal/usecase/applyprocessing"
 )
 
+type renameCall struct {
+	hash    string
+	oldPath string
+	newPath string
+}
+
+type setCategoryCall struct {
+	hash     string
+	category string
+}
+
 type fakeTorrentClient struct {
-	download    applyprocessing.TorrentDownload
-	downloadErr error
-	files       []applyprocessing.TorrentFile
-	filesErr    error
+	download            applyprocessing.TorrentDownload
+	downloads           []applyprocessing.TorrentDownload
+	downloadErr         error
+	files               []applyprocessing.TorrentFile
+	filesErr            error
+	categorySavePaths   map[string]string
+	categorySavePathErr error
+	renameErrAtCall     int
+	renameErr           error
+	setCategoryErr      error
 
 	getDownloadCalls int
 	getFilesCalls    int
 	renameCalls      int
 	setCategoryCalls int
 	getCatPathCalls  int
+
+	renames     []renameCall
+	categories  []setCategoryCall
+	callOrder   []string
+	downloadIdx int
 }
 
 func (f *fakeTorrentClient) GetDownload(_ context.Context, _ string) (applyprocessing.TorrentDownload, error) {
 	f.getDownloadCalls++
 	if f.downloadErr != nil {
 		return applyprocessing.TorrentDownload{}, f.downloadErr
+	}
+	if len(f.downloads) > 0 {
+		idx := f.downloadIdx
+		if idx >= len(f.downloads) {
+			idx = len(f.downloads) - 1
+		}
+		f.downloadIdx++
+		return f.downloads[idx], nil
 	}
 	return f.download, nil
 }
@@ -46,18 +77,35 @@ func (f *fakeTorrentClient) GetFiles(_ context.Context, _ string) ([]applyproces
 	return append([]applyprocessing.TorrentFile(nil), f.files...), nil
 }
 
-func (f *fakeTorrentClient) GetCategorySavePath(_ context.Context, _ string) (string, error) {
+func (f *fakeTorrentClient) GetCategorySavePath(_ context.Context, category string) (string, error) {
 	f.getCatPathCalls++
+	f.callOrder = append(f.callOrder, "get_category_save_path")
+	if f.categorySavePathErr != nil {
+		return "", f.categorySavePathErr
+	}
+	if f.categorySavePaths != nil {
+		return f.categorySavePaths[category], nil
+	}
 	return "/enriched", nil
 }
 
-func (f *fakeTorrentClient) RenameFile(_ context.Context, _, _, _ string) error {
+func (f *fakeTorrentClient) RenameFile(_ context.Context, hash, oldPath, newPath string) error {
 	f.renameCalls++
+	f.callOrder = append(f.callOrder, "rename:"+oldPath)
+	if f.renameErr != nil && (f.renameErrAtCall == 0 || f.renameCalls == f.renameErrAtCall) {
+		return f.renameErr
+	}
+	f.renames = append(f.renames, renameCall{hash: hash, oldPath: oldPath, newPath: newPath})
 	return nil
 }
 
-func (f *fakeTorrentClient) SetCategory(_ context.Context, _, _ string) error {
+func (f *fakeTorrentClient) SetCategory(_ context.Context, hash, category string) error {
 	f.setCategoryCalls++
+	f.callOrder = append(f.callOrder, "set_category:"+category)
+	if f.setCategoryErr != nil {
+		return f.setCategoryErr
+	}
+	f.categories = append(f.categories, setCategoryCall{hash: hash, category: category})
 	return nil
 }
 
@@ -65,18 +113,37 @@ type fakeHistoryStore struct {
 	animeRecord *domain.Anime
 	animeErr    error
 
+	saveKinoErr   error
+	saveSerialErr error
+	savedKinos    []*domain.Kino
+	savedSerials  []*domain.Serial
+
 	saveKinoCalls   int
 	saveSerialCalls int
 	getAnimeCalls   int
 }
 
-func (f *fakeHistoryStore) SaveKino(_ context.Context, _ *domain.Kino) error {
+func (f *fakeHistoryStore) SaveKino(_ context.Context, kino *domain.Kino) error {
 	f.saveKinoCalls++
+	if f.saveKinoErr != nil {
+		return f.saveKinoErr
+	}
+	if kino != nil {
+		cp := *kino
+		f.savedKinos = append(f.savedKinos, &cp)
+	}
 	return nil
 }
 
-func (f *fakeHistoryStore) SaveSerial(_ context.Context, _ *domain.Serial) error {
+func (f *fakeHistoryStore) SaveSerial(_ context.Context, serial *domain.Serial) error {
 	f.saveSerialCalls++
+	if f.saveSerialErr != nil {
+		return f.saveSerialErr
+	}
+	if serial != nil {
+		cp := *serial
+		f.savedSerials = append(f.savedSerials, &cp)
+	}
 	return nil
 }
 
@@ -780,4 +847,491 @@ func TestNewService_NilLoggerSafety(t *testing.T) {
 
 	_, err = svc.ApplyAnime(ctx, &domain.AnimeApplyRequest{Plan: plan, DryRun: false})
 	require.ErrorIs(t, err, domain.ErrApplyInvalidSnapshot)
+}
+
+func TestApplyMovie_SyncSuccessAndStrictPlan(t *testing.T) {
+	ctx := context.Background()
+	const hash = "h-movie-sync"
+	snap := domain.BuildInputSnapshot(hash, []domain.InputSnapshotFile{
+		{Path: "Movie/Main.mkv", Size: 5000, Kind: "main"},
+		{Path: "Movie/AlreadyGood.mkv", Size: 1000, Kind: "main"},
+		{Path: "Movie/Trailer.mkv", Size: 500, Kind: "skip"},
+	}, "v1", "cfg1")
+
+	plan := domain.MovieRenamePlan{
+		TorrentHash:    hash,
+		MainSourceFile: "Movie/Main.mkv",
+		TargetName:     "Blade Runner (1982).mkv",
+		Title:          "Blade Runner",
+		Year:           "1982",
+		Mode:           domain.ModeManual,
+		MatchedPattern: `(?P<title>.+)\.(?P<year>\d{4})`,
+		DetectedParts:  []string{"1982", "1080p"},
+		Snapshot:       snap,
+		Changes: []domain.MovieRenameChange{
+			{SourcePath: "Movie/Main.mkv", TargetPath: "Movie/Blade Runner (1982).mkv"},
+			{SourcePath: "Movie/AlreadyGood.mkv", TargetPath: "Movie/AlreadyGood.mkv"},
+		},
+		SkippedFiles: []string{"Movie/Trailer.mkv"},
+	}
+	wantPlanBytes, err := json.Marshal(plan)
+	require.NoError(t, err)
+	wantDigest := domain.ComputePlanDigest(wantPlanBytes)
+
+	tc := &fakeTorrentClient{
+		download: applyprocessing.TorrentDownload{
+			Hash:     hash,
+			Name:     "Blade.Runner.1982",
+			Category: "movie-pending",
+			SavePath: "/downloads/movie-pending",
+			State:    "uploading",
+			AutoTMM:  false,
+		},
+		files: []applyprocessing.TorrentFile{
+			{Name: "Movie/Main.mkv", Size: 5000},
+			{Name: "Movie/AlreadyGood.mkv", Size: 1000},
+			{Name: "Movie/Trailer.mkv", Size: 500},
+		},
+		categorySavePaths: map[string]string{
+			"movie-enriched": "/downloads/movie-enriched",
+		},
+	}
+	hs := &fakeHistoryStore{}
+	var logBuf lockedLogBuffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+		MoviePendingCategory:  "movie-pending",
+		MovieEnrichedCategory: "movie-enriched",
+	}, logger)
+
+	res, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+	require.NoError(t, err)
+	require.Equal(t, domain.CategoryKino, res.ContentType)
+	require.Equal(t, hash, res.TorrentHash)
+	require.Equal(t, "Blade Runner", res.Title)
+	require.Equal(t, "1982", res.Subtitle)
+	require.Equal(t, domain.ApplyStateCompleted, res.State)
+	require.False(t, res.DryRun)
+	require.Equal(t, "/downloads/movie-pending", res.SourcePath)
+	require.Equal(t, "/downloads/movie-pending", res.TargetPath)
+	require.Equal(t, "movie-pending", res.FromCategory)
+	require.Equal(t, "movie-enriched", res.TargetCategory)
+	require.Equal(t, []domain.ApplyOperation{
+		{Kind: domain.ApplyOperationRename, SourcePath: "Movie/Main.mkv", TargetPath: "Movie/Blade Runner (1982).mkv"},
+		{Kind: domain.ApplyOperationRename, SourcePath: "Movie/AlreadyGood.mkv", TargetPath: "Movie/AlreadyGood.mkv"},
+		{Kind: domain.ApplyOperationCategory, SourcePath: "movie-pending", TargetPath: "movie-enriched"},
+	}, res.Operations)
+
+	// GetCategorySavePath must run before the first RenameFile; unchanged and skipped files are not renamed.
+	require.Equal(t, []string{
+		"get_category_save_path",
+		"rename:Movie/Main.mkv",
+		"set_category:movie-enriched",
+	}, tc.callOrder)
+	require.Equal(t, []renameCall{
+		{hash: hash, oldPath: "Movie/Main.mkv", newPath: "Movie/Blade Runner (1982).mkv"},
+	}, tc.renames)
+	require.Equal(t, []setCategoryCall{
+		{hash: hash, category: "movie-enriched"},
+	}, tc.categories)
+
+	require.Len(t, hs.savedKinos, 1)
+	saved := hs.savedKinos[0]
+	require.NotEmpty(t, saved.ID)
+	require.Equal(t, hash, saved.TorrentHash)
+	require.Equal(t, "Blade Runner", saved.Title)
+	require.Equal(t, "1982", saved.Year)
+	require.Equal(t, "Blade Runner", saved.DetectedBase)
+	require.Equal(t, []string{"1982", "1080p"}, saved.DetectedParts)
+	require.Equal(t, `(?P<title>.+)\.(?P<year>\d{4})`, saved.CustomPattern)
+	require.Equal(t, "manual", saved.Mode)
+	require.True(t, saved.Applied)
+	require.Equal(t, "/downloads/movie-pending", saved.SavePath)
+	require.Equal(t, string(wantPlanBytes), saved.PlanJSON)
+	require.Equal(t, wantDigest, saved.PlanDigest)
+
+	require.Contains(t, logBuf.String(), `"msg":"apply processing completed"`)
+}
+
+func TestApplySeries_SyncSuccessAndAutoTMM(t *testing.T) {
+	ctx := context.Background()
+	const hash = "h-series-sync"
+	snap := domain.BuildInputSnapshot(hash, []domain.InputSnapshotFile{
+		{Path: "Show/01.mkv", Size: 1000, Kind: "main"},
+		{Path: "Show/02.mkv", Size: 1000, Kind: "main"},
+		{Path: "Show/Show - S01E03.mkv", Size: 1000, Kind: "main"},
+		{Path: "Show/Extras/NCOP.mkv", Size: 300, Kind: "skip"},
+	}, "v1", "cfg1")
+
+	plan := domain.SeriesRenamePlan{
+		TorrentHash:    hash,
+		Title:          "Andor",
+		Season:         "1",
+		SeasonCode:     "S01",
+		Mode:           domain.ModeAuto,
+		MatchedPattern: `S(?P<s>\d+)E(?P<e>\d+)`,
+		DetectedParts:  []string{"E01", "E02", "E03"},
+		Snapshot:       snap,
+		Changes: []domain.SeriesRenameChange{
+			{EpisodeNumber: 1, SourcePath: "Show/01.mkv", TargetPath: "Show/Andor - S01E01.mkv", TargetName: "Andor - S01E01.mkv"},
+			{EpisodeNumber: 2, SourcePath: "Show/02.mkv", TargetPath: "Show/Andor - S01E02.mkv", TargetName: "Andor - S01E02.mkv"},
+			{EpisodeNumber: 3, SourcePath: "Show/Show - S01E03.mkv", TargetPath: "Show/Show - S01E03.mkv", TargetName: "Show - S01E03.mkv"},
+		},
+		SkippedFiles: []string{"Show/Extras/NCOP.mkv"},
+	}
+	wantPlanBytes, err := json.Marshal(plan)
+	require.NoError(t, err)
+	wantDigest := domain.ComputePlanDigest(wantPlanBytes)
+
+	tc := &fakeTorrentClient{
+		downloads: []applyprocessing.TorrentDownload{
+			{Hash: hash, Name: "Andor.S01", Category: "series-pending", SavePath: "/dl/series-pending", State: "uploading", AutoTMM: true},
+			{Hash: hash, Name: "Andor.S01", Category: "series-enriched", SavePath: "/dl/series-pending", State: "moving", AutoTMM: true},
+			{Hash: hash, Name: "Andor.S01", Category: "series-enriched", SavePath: "/dl/series-enriched", State: "uploading", AutoTMM: true},
+		},
+		files: []applyprocessing.TorrentFile{
+			{Name: "Show/01.mkv", Size: 1000},
+			{Name: "Show/02.mkv", Size: 1000},
+			{Name: "Show/Show - S01E03.mkv", Size: 1000},
+			{Name: "Show/Extras/NCOP.mkv", Size: 300},
+		},
+		categorySavePaths: map[string]string{
+			"series-enriched": "/dl/series-enriched",
+		},
+	}
+	hs := &fakeHistoryStore{}
+	svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+		SeriesPendingCategory:  "series-pending",
+		SeriesEnrichedCategory: "series-enriched",
+		MoveWaitTimeout:        200 * time.Millisecond,
+		MovePollInterval:       2 * time.Millisecond,
+	}, nil)
+
+	res, err := svc.ApplySeries(ctx, &domain.SeriesApplyRequest{Plan: plan})
+	require.NoError(t, err)
+	require.Equal(t, domain.CategorySerial, res.ContentType)
+	require.Equal(t, "Andor", res.Title)
+	require.Equal(t, "S01", res.Subtitle)
+	require.Equal(t, domain.ApplyStateCompleted, res.State)
+	require.Equal(t, "/dl/series-pending", res.SourcePath)
+	require.Equal(t, "/dl/series-enriched", res.TargetPath)
+	require.Equal(t, []domain.ApplyOperation{
+		{Kind: domain.ApplyOperationRename, EpisodeCode: "E01", SourcePath: "Show/01.mkv", TargetPath: "Show/Andor - S01E01.mkv"},
+		{Kind: domain.ApplyOperationRename, EpisodeCode: "E02", SourcePath: "Show/02.mkv", TargetPath: "Show/Andor - S01E02.mkv"},
+		{Kind: domain.ApplyOperationRename, EpisodeCode: "E03", SourcePath: "Show/Show - S01E03.mkv", TargetPath: "Show/Show - S01E03.mkv"},
+		{Kind: domain.ApplyOperationCategory, SourcePath: "series-pending", TargetPath: "series-enriched"},
+	}, res.Operations)
+
+	require.Equal(t, 2, tc.renameCalls)
+	require.Equal(t, 1, tc.setCategoryCalls)
+	require.Equal(t, 3, tc.getDownloadCalls)
+
+	require.Len(t, hs.savedSerials, 1)
+	saved := hs.savedSerials[0]
+	require.NotEmpty(t, saved.ID)
+	require.Equal(t, hash, saved.TorrentHash)
+	require.Equal(t, "Andor", saved.Title)
+	require.Equal(t, "Andor", saved.DetectedBase)
+	require.Equal(t, []string{"E01", "E02", "E03"}, saved.DetectedParts)
+	require.Equal(t, `S(?P<s>\d+)E(?P<e>\d+)`, saved.CustomPattern)
+	require.Equal(t, "auto", saved.Mode)
+	require.True(t, saved.Applied)
+	require.Equal(t, "/dl/series-enriched", saved.SavePath)
+	require.Equal(t, string(wantPlanBytes), saved.PlanJSON)
+	require.Equal(t, wantDigest, saved.PlanDigest)
+}
+
+func TestApplyMovieAndSeries_DryRun(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("movie dry run builds exact operations and writes blueprint json without mutations", func(t *testing.T) {
+		const hash = "h-movie-dry"
+		plan := domain.MovieRenamePlan{
+			TorrentHash:    hash,
+			MainSourceFile: "Movie/Film.mkv",
+			TargetName:     "Film (2020).mkv",
+			Title:          "Film",
+			Year:           "2020",
+			Snapshot:       domain.InputSnapshot{}, // DryRun must not block on missing/mismatched snapshot
+			Changes: []domain.MovieRenameChange{
+				{SourcePath: "Movie/Film.mkv", TargetPath: "Movie/Film (2020).mkv"},
+				{SourcePath: "Movie/Same.mkv", TargetPath: "Movie/Same.mkv"},
+			},
+			SkippedFiles: []string{"Movie/Sample.mkv"},
+		}
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{
+				Hash:     hash,
+				Category: "movie-pending",
+				SavePath: "/dl/pending",
+				AutoTMM:  true,
+			},
+			files: []applyprocessing.TorrentFile{{Name: "changed.mkv", Size: 42}},
+			categorySavePaths: map[string]string{
+				"movie-enriched": "/dl/enriched",
+			},
+		}
+		hs := &fakeHistoryStore{}
+		var logBuf lockedLogBuffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-enriched",
+		}, logger)
+
+		res, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan, DryRun: true})
+		require.NoError(t, err)
+		require.Equal(t, domain.ApplyStateDryRun, res.State)
+		require.True(t, res.DryRun)
+		require.Equal(t, "/dl/pending", res.SourcePath)
+		require.Equal(t, "/dl/enriched", res.TargetPath)
+		require.Equal(t, "movie-pending", res.FromCategory)
+		require.Equal(t, "movie-enriched", res.TargetCategory)
+		require.Equal(t, []domain.ApplyOperation{
+			{Kind: domain.ApplyOperationRename, SourcePath: "Movie/Film.mkv", TargetPath: "Movie/Film (2020).mkv"},
+			{Kind: domain.ApplyOperationRename, SourcePath: "Movie/Same.mkv", TargetPath: "Movie/Same.mkv"},
+			{Kind: domain.ApplyOperationCategory, SourcePath: "movie-pending", TargetPath: "movie-enriched"},
+		}, res.Operations)
+
+		require.Zero(t, tc.getFilesCalls)
+		require.Zero(t, tc.renameCalls)
+		require.Zero(t, tc.setCategoryCalls)
+		require.Zero(t, hs.saveKinoCalls)
+
+		logOutput := logBuf.String()
+		require.Contains(t, logOutput, `"msg":"apply processing blueprint"`)
+		require.Contains(t, logOutput, `"content_type":"kino"`)
+		require.Contains(t, logOutput, `"hash":"h-movie-dry"`)
+		require.Contains(t, logOutput, `"dry_run":true`)
+		require.Contains(t, logOutput, `"operations_count":3`)
+		require.Contains(t, logOutput, `"blueprint_json"`)
+	})
+
+	t.Run("series dry run degrades gracefully when download lookup fails and writes blueprint json", func(t *testing.T) {
+		const hash = "h-series-dry"
+		plan := domain.SeriesRenamePlan{
+			TorrentHash: hash,
+			Title:       "Dark",
+			SeasonCode:  "S01",
+			Changes: []domain.SeriesRenameChange{
+				{EpisodeNumber: 1, SourcePath: "Dark/01.mkv", TargetPath: "Dark/Dark - S01E01.mkv", TargetName: "Dark - S01E01.mkv"},
+			},
+		}
+		tc := &fakeTorrentClient{downloadErr: domain.ErrApplyQBittorrentUnavailable}
+		hs := &fakeHistoryStore{}
+		var logBuf lockedLogBuffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			SeriesPendingCategory:  "series-pending",
+			SeriesEnrichedCategory: "series-enriched",
+		}, logger)
+
+		res, err := svc.ApplySeries(ctx, &domain.SeriesApplyRequest{Plan: plan, DryRun: true})
+		require.NoError(t, err)
+		require.Equal(t, domain.ApplyStateDryRun, res.State)
+		require.True(t, res.DryRun)
+		require.Equal(t, "series-pending", res.FromCategory)
+		require.Equal(t, "series-enriched", res.TargetCategory)
+		require.Equal(t, []domain.ApplyOperation{
+			{Kind: domain.ApplyOperationRename, EpisodeCode: "E01", SourcePath: "Dark/01.mkv", TargetPath: "Dark/Dark - S01E01.mkv"},
+			{Kind: domain.ApplyOperationCategory, SourcePath: "series-pending", TargetPath: "series-enriched"},
+		}, res.Operations)
+		require.Zero(t, tc.renameCalls)
+		require.Zero(t, tc.setCategoryCalls)
+		require.Zero(t, hs.saveSerialCalls)
+		require.Contains(t, logBuf.String(), `"msg":"apply processing blueprint"`)
+		require.Contains(t, logBuf.String(), `"content_type":"serial"`)
+	})
+}
+
+func TestApplySync_PartialFailuresAndHistorySaveError(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("stops before any rename if GetCategorySavePath fails", func(t *testing.T) {
+		const hash = "h-catpath-err"
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, SavePath: "/dl"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+			categorySavePathErr: errors.New("qbit timeout"),
+		}
+		hs := &fakeHistoryStore{}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{MovieEnrichedCategory: "movie-enriched"}, nil)
+
+		_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
+		var partial *domain.ApplyPartialError
+		require.False(t, errors.As(err, &partial))
+		require.Zero(t, tc.renameCalls)
+		require.Zero(t, tc.setCategoryCalls)
+		require.Zero(t, hs.saveKinoCalls)
+	})
+
+	t.Run("reports executed and remaining steps when second rename fails", func(t *testing.T) {
+		const hash = "h-rename-fail"
+		snap := domain.BuildInputSnapshot(hash, []domain.InputSnapshotFile{
+			{Path: "S/01.mkv", Size: 100},
+			{Path: "S/02.mkv", Size: 100},
+			{Path: "S/03.mkv", Size: 100},
+		}, "v1", "cfg1")
+		plan := domain.SeriesRenamePlan{
+			TorrentHash: hash,
+			Title:       "Show",
+			SeasonCode:  "S01",
+			Snapshot:    snap,
+			Changes: []domain.SeriesRenameChange{
+				{EpisodeNumber: 1, SourcePath: "S/01.mkv", TargetPath: "S/Show - S01E01.mkv"},
+				{EpisodeNumber: 2, SourcePath: "S/02.mkv", TargetPath: "S/Show - S01E02.mkv"},
+				{EpisodeNumber: 3, SourcePath: "S/03.mkv", TargetPath: "S/Show - S01E03.mkv"},
+			},
+		}
+
+		renameBoom := errors.New("file locked")
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, Category: "series-pending", SavePath: "/dl/pending"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "S/01.mkv", Size: 100},
+				{Name: "S/02.mkv", Size: 100},
+				{Name: "S/03.mkv", Size: 100},
+			},
+			renameErrAtCall: 2,
+			renameErr:       renameBoom,
+		}
+		hs := &fakeHistoryStore{}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{SeriesEnrichedCategory: "series-enriched"}, nil)
+
+		_, err := svc.ApplySeries(ctx, &domain.SeriesApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.ErrorIs(t, err, renameBoom)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.False(t, partial.ExternalSucceeded)
+		require.Equal(t, domain.ApplyStageRename, partial.FailedStage)
+		require.Equal(t, domain.CategorySerial, partial.ContentType)
+		require.Len(t, partial.ExecutedSteps, 1)
+		require.Equal(t, domain.ApplyStepKindRename, partial.ExecutedSteps[0].Kind)
+		require.Equal(t, "S/01.mkv", partial.ExecutedSteps[0].SourcePath)
+		require.Len(t, partial.RemainingSteps, 3)
+		require.Equal(t, "S/02.mkv", partial.RemainingSteps[0].SourcePath)
+		require.Equal(t, "S/03.mkv", partial.RemainingSteps[1].SourcePath)
+		require.Equal(t, domain.ApplyStepKindCategory, partial.RemainingSteps[2].Kind)
+
+		require.Equal(t, 2, tc.renameCalls)
+		require.Zero(t, tc.setCategoryCalls)
+		require.Zero(t, hs.saveSerialCalls)
+	})
+
+	t.Run("reports partial failure on SetCategory without saving history", func(t *testing.T) {
+		const hash = "h-setcat-fail"
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, Category: "movie-pending", SavePath: "/dl/pending"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+			setCategoryErr: domain.ErrApplyQBittorrentUnavailable,
+		}
+		hs := &fakeHistoryStore{}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{MovieEnrichedCategory: "movie-enriched"}, nil)
+
+		_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.ErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.False(t, partial.ExternalSucceeded)
+		require.Equal(t, domain.ApplyStageSetCategory, partial.FailedStage)
+		require.Len(t, partial.ExecutedSteps, 1)
+		require.Equal(t, domain.ApplyStepKindRename, partial.ExecutedSteps[0].Kind)
+		require.Len(t, partial.RemainingSteps, 1)
+		require.Equal(t, domain.ApplyStepKindCategory, partial.RemainingSteps[0].Kind)
+		require.Zero(t, hs.saveKinoCalls)
+	})
+
+	t.Run("reports partial failure on AutoTMM move timeout without saving history", func(t *testing.T) {
+		const hash = "h-move-timeout"
+		snap := newTestSnapshot(hash)
+		plan := newTestSeriesPlan(&snap)
+		plan.TorrentHash = hash
+
+		tc := &fakeTorrentClient{
+			downloads: []applyprocessing.TorrentDownload{
+				{Hash: hash, Category: "series-pending", SavePath: "/dl/pending", State: "uploading", AutoTMM: true},
+				{Hash: hash, Category: "series-enriched", SavePath: "/dl/pending", State: "moving", AutoTMM: true},
+			},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+			categorySavePaths: map[string]string{
+				"series-enriched": "/dl/enriched",
+			},
+		}
+		hs := &fakeHistoryStore{}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			SeriesEnrichedCategory: "series-enriched",
+			MoveWaitTimeout:        25 * time.Millisecond,
+			MovePollInterval:       5 * time.Millisecond,
+		}, nil)
+
+		_, err := svc.ApplySeries(ctx, &domain.SeriesApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.False(t, partial.ExternalSucceeded)
+		require.Equal(t, domain.ApplyStageWaitMove, partial.FailedStage)
+		require.Len(t, partial.ExecutedSteps, 2)
+		require.Equal(t, domain.ApplyStepKindRename, partial.ExecutedSteps[0].Kind)
+		require.Equal(t, domain.ApplyStepKindCategory, partial.ExecutedSteps[1].Kind)
+		require.Zero(t, hs.saveSerialCalls)
+	})
+
+	t.Run("distinguishes history save failure after external changes succeeded", func(t *testing.T) {
+		const hash = "h-hist-fail"
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+
+		dbErr := errors.New("sqlite disk full")
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, Category: "movie-pending", SavePath: "/dl/pending"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+		}
+		hs := &fakeHistoryStore{saveKinoErr: dbErr}
+		var logBuf lockedLogBuffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{MovieEnrichedCategory: "movie-enriched"}, logger)
+
+		_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, domain.ErrApplyHistorySaveFailed)
+		require.ErrorIs(t, err, dbErr)
+		require.NotErrorIs(t, err, domain.ErrApplyPartialExecution)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.True(t, partial.ExternalSucceeded)
+		require.Equal(t, domain.ApplyStageSaveHistory, partial.FailedStage)
+		require.Len(t, partial.ExecutedSteps, 2)
+		require.Equal(t, domain.ApplyStepKindRename, partial.ExecutedSteps[0].Kind)
+		require.Equal(t, domain.ApplyStepKindCategory, partial.ExecutedSteps[1].Kind)
+		require.Empty(t, partial.RemainingSteps)
+		require.Contains(t, logBuf.String(), `"msg":"apply processing failed"`)
+	})
 }

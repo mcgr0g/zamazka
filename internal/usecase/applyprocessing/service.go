@@ -71,21 +71,28 @@ func (s *Service) ApplyMovie(ctx context.Context, req *domain.MovieApplyRequest)
 		return domain.ApplyResult{}, err
 	}
 
-	if !req.DryRun {
-		if err := s.verifyTorrentSnapshot(ctx, hash, &req.Plan.Snapshot); err != nil {
-			s.logApplyFailed(ctx, domain.CategoryKino, hash, false, err)
-			return domain.ApplyResult{}, err
-		}
-		if s.opts.MovieEnrichedCategory == "" {
-			err := domain.ErrApplyTargetCategoryNotSet
-			s.logApplyFailed(ctx, domain.CategoryKino, hash, false, err)
-			return domain.ApplyResult{}, err
-		}
+	renames := make([]syncRenameItem, 0, len(req.Plan.Changes))
+	for i := range req.Plan.Changes {
+		renames = append(renames, syncRenameItem{
+			sourcePath: strings.TrimSpace(req.Plan.Changes[i].SourcePath),
+			targetPath: strings.TrimSpace(req.Plan.Changes[i].TargetPath),
+		})
 	}
 
-	err := errors.New("movie synchronous apply is not implemented")
-	s.logApplyFailed(ctx, domain.CategoryKino, hash, req.DryRun, err)
-	return domain.ApplyResult{}, err
+	return s.applySync(ctx, &syncApplySpec{
+		contentType:     domain.CategoryKino,
+		hash:            hash,
+		title:           strings.TrimSpace(req.Plan.Title),
+		subtitle:        strings.TrimSpace(req.Plan.Year),
+		pendingCategory: s.opts.MoviePendingCategory,
+		targetCategory:  s.opts.MovieEnrichedCategory,
+		dryRun:          req.DryRun,
+		snapshot:        &req.Plan.Snapshot,
+		renames:         renames,
+		saveHistory: func(saveCtx context.Context, actualSavePath, resolvedTitle string) error {
+			return s.saveKinoHistory(saveCtx, &req.Plan, actualSavePath, resolvedTitle)
+		},
+	})
 }
 
 // ApplySeries проверяет снимок входа и применяет подтверждённый план переименования сериала.
@@ -100,21 +107,34 @@ func (s *Service) ApplySeries(ctx context.Context, req *domain.SeriesApplyReques
 		return domain.ApplyResult{}, err
 	}
 
-	if !req.DryRun {
-		if err := s.verifyTorrentSnapshot(ctx, hash, &req.Plan.Snapshot); err != nil {
-			s.logApplyFailed(ctx, domain.CategorySerial, hash, false, err)
-			return domain.ApplyResult{}, err
+	renames := make([]syncRenameItem, 0, len(req.Plan.Changes))
+	for i := range req.Plan.Changes {
+		ch := &req.Plan.Changes[i]
+		epCode := ""
+		if ch.EpisodeNumber > 0 {
+			epCode = fmt.Sprintf("E%02d", ch.EpisodeNumber)
 		}
-		if s.opts.SeriesEnrichedCategory == "" {
-			err := domain.ErrApplyTargetCategoryNotSet
-			s.logApplyFailed(ctx, domain.CategorySerial, hash, false, err)
-			return domain.ApplyResult{}, err
-		}
+		renames = append(renames, syncRenameItem{
+			episodeCode: epCode,
+			sourcePath:  strings.TrimSpace(ch.SourcePath),
+			targetPath:  strings.TrimSpace(ch.TargetPath),
+		})
 	}
 
-	err := errors.New("series synchronous apply is not implemented")
-	s.logApplyFailed(ctx, domain.CategorySerial, hash, req.DryRun, err)
-	return domain.ApplyResult{}, err
+	return s.applySync(ctx, &syncApplySpec{
+		contentType:     domain.CategorySerial,
+		hash:            hash,
+		title:           strings.TrimSpace(req.Plan.Title),
+		subtitle:        strings.TrimSpace(req.Plan.SeasonCode),
+		pendingCategory: s.opts.SeriesPendingCategory,
+		targetCategory:  s.opts.SeriesEnrichedCategory,
+		dryRun:          req.DryRun,
+		snapshot:        &req.Plan.Snapshot,
+		renames:         renames,
+		saveHistory: func(saveCtx context.Context, actualSavePath, resolvedTitle string) error {
+			return s.saveSerialHistory(saveCtx, &req.Plan, actualSavePath, resolvedTitle)
+		},
+	})
 }
 
 // ApplyAnime проверяет снимок входа (вне DryRun) и делегирует выполнение плана в обработчик аниме.
@@ -141,7 +161,7 @@ func (s *Service) ApplyAnime(ctx context.Context, req *domain.AnimeApplyRequest)
 	}
 
 	if !req.DryRun {
-		if err := s.verifyTorrentSnapshot(ctx, hash, &req.Plan.Snapshot); err != nil {
+		if _, err := s.verifyTorrentSnapshot(ctx, hash, &req.Plan.Snapshot); err != nil {
 			s.logApplyFailed(ctx, domain.CategoryAnime, hash, false, err)
 			return domain.AnimeProcessResult{}, err
 		}
@@ -187,7 +207,7 @@ func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.Anim
 		return domain.AnimeProcessResult{}, err
 	}
 
-	if snapErr := s.verifyTorrentSnapshot(ctx, trimmedHash, &plan.Snapshot); snapErr != nil {
+	if _, snapErr := s.verifyTorrentSnapshot(ctx, trimmedHash, &plan.Snapshot); snapErr != nil {
 		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, snapErr)
 		return domain.AnimeProcessResult{}, snapErr
 	}
@@ -280,21 +300,22 @@ func (s *Service) loadAndVerifyRetryPlan(ctx context.Context, hash string) (doma
 	return plan, nil
 }
 
-func (s *Service) verifyTorrentSnapshot(ctx context.Context, hash string, snap *domain.InputSnapshot) error {
+func (s *Service) verifyTorrentSnapshot(ctx context.Context, hash string, snap *domain.InputSnapshot) (TorrentDownload, error) {
 	if err := domain.ValidateInputSnapshot(snap, hash); err != nil {
-		return err
+		return TorrentDownload{}, err
 	}
 	if s.torrents == nil {
-		return domain.ErrApplyQBittorrentUnavailable
+		return TorrentDownload{}, domain.ErrApplyQBittorrentUnavailable
 	}
 
-	if _, err := s.torrents.GetDownload(ctx, hash); err != nil {
-		return mapTorrentError(err)
+	dl, err := s.torrents.GetDownload(ctx, hash)
+	if err != nil {
+		return TorrentDownload{}, mapTorrentError(err)
 	}
 
 	files, err := s.torrents.GetFiles(ctx, hash)
 	if err != nil {
-		return mapTorrentError(err)
+		return TorrentDownload{}, mapTorrentError(err)
 	}
 
 	snapFiles := make([]domain.InputSnapshotFile, 0, len(files))
@@ -307,10 +328,10 @@ func (s *Service) verifyTorrentSnapshot(ctx context.Context, hash string, snap *
 
 	currentFP := domain.ComputeFilesFingerprint(snap.Version, hash, snapFiles)
 	if currentFP != snap.FilesFingerprint {
-		return fmt.Errorf("%w: torrent %s files changed since analysis", domain.ErrApplySnapshotMismatch, hash)
+		return TorrentDownload{}, fmt.Errorf("%w: torrent %s files changed since analysis", domain.ErrApplySnapshotMismatch, hash)
 	}
 
-	return nil
+	return dl, nil
 }
 
 func mapTorrentError(err error) error {
