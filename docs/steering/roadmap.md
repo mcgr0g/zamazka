@@ -4,7 +4,7 @@
 
 `zamazka` — локальный инструмент обогащения загрузок qBittorrent для корректного распознавания сериалов, фильмов и аниме в Jellyfin (см. [product.md](product.md) и [glossary.md](glossary.md)). Продукт развивается по вертикальным пользовательским возможностям, разделённым на 14 спецификаций с явными границами ответственности.
 
-На текущий момент для всех 14 спецификаций подготовлены и утверждены постановки (`brief.md`) и требования (`requirements.md`). Восемь спецификаций (`configuration` → `first-run` → `welcome` → `download-list` → `movie-analysis` → `series-analysis` → `anime-analysis` → `anime-processing`) прошли полный цикл проектирования, планирования задач и реализации. Остальные 6 спецификаций ожидают этапа проектирования (`design.md`), планирования задач (`tasks.md`) и реализации в порядке зависимостей.
+На текущий момент для всех 14 спецификаций подготовлены и утверждены постановки (`brief.md`) и требования (`requirements.md`). Девять спецификаций (`configuration` → `first-run` → `welcome` → `download-list` → `movie-analysis` → `series-analysis` → `anime-analysis` → `anime-processing` → `apply-processing`) прошли полный цикл проектирования, планирования задач и реализации. Остальные 5 спецификаций ожидают этапа проектирования (`design.md`), планирования задач (`tasks.md`) и реализации в порядке зависимостей.
 
 ## Approach Decision
 
@@ -66,7 +66,7 @@
 - [x] series-analysis -- Анализ загрузки сериала (сезон, эпизоды, структура) в потоке из трёх состояний, ручное уточнение и предпросмотр плана. Dependencies: configuration, download-list, movie-analysis
 - [x] anime-analysis -- Анализ сложной аниме-загрузки с картой сборки (видео, группы озвучки и субтитров, шрифты, `extra`, постер), выбором ролей и пересчётом плана. Dependencies: configuration, download-list, series-analysis
 - [x] anime-processing -- Исполнение обработки аниме: `flat-rename` с изоляцией невыбранных подкаталогов через `.ignore` и фоновая переупаковка `mkvmerge` со шрифтами, UTF-8, тегом `zamazano` и поэпизодным повтором. Dependencies: configuration, first-run, anime-analysis
-- [ ] apply-processing -- Общий контур применения подтверждённого плана с проверкой отпечатка снимка, единым `DryRun`, синхронным/фоновым исполнением, записью истории и прямым повтором. Dependencies: configuration, first-run, movie-analysis, series-analysis, anime-analysis, anime-processing
+- [x] apply-processing -- Общий контур применения подтверждённого плана с проверкой отпечатка снимка, единым `DryRun`, синхронным/фоновым исполнением, записью истории и прямым повтором. Dependencies: configuration, first-run, movie-analysis, series-analysis, anime-analysis, anime-processing
 - [ ] processing-history -- Списки обработанных загрузок по типам и стратегиям аниме, компактная сводка и выгрузка полного отчёта, подтверждённое удаление загрузки с внешними файлами и действие «Забыть». Dependencies: configuration, first-run, apply-processing, anime-processing
 - [ ] post-actions -- Действия после обогащения: объединённая правка названия и паттерна по исходным именам с предпросмотром, локальное переименование готовой переупаковки, скачивание постера и `nfo-файл` для единственной серии. Dependencies: configuration, processing-history
 - [ ] orphan-handling -- Фоновое и ручное обнаружение потеряшек по всем типам контента, классификация остатков с маркировкой готовой переупаковки и подтверждённое удаление остатков и истории. Dependencies: configuration, processing-history, post-actions
