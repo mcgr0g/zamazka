@@ -55,8 +55,10 @@ CREATE TABLE anime (
     orphaned BOOLEAN NOT NULL DEFAULT 0,
     save_path TEXT NOT NULL,             -- Исходный каталог загрузки в qBit
     target_path TEXT,                    -- Каталог готовой аниме-медиатеки для remux
-    voice_preference TEXT, -- к удалению
-    subs_preference TEXT, -- к удалению
+    voice_groups_json TEXT NOT NULL DEFAULT '[]',
+    subtitle_groups_json TEXT NOT NULL DEFAULT '[]',
+    custom_pattern TEXT NOT NULL DEFAULT '',
+    plan_json TEXT NOT NULL DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -80,3 +82,16 @@ CREATE TABLE anime_remux_episodes (
 );
 
 CREATE INDEX idx_anime_remux_episodes_hash ON anime_remux_episodes(torrent_hash);
+
+CREATE TABLE external_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    content_type TEXT NOT NULL CHECK(content_type IN ('serial', 'kino', 'anime')),
+    torrent_hash TEXT NOT NULL,
+    artifact_kind TEXT NOT NULL CHECK(artifact_kind IN ('remux_episode', 'remux_poster', 'remux_extra', 'ignore_file', 'poster_file', 'nfo_file')),
+    file_path TEXT NOT NULL,
+    source_path TEXT NOT NULL DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(content_type, torrent_hash, file_path)
+);
+
+CREATE INDEX idx_external_files_lookup ON external_files(content_type, torrent_hash);

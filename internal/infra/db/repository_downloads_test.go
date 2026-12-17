@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"zamazka/internal/domain"
 )
 
@@ -252,4 +254,60 @@ func seedPendingAndAppliedRecords(t *testing.T, repo *Repository) {
 	}); err != nil {
 		t.Fatalf("SaveAnime applied: %v", err)
 	}
+}
+
+func TestRepositoryDeletePendingByHashCleansCheckpointsAndExternalArtifacts(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+	seedPendingAndAppliedRecords(t, repo)
+
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "ha-pending", domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber: 1, TargetName: "Pending - S01E01.mkv", TargetFilePath: "/media/p/1.mkv",
+		VideoPath: "01.mkv", BuildFingerprint: "fp-p1", FileSize: 100,
+	}))
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "ha-applied", domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber: 1, TargetName: "Applied - S01E01.mkv", TargetFilePath: "/media/a/1.mkv",
+		VideoPath: "01.mkv", BuildFingerprint: "fp-a1", FileSize: 200,
+	}))
+
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime, TorrentHash: "ha-pending",
+		Kind: domain.ArtifactRemuxEpisode, FilePath: "/media/p/1.mkv",
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime, TorrentHash: "ha-applied",
+		Kind: domain.ArtifactRemuxEpisode, FilePath: "/media/a/1.mkv",
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategorySerial, TorrentHash: "hs-pending",
+		Kind: domain.ArtifactNFOFile, FilePath: "/dl/s1/tvshow.nfo",
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategorySerial, TorrentHash: "hs-applied",
+		Kind: domain.ArtifactNFOFile, FilePath: "/dl/s2/tvshow.nfo",
+	}))
+
+	require.NoError(t, repo.DeletePendingByHash(ctx, domain.CategoryAnime, "ha-pending"))
+	require.NoError(t, repo.DeletePendingByHash(ctx, domain.CategoryAnime, "ha-applied"))
+	require.NoError(t, repo.DeletePendingByHash(ctx, domain.CategorySerial, "hs-pending"))
+	require.NoError(t, repo.DeletePendingByHash(ctx, domain.CategorySerial, "hs-applied"))
+
+	// Pending anime checkpoints and artifacts must be deleted.
+	var epCount int
+	err := repo.store.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM anime_remux_episodes WHERE torrent_hash = 'ha-pending'`,
+	).Scan(&epCount)
+	require.NoError(t, err)
+	require.Equal(t, 0, epCount)
+	require.Empty(t, listExternalArtifactsForTest(t, repo, domain.CategoryAnime, "ha-pending"))
+	require.Empty(t, listExternalArtifactsForTest(t, repo, domain.CategorySerial, "hs-pending"))
+
+	// Applied records must retain their checkpoints and external artifacts.
+	err = repo.store.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM anime_remux_episodes WHERE torrent_hash = 'ha-applied'`,
+	).Scan(&epCount)
+	require.NoError(t, err)
+	require.Equal(t, 1, epCount)
+	require.Len(t, listExternalArtifactsForTest(t, repo, domain.CategoryAnime, "ha-applied"), 1)
+	require.Len(t, listExternalArtifactsForTest(t, repo, domain.CategorySerial, "hs-applied"), 1)
 }

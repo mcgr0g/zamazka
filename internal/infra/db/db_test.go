@@ -551,3 +551,444 @@ func TestRepositoryGetIncompleteRemuxInvalidJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestNewInitializesAnimePlanAndExternalFilesSchema(t *testing.T) {
+	store, err := New(t.TempDir(), slog.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := t.Context()
+
+	rows, err := store.QueryContext(ctx, "PRAGMA table_info(anime)")
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		require.NoError(t, rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk))
+		columns[name] = true
+	}
+	require.NoError(t, rows.Err())
+
+	for _, expected := range []string{"voice_groups_json", "subtitle_groups_json", "custom_pattern", "plan_json"} {
+		require.True(t, columns[expected], "missing column %s in anime", expected)
+	}
+	for _, removed := range []string{"voice_preference", "subs_preference"} {
+		require.False(t, columns[removed], "legacy column %s must be removed from anime", removed)
+	}
+
+	var tableCount int
+	err = store.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'external_files'",
+	).Scan(&tableCount)
+	require.NoError(t, err)
+	require.Equal(t, 1, tableCount)
+
+	var indexCount int
+	err = store.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_external_files_lookup'",
+	).Scan(&indexCount)
+	require.NoError(t, err)
+	require.Equal(t, 1, indexCount)
+
+	_, err = store.ExecContext(ctx, `INSERT INTO anime (
+		id, torrent_hash, title, strategy, mode, save_path
+	) VALUES ('a-def', 'h-def', 'Defaults', 'remux', 'auto', '/dl/def')`)
+	require.NoError(t, err)
+
+	var voiceJSON, subJSON, customPattern, planJSON string
+	err = store.QueryRowContext(ctx,
+		`SELECT voice_groups_json, subtitle_groups_json, custom_pattern, plan_json FROM anime WHERE torrent_hash = 'h-def'`,
+	).Scan(&voiceJSON, &subJSON, &customPattern, &planJSON)
+	require.NoError(t, err)
+	require.Equal(t, "[]", voiceJSON)
+	require.Equal(t, "[]", subJSON)
+	require.Equal(t, "", customPattern)
+	require.Equal(t, "", planJSON)
+
+	_, err = store.ExecContext(ctx, `INSERT INTO external_files (
+		content_type, torrent_hash, artifact_kind, file_path
+	) VALUES ('anime', 'h-def', 'remux_episode', '/media/Defaults/Season 01/Defaults - S01E01.mkv')`)
+	require.NoError(t, err)
+
+	// Duplicate (content_type, torrent_hash, file_path) must fail UNIQUE constraint.
+	_, err = store.ExecContext(ctx, `INSERT INTO external_files (
+		content_type, torrent_hash, artifact_kind, file_path
+	) VALUES ('anime', 'h-def', 'remux_episode', '/media/Defaults/Season 01/Defaults - S01E01.mkv')`)
+	require.Error(t, err)
+
+	// Invalid content_type and artifact_kind must fail CHECK constraints.
+	_, err = store.ExecContext(ctx, `INSERT INTO external_files (
+		content_type, torrent_hash, artifact_kind, file_path
+	) VALUES ('music', 'h-def', 'remux_episode', '/media/a.mkv')`)
+	require.Error(t, err)
+
+	_, err = store.ExecContext(ctx, `INSERT INTO external_files (
+		content_type, torrent_hash, artifact_kind, file_path
+	) VALUES ('anime', 'h-def', 'unknown_kind', '/media/b.mkv')`)
+	require.Error(t, err)
+}
+
+func TestRepositoryAnimePlanGroupsAndNullScan(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	want := &domain.Anime{
+		ID:               "a-plan",
+		TorrentHash:      "h-plan",
+		Title:            "Frieren",
+		Season:           1,
+		DetectedBase:     "Frieren - ",
+		DetectedParts:    []string{"01", "02"},
+		Strategy:         string(domain.StrategyRemux),
+		Mode:             "manual",
+		ProcessingStatus: string(domain.StatusIdle),
+		ProcessingError:  "",
+		Applied:          false,
+		Orphaned:         false,
+		SavePath:         "/dl/frieren",
+		TargetPath:       "/media/Frieren/Season 01",
+		VoiceGroups:      []string{"AniLibria", "StudioBand"},
+		SubtitleGroups:   []string{"SubsA", "SubsB"},
+		CustomPattern:    `(?P<ep>\d+)`,
+		PlanJSON:         `{"title":"Frieren","season":"01"}`,
+	}
+	require.NoError(t, repo.SaveAnime(ctx, want))
+
+	gotByHash, err := repo.GetAnimeByHash(ctx, want.TorrentHash)
+	require.NoError(t, err)
+	require.Equal(t, want.VoiceGroups, gotByHash.VoiceGroups)
+	require.Equal(t, want.SubtitleGroups, gotByHash.SubtitleGroups)
+	require.Equal(t, want.CustomPattern, gotByHash.CustomPattern)
+	require.Equal(t, want.PlanJSON, gotByHash.PlanJSON)
+
+	gotByPath, err := repo.FindAnimeByPath(ctx, want.SavePath)
+	require.NoError(t, err)
+	require.NotNil(t, gotByPath)
+	require.Equal(t, want.VoiceGroups, gotByPath.VoiceGroups)
+	require.Equal(t, want.SubtitleGroups, gotByPath.SubtitleGroups)
+	require.Equal(t, want.CustomPattern, gotByPath.CustomPattern)
+	require.Equal(t, want.PlanJSON, gotByPath.PlanJSON)
+
+	// Update via SaveAnime upsert.
+	want.VoiceGroups = []string{"StudioBand"}
+	want.SubtitleGroups = nil
+	want.CustomPattern = `ep(?P<ep>\d+)`
+	want.PlanJSON = `{"title":"Frieren","season":"02"}`
+	require.NoError(t, repo.SaveAnime(ctx, want))
+
+	updated, err := repo.GetAnimeByHash(ctx, want.TorrentHash)
+	require.NoError(t, err)
+	require.Equal(t, []string{"StudioBand"}, updated.VoiceGroups)
+	require.Empty(t, updated.SubtitleGroups)
+	require.Equal(t, `ep(?P<ep>\d+)`, updated.CustomPattern)
+	require.Equal(t, `{"title":"Frieren","season":"02"}`, updated.PlanJSON)
+
+	// Direct SQL row with NULLs in nullable columns must scan safely via sql.NullString.
+	_, err = repo.store.ExecContext(ctx, `INSERT INTO anime (
+		id, torrent_hash, title, detected_base, detected_parts, strategy, mode, save_path, target_path
+	) VALUES ('a-nulls', 'h-nulls', 'Nulls', NULL, NULL, 'flat_rename', 'auto', '/dl/nulls', NULL)`)
+	require.NoError(t, err)
+
+	nullRow, err := repo.GetAnimeByHash(ctx, "h-nulls")
+	require.NoError(t, err)
+	require.Empty(t, nullRow.DetectedBase)
+	require.Nil(t, nullRow.DetectedParts)
+	require.Empty(t, nullRow.TargetPath)
+	require.Empty(t, nullRow.VoiceGroups)
+	require.Empty(t, nullRow.SubtitleGroups)
+
+	nullByPath, err := repo.FindAnimeByPath(ctx, "/dl/nulls")
+	require.NoError(t, err)
+	require.NotNil(t, nullByPath)
+	require.Empty(t, nullByPath.TargetPath)
+
+	// Invalid JSON in voice_groups_json must return an error.
+	_, err = repo.store.ExecContext(ctx, `UPDATE anime SET voice_groups_json = '{bad' WHERE torrent_hash = 'h-nulls'`)
+	require.NoError(t, err)
+	_, err = repo.GetAnimeByHash(ctx, "h-nulls")
+	require.Error(t, err)
+}
+
+func TestRepositoryUpdateAnimeProcessingStatus(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-status", TorrentHash: "h-status", Title: "Status Show", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusIdle), Applied: false, SavePath: "/dl/status",
+	}))
+
+	require.NoError(t, repo.UpdateAnimeProcessingStatus(ctx, "h-status", string(domain.StatusProcessing), "", false))
+	got, err := repo.GetAnimeByHash(ctx, "h-status")
+	require.NoError(t, err)
+	require.Equal(t, string(domain.StatusProcessing), got.ProcessingStatus)
+	require.Empty(t, got.ProcessingError)
+	require.False(t, got.Applied)
+
+	require.NoError(t, repo.UpdateAnimeProcessingStatus(ctx, "h-status", string(domain.StatusFailed), "mkvmerge exited 2", false))
+	got, err = repo.GetAnimeByHash(ctx, "h-status")
+	require.NoError(t, err)
+	require.Equal(t, string(domain.StatusFailed), got.ProcessingStatus)
+	require.Equal(t, "mkvmerge exited 2", got.ProcessingError)
+	require.False(t, got.Applied)
+
+	require.NoError(t, repo.UpdateAnimeProcessingStatus(ctx, "h-status", string(domain.StatusCompleted), "tag assign failed", true))
+	got, err = repo.GetAnimeByHash(ctx, "h-status")
+	require.NoError(t, err)
+	require.Equal(t, string(domain.StatusCompleted), got.ProcessingStatus)
+	require.Equal(t, "tag assign failed", got.ProcessingError)
+	require.True(t, got.Applied)
+
+	err = repo.UpdateAnimeProcessingStatus(ctx, "h-status", "bogus", "", false)
+	require.Error(t, err)
+}
+
+func TestRepositoryRemuxEpisodeCheckpointsUpsertAndDelete(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-ep", TorrentHash: "h-ep", Title: "Ep Show", Season: 1,
+		DetectedParts: []string{"01", "02"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusFailed), Applied: false, SavePath: "/dl/ep", TargetPath: "/media/ep",
+	}))
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-other", TorrentHash: "h-other", Title: "Other Show", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusFailed), Applied: false, SavePath: "/dl/other", TargetPath: "/media/other",
+	}))
+
+	ep2 := domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber:    2,
+		TargetName:       "Ep Show - S01E02.mkv",
+		TargetFilePath:   "/media/ep/Ep Show - S01E02.mkv",
+		VideoPath:        "02.mkv",
+		AudioPaths:       []string{"Voice/02.mka"},
+		SubtitlePaths:    nil,
+		FontPaths:        nil,
+		BuildFingerprint: "fp-2",
+		FileSize:         2000,
+	}
+	ep1 := domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber:    1,
+		TargetName:       "Ep Show - S01E01.mkv",
+		TargetFilePath:   "/media/ep/Ep Show - S01E01.mkv",
+		VideoPath:        "01.mkv",
+		AudioPaths:       []string{"Voice/01.mka"},
+		SubtitlePaths:    []string{"Subs/01.ass"},
+		FontPaths:        []string{"Fonts/f.ttf"},
+		BuildFingerprint: "fp-1-v1",
+		FileSize:         1000,
+	}
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "h-ep", ep2))
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "h-ep", ep1))
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "h-other", domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber: 1, TargetName: "Other - S01E01.mkv", TargetFilePath: "/media/other/Other - S01E01.mkv",
+		VideoPath: "01.mkv", BuildFingerprint: "fp-other", FileSize: 500,
+	}))
+
+	// Upsert episode 1 with updated fingerprint and size.
+	ep1.BuildFingerprint = "fp-1-v2"
+	ep1.FileSize = 1500
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "h-ep", ep1))
+
+	cp, err := repo.GetIncompleteRemux(ctx, "h-ep")
+	require.NoError(t, err)
+	require.NotNil(t, cp)
+	require.Len(t, cp.CompletedEpisodes, 2)
+	require.Equal(t, "fp-1-v2", cp.CompletedEpisodes[0].BuildFingerprint)
+	require.Equal(t, int64(1500), cp.CompletedEpisodes[0].FileSize)
+	require.Equal(t, []string{}, cp.CompletedEpisodes[1].SubtitlePaths)
+	require.Equal(t, []string{}, cp.CompletedEpisodes[1].FontPaths)
+
+	require.NoError(t, repo.DeleteRemuxEpisodes(ctx, "h-ep"))
+	cpAfterDelete, err := repo.GetIncompleteRemux(ctx, "h-ep")
+	require.NoError(t, err)
+	require.Nil(t, cpAfterDelete)
+
+	cpOther, err := repo.GetIncompleteRemux(ctx, "h-other")
+	require.NoError(t, err)
+	require.NotNil(t, cpOther)
+	require.Len(t, cpOther.CompletedEpisodes, 1)
+}
+
+func TestRepositoryExternalArtifactsUpsertAndReplace(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: "h-art",
+		Kind:        domain.ArtifactRemuxEpisode,
+		FilePath:    "/media/Show/Season 01/Show - S01E01.mkv",
+		SourcePath:  "01.mkv",
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: "h-art",
+		Kind:        domain.ArtifactRemuxPoster,
+		FilePath:    "/media/Show/Season 01/poster.jpg",
+		SourcePath:  "cover.jpg",
+	}))
+	// Upsert same (content_type, torrent_hash, file_path) updates source_path and kind.
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: "h-art",
+		Kind:        domain.ArtifactRemuxExtra,
+		FilePath:    "/media/Show/Season 01/poster.jpg",
+		SourcePath:  "extras/ncop.mkv",
+	}))
+
+	// Unrelated records that ReplaceExternalArtifacts for (anime, h-art) must preserve.
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategorySerial,
+		TorrentHash: "h-art",
+		Kind:        domain.ArtifactPosterFile,
+		FilePath:    "/dl/serial/poster.jpg",
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: "h-other",
+		Kind:        domain.ArtifactIgnoreFile,
+		FilePath:    "/dl/other/Voice/.ignore",
+	}))
+
+	got := listExternalArtifactsForTest(t, repo, domain.CategoryAnime, "h-art")
+	require.Len(t, got, 2)
+	require.Equal(t, domain.ArtifactRemuxExtra, got[1].Kind)
+	require.Equal(t, "extras/ncop.mkv", got[1].SourcePath)
+
+	// Replace with new flat_rename artifacts.
+	err := repo.ReplaceExternalArtifacts(ctx, domain.CategoryAnime, "h-art", []domain.ExternalArtifact{
+		{
+			Kind:       domain.ArtifactIgnoreFile,
+			FilePath:   "/dl/show/Unused/.ignore",
+			SourcePath: "",
+		},
+		{
+			Kind:       domain.ArtifactNFOFile,
+			FilePath:   "/dl/show/tvshow.nfo",
+			SourcePath: "",
+		},
+	})
+	require.NoError(t, err)
+
+	gotReplaced := listExternalArtifactsForTest(t, repo, domain.CategoryAnime, "h-art")
+	require.Len(t, gotReplaced, 2)
+	require.Equal(t, domain.ArtifactIgnoreFile, gotReplaced[0].Kind)
+	require.Equal(t, "/dl/show/Unused/.ignore", gotReplaced[0].FilePath)
+	require.Equal(t, domain.ArtifactNFOFile, gotReplaced[1].Kind)
+
+	// Other content types and hashes remain intact.
+	require.Len(t, listExternalArtifactsForTest(t, repo, domain.CategorySerial, "h-art"), 1)
+	require.Len(t, listExternalArtifactsForTest(t, repo, domain.CategoryAnime, "h-other"), 1)
+
+	// Replace with empty slice clears all artifacts for that (content_type, hash).
+	require.NoError(t, repo.ReplaceExternalArtifacts(ctx, domain.CategoryAnime, "h-art", nil))
+	require.Empty(t, listExternalArtifactsForTest(t, repo, domain.CategoryAnime, "h-art"))
+
+	// Unsupported content type must fail.
+	err = repo.ReplaceExternalArtifacts(ctx, domain.DownloadCategory("invalid"), "h-art", nil)
+	require.Error(t, err)
+}
+
+func TestRepositoryRecoverStaleAnimeProcessing(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-stale-1", TorrentHash: "h-stale-1", Title: "Stale 1", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusProcessing), Applied: true, SavePath: "/dl/s1", TargetPath: "/media/s1",
+	}))
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "h-stale-1", domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber: 1, TargetName: "S1 - S01E01.mkv", TargetFilePath: "/media/s1/S1 - S01E01.mkv",
+		VideoPath: "01.mkv", BuildFingerprint: "fp-s1", FileSize: 100,
+	}))
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-stale-2", TorrentHash: "h-stale-2", Title: "Stale 2", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusProcessing), Applied: false, SavePath: "/dl/s2", TargetPath: "/media/s2",
+	}))
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-idle", TorrentHash: "h-idle", Title: "Idle", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusIdle), Applied: false, SavePath: "/dl/idle",
+	}))
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-done", TorrentHash: "h-done", Title: "Done", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusCompleted), Applied: true, SavePath: "/dl/done",
+	}))
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID: "a-fail", TorrentHash: "h-fail", Title: "Fail", Season: 1,
+		DetectedParts: []string{"01"}, Strategy: string(domain.StrategyRemux), Mode: "auto",
+		ProcessingStatus: string(domain.StatusFailed), ProcessingError: "disk full", Applied: false, SavePath: "/dl/fail",
+	}))
+
+	recovered, err := repo.RecoverStaleAnimeProcessing(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), recovered)
+
+	for _, h := range []string{"h-stale-1", "h-stale-2"} {
+		a, getErr := repo.GetAnimeByHash(ctx, h)
+		require.NoError(t, getErr)
+		require.Equal(t, string(domain.StatusFailed), a.ProcessingStatus)
+		require.False(t, a.Applied)
+		require.NotEmpty(t, a.ProcessingError)
+	}
+
+	// Checkpoints must be preserved after recovery.
+	cp, err := repo.GetIncompleteRemux(ctx, "h-stale-1")
+	require.NoError(t, err)
+	require.NotNil(t, cp)
+	require.Equal(t, domain.StatusFailed, cp.ProcessingStatus)
+	require.Len(t, cp.CompletedEpisodes, 1)
+
+	// Non-processing rows remain unchanged.
+	idleAnime, err := repo.GetAnimeByHash(ctx, "h-idle")
+	require.NoError(t, err)
+	require.Equal(t, string(domain.StatusIdle), idleAnime.ProcessingStatus)
+
+	doneAnime, err := repo.GetAnimeByHash(ctx, "h-done")
+	require.NoError(t, err)
+	require.Equal(t, string(domain.StatusCompleted), doneAnime.ProcessingStatus)
+	require.True(t, doneAnime.Applied)
+
+	failAnime, err := repo.GetAnimeByHash(ctx, "h-fail")
+	require.NoError(t, err)
+	require.Equal(t, "disk full", failAnime.ProcessingError)
+
+	recoveredAgain, err := repo.RecoverStaleAnimeProcessing(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), recoveredAgain)
+}
+
+func listExternalArtifactsForTest(t *testing.T, repo *Repository, contentType domain.DownloadCategory, hash string) []domain.ExternalArtifact {
+	t.Helper()
+	rows, err := repo.store.QueryContext(t.Context(), `SELECT content_type, torrent_hash, artifact_kind, file_path, source_path
+		FROM external_files
+		WHERE content_type = ? AND torrent_hash = ?
+		ORDER BY file_path ASC`, string(contentType), hash)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+
+	var out []domain.ExternalArtifact
+	for rows.Next() {
+		var item domain.ExternalArtifact
+		var ct, kind string
+		require.NoError(t, rows.Scan(&ct, &item.TorrentHash, &kind, &item.FilePath, &item.SourcePath))
+		item.ContentType = domain.DownloadCategory(ct)
+		item.Kind = domain.ExternalArtifactKind(kind)
+		out = append(out, item)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}

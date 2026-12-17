@@ -210,73 +210,107 @@ func (r *Repository) SaveKino(ctx context.Context, k *domain.Kino) error {
 
 // --- Реализация для Аниме (Anime) ---
 
-func (r *Repository) GetAnimeByHash(ctx context.Context, hash string) (*domain.Anime, error) {
-	query := `SELECT id, torrent_hash, title, season, detected_base, detected_parts, 
-	                 strategy, mode, processing_status, processing_error, applied, orphaned, save_path, 
-	                 target_path, voice_preference, subs_preference, created_at, updated_at 
-	          FROM anime WHERE torrent_hash = ?`
+type rowScanner interface {
+	Scan(dest ...any) error
+}
 
+const animeSelectColumns = `id, torrent_hash, title, season, detected_base, detected_parts,
+	strategy, mode, processing_status, processing_error, applied, orphaned, save_path,
+	target_path, voice_groups_json, subtitle_groups_json, custom_pattern, plan_json, created_at, updated_at`
+
+func scanAnimeRow(row rowScanner) (*domain.Anime, error) {
 	var a domain.Anime
-	var partsJSON string
+	var detectedBase, partsJSON, targetPath, voiceJSON, subtitleJSON, customPattern, planJSON sql.NullString
 
-	err := r.store.QueryRowContext(ctx, query, hash).Scan(
-		&a.ID, &a.TorrentHash, &a.Title, &a.Season, &a.DetectedBase, &partsJSON,
+	if err := row.Scan(
+		&a.ID, &a.TorrentHash, &a.Title, &a.Season, &detectedBase, &partsJSON,
 		&a.Strategy, &a.Mode, &a.ProcessingStatus, &a.ProcessingError, &a.Applied, &a.Orphaned, &a.SavePath,
-		&a.TargetPath, &a.VoicePreference, &a.SubsPreference, &a.CreatedAt, &a.UpdatedAt,
-	)
+		&targetPath, &voiceJSON, &subtitleJSON, &customPattern, &planJSON, &a.CreatedAt, &a.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+
+	a.DetectedBase = detectedBase.String
+	a.TargetPath = targetPath.String
+	a.CustomPattern = customPattern.String
+	a.PlanJSON = planJSON.String
+
+	if err := unmarshalOptionalStringSlice("detected_parts", partsJSON, &a.DetectedParts); err != nil {
+		return nil, err
+	}
+	if err := unmarshalOptionalStringSlice("voice_groups_json", voiceJSON, &a.VoiceGroups); err != nil {
+		return nil, err
+	}
+	if err := unmarshalOptionalStringSlice("subtitle_groups_json", subtitleJSON, &a.SubtitleGroups); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func unmarshalOptionalStringSlice(column string, raw sql.NullString, dest *[]string) error {
+	if !raw.Valid || raw.String == "" {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(raw.String), dest); err != nil {
+		return fmt.Errorf("failed to unmarshal %s for anime: %w", column, err)
+	}
+	return nil
+}
+
+func marshalStringSlice(name string, items []string) (string, error) {
+	if items == nil {
+		items = []string{}
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal %s: %w", name, err)
+	}
+	return string(encoded), nil
+}
+
+func (r *Repository) GetAnimeByHash(ctx context.Context, hash string) (*domain.Anime, error) {
+	query := `SELECT ` + animeSelectColumns + ` FROM anime WHERE torrent_hash = ?`
+	a, err := scanAnimeRow(r.store.QueryRowContext(ctx, query, hash))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("anime not found for hash %s: %w", hash, err)
 		}
 		return nil, fmt.Errorf("failed to fetch anime by hash: %w", err)
 	}
-
-	if err := json.Unmarshal([]byte(partsJSON), &a.DetectedParts); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal detected_parts for anime: %w", err)
-	}
-
-	return &a, nil
+	return a, nil
 }
 
 func (r *Repository) FindAnimeByPath(ctx context.Context, savePath string) (*domain.Anime, error) {
-	query := `SELECT id, torrent_hash, title, season, detected_base, detected_parts, 
-	                 strategy, mode, processing_status, processing_error, applied, orphaned, save_path, 
-	                 target_path, voice_preference, subs_preference, created_at, updated_at 
-	          FROM anime WHERE save_path = ? AND orphaned = 0`
-
-	var a domain.Anime
-	var partsJSON string
-
-	err := r.store.QueryRowContext(ctx, query, savePath).Scan(
-		&a.ID, &a.TorrentHash, &a.Title, &a.Season, &a.DetectedBase, &partsJSON,
-		&a.Strategy, &a.Mode, &a.ProcessingStatus, &a.ProcessingError, &a.Applied, &a.Orphaned, &a.SavePath,
-		&a.TargetPath, &a.VoicePreference, &a.SubsPreference, &a.CreatedAt, &a.UpdatedAt,
-	)
+	query := `SELECT ` + animeSelectColumns + ` FROM anime WHERE save_path = ? AND orphaned = 0`
+	a, err := scanAnimeRow(r.store.QueryRowContext(ctx, query, savePath))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to find anime by path: %w", err)
 	}
-
-	if err := json.Unmarshal([]byte(partsJSON), &a.DetectedParts); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal parts on find anime: %w", err)
-	}
-
-	return &a, nil
+	return a, nil
 }
 
 func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
-	partsBytes, err := json.Marshal(a.DetectedParts)
+	partsJSON, err := marshalStringSlice("detected_parts for anime", a.DetectedParts)
 	if err != nil {
-		return fmt.Errorf("failed to marshal detected_parts for anime: %w", err)
+		return err
+	}
+	voiceJSON, err := marshalStringSlice("voice_groups_json for anime", a.VoiceGroups)
+	if err != nil {
+		return err
+	}
+	subtitleJSON, err := marshalStringSlice("subtitle_groups_json for anime", a.SubtitleGroups)
+	if err != nil {
+		return err
 	}
 
 	query := `INSERT INTO anime (
-		id, torrent_hash, title, season, detected_base, detected_parts, 
-		strategy, mode, processing_status, processing_error, applied, orphaned, save_path, 
-		target_path, voice_preference, subs_preference, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		id, torrent_hash, title, season, detected_base, detected_parts,
+		strategy, mode, processing_status, processing_error, applied, orphaned, save_path,
+		target_path, voice_groups_json, subtitle_groups_json, custom_pattern, plan_json, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 	ON CONFLICT(torrent_hash) DO UPDATE SET
 		title = excluded.title,
 		season = excluded.season,
@@ -290,14 +324,16 @@ func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
 		orphaned = excluded.orphaned,
 		save_path = excluded.save_path,
 		target_path = excluded.target_path,
-		voice_preference = excluded.voice_preference,
-		subs_preference = excluded.subs_preference,
+		voice_groups_json = excluded.voice_groups_json,
+		subtitle_groups_json = excluded.subtitle_groups_json,
+		custom_pattern = excluded.custom_pattern,
+		plan_json = excluded.plan_json,
 		updated_at = CURRENT_TIMESTAMP`
 
 	_, err = r.store.ExecContext(ctx, query,
-		a.ID, a.TorrentHash, a.Title, a.Season, a.DetectedBase, string(partsBytes),
+		a.ID, a.TorrentHash, a.Title, a.Season, a.DetectedBase, partsJSON,
 		a.Strategy, a.Mode, a.ProcessingStatus, a.ProcessingError, a.Applied, a.Orphaned, a.SavePath,
-		a.TargetPath, a.VoicePreference, a.SubsPreference,
+		a.TargetPath, voiceJSON, subtitleJSON, a.CustomPattern, a.PlanJSON,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert anime: %w", err)
@@ -313,6 +349,155 @@ func (r *Repository) UpdateAnimeStatus(ctx context.Context, id, status string) e
 		return fmt.Errorf("failed to update anime status: %w", err)
 	}
 	return nil
+}
+
+// UpdateAnimeProcessingStatus обновляет статус фоновой обработки аниме, текст ошибки или предупреждения и флаг применения.
+func (r *Repository) UpdateAnimeProcessingStatus(ctx context.Context, hash, status, errText string, applied bool) error {
+	query := `UPDATE anime
+		SET processing_status = ?, processing_error = ?, applied = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE torrent_hash = ?`
+	if _, err := r.store.ExecContext(ctx, query, status, errText, applied, hash); err != nil {
+		return fmt.Errorf("failed to update anime processing status: %w", err)
+	}
+	return nil
+}
+
+// UpsertRemuxEpisode сохраняет или обновляет контрольную точку завершённого эпизода переупаковки.
+//
+//nolint:gocritic // hugeParam: контракт HistoryStore принимает запись эпизода по значению
+func (r *Repository) UpsertRemuxEpisode(ctx context.Context, hash string, rec domain.AnimeCompletedEpisodeRecord) error {
+	audioJSON, err := marshalStringSlice("audio_paths_json", rec.AudioPaths)
+	if err != nil {
+		return err
+	}
+	subtitleJSON, err := marshalStringSlice("subtitle_paths_json", rec.SubtitlePaths)
+	if err != nil {
+		return err
+	}
+	fontJSON, err := marshalStringSlice("font_paths_json", rec.FontPaths)
+	if err != nil {
+		return err
+	}
+
+	query := `INSERT INTO anime_remux_episodes (
+		torrent_hash, episode_number, target_name, target_file_path, video_path,
+		audio_paths_json, subtitle_paths_json, font_paths_json, build_fingerprint, file_size, completed_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+	ON CONFLICT(torrent_hash, episode_number) DO UPDATE SET
+		target_name = excluded.target_name,
+		target_file_path = excluded.target_file_path,
+		video_path = excluded.video_path,
+		audio_paths_json = excluded.audio_paths_json,
+		subtitle_paths_json = excluded.subtitle_paths_json,
+		font_paths_json = excluded.font_paths_json,
+		build_fingerprint = excluded.build_fingerprint,
+		file_size = excluded.file_size,
+		completed_at = CURRENT_TIMESTAMP`
+
+	if _, err := r.store.ExecContext(ctx, query,
+		hash, rec.EpisodeNumber, rec.TargetName, rec.TargetFilePath, rec.VideoPath,
+		audioJSON, subtitleJSON, fontJSON, rec.BuildFingerprint, rec.FileSize,
+	); err != nil {
+		return fmt.Errorf("failed to upsert remux episode %d: %w", rec.EpisodeNumber, err)
+	}
+	return nil
+}
+
+// DeleteRemuxEpisodes удаляет все контрольные точки переупаковки для указанного хеша.
+func (r *Repository) DeleteRemuxEpisodes(ctx context.Context, hash string) error {
+	if _, err := r.store.ExecContext(ctx, `DELETE FROM anime_remux_episodes WHERE torrent_hash = ?`, hash); err != nil {
+		return fmt.Errorf("failed to delete remux episodes: %w", err)
+	}
+	return nil
+}
+
+const upsertExternalArtifactQuery = `INSERT INTO external_files (
+	content_type, torrent_hash, artifact_kind, file_path, source_path
+) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(content_type, torrent_hash, file_path) DO UPDATE SET
+	artifact_kind = excluded.artifact_kind,
+	source_path = excluded.source_path`
+
+func validateContentType(contentType domain.DownloadCategory) error {
+	switch contentType {
+	case domain.CategorySerial, domain.CategoryKino, domain.CategoryAnime:
+		return nil
+	default:
+		return fmt.Errorf("unsupported content type %q", contentType)
+	}
+}
+
+// UpsertExternalArtifact сохраняет или обновляет запись о внешнем файле в реестре external_files.
+//
+//nolint:gocritic // hugeParam: контракт HistoryStore принимает запись артефакта по значению
+func (r *Repository) UpsertExternalArtifact(ctx context.Context, artifact domain.ExternalArtifact) error {
+	if err := validateContentType(artifact.ContentType); err != nil {
+		return err
+	}
+	if _, err := r.store.ExecContext(ctx, upsertExternalArtifactQuery,
+		string(artifact.ContentType), artifact.TorrentHash, string(artifact.Kind), artifact.FilePath, artifact.SourcePath,
+	); err != nil {
+		return fmt.Errorf("failed to upsert external artifact: %w", err)
+	}
+	return nil
+}
+
+// ReplaceExternalArtifacts транзакционно заменяет набор внешних артефактов для указанного типа контента и хеша.
+func (r *Repository) ReplaceExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string, artifacts []domain.ExternalArtifact) error {
+	if err := validateContentType(contentType); err != nil {
+		return err
+	}
+
+	tx, err := r.store.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin replace external artifacts transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, execErr := tx.ExecContext(ctx,
+		`DELETE FROM external_files WHERE content_type = ? AND torrent_hash = ?`,
+		string(contentType), hash,
+	); execErr != nil {
+		return fmt.Errorf("failed to clear external artifacts: %w", execErr)
+	}
+
+	for _, artifact := range artifacts {
+		if _, execErr := tx.ExecContext(ctx, upsertExternalArtifactQuery,
+			string(contentType), hash, string(artifact.Kind), artifact.FilePath, artifact.SourcePath,
+		); execErr != nil {
+			return fmt.Errorf("failed to insert external artifact %q: %w", artifact.FilePath, execErr)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit replace external artifacts transaction: %w", err)
+	}
+	return nil
+}
+
+// RecoverStaleAnimeProcessing переводит зависшие на старте задачи переупаковки из processing в failed с сохранением чекпоинтов.
+func (r *Repository) RecoverStaleAnimeProcessing(ctx context.Context) (int64, error) {
+	query := `UPDATE anime
+		SET processing_status = ?,
+		    processing_error = CASE WHEN processing_error = '' THEN ? ELSE processing_error END,
+		    applied = 0,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE processing_status = ?`
+	res, err := r.store.ExecContext(ctx, query,
+		string(domain.StatusFailed),
+		"processing interrupted before completion",
+		string(domain.StatusProcessing),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("failed to recover stale anime processing: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("failed to count recovered anime processing rows: %w", err)
+	}
+	return affected, nil
 }
 
 // ListAnimeStatesByHashes возвращает статусы фоновой переупаковки аниме для указанных хешей.
@@ -356,7 +541,8 @@ func (r *Repository) ListAnimeStatesByHashes(ctx context.Context, hashes []strin
 	return states, nil
 }
 
-// DeletePendingByHash удаляет незавершённую (applied = 0) запись попытки по типу контента и хешу.
+// DeletePendingByHash транзакционно удаляет незавершённую (applied = 0) запись попытки
+// вместе со связанными контрольными точками переупаковки и внешними артефактами.
 func (r *Repository) DeletePendingByHash(ctx context.Context, contentType domain.DownloadCategory, hash string) error {
 	var query string
 	switch contentType {
@@ -370,8 +556,43 @@ func (r *Repository) DeletePendingByHash(ctx context.Context, contentType domain
 		return fmt.Errorf("unsupported content type %q", contentType)
 	}
 
-	if _, err := r.store.ExecContext(ctx, query, hash); err != nil {
+	tx, err := r.store.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete pending %s transaction: %w", contentType, err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	res, err := tx.ExecContext(ctx, query, hash)
+	if err != nil {
 		return fmt.Errorf("failed to delete pending %s record: %w", contentType, err)
+	}
+
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to read deleted %s rows: %w", contentType, err)
+	}
+
+	if affected > 0 {
+		if _, execErr := tx.ExecContext(ctx,
+			`DELETE FROM external_files WHERE content_type = ? AND torrent_hash = ?`,
+			string(contentType), hash,
+		); execErr != nil {
+			return fmt.Errorf("failed to delete pending %s external artifacts: %w", contentType, execErr)
+		}
+		if contentType == domain.CategoryAnime {
+			if _, execErr := tx.ExecContext(ctx,
+				`DELETE FROM anime_remux_episodes WHERE torrent_hash = ?`,
+				hash,
+			); execErr != nil {
+				return fmt.Errorf("failed to delete pending anime remux episodes: %w", execErr)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete pending %s transaction: %w", contentType, err)
 	}
 	return nil
 }
