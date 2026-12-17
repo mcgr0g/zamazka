@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"zamazka/internal/domain"
@@ -32,6 +33,10 @@ type Service struct {
 	log              *slog.Logger
 	moveWaitTimeout  time.Duration
 	movePollInterval time.Duration
+
+	mu     sync.Mutex
+	active map[string]context.CancelFunc
+	wg     sync.WaitGroup
 }
 
 // NewService создаёт прикладной сервис обработки сложных аниме-загрузок.
@@ -72,7 +77,40 @@ func NewService(
 		log:              log,
 		moveWaitTimeout:  defaultMoveWaitTimeout,
 		movePollInterval: defaultMovePollInterval,
+		active:           make(map[string]context.CancelFunc),
 	}
+}
+
+// Wait ожидает завершения всех активных фоновых задач переупаковки.
+func (s *Service) Wait() {
+	s.wg.Wait()
+}
+
+func (s *Service) isActive(hash string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.active[hash]
+	return ok
+}
+
+func (s *Service) tryAcquireActive(hash string) (context.Context, context.CancelFunc, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active == nil {
+		s.active = make(map[string]context.CancelFunc)
+	}
+	if _, exists := s.active[hash]; exists {
+		return nil, nil, false
+	}
+	jobCtx, cancel := context.WithCancel(s.bgCtx)
+	s.active[hash] = cancel
+	return jobCtx, cancel, true
+}
+
+func (s *Service) releaseActive(hash string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.active, hash)
 }
 
 // ProcessAnime запускает обработку подтверждённого плана сложной аниме-загрузки.
@@ -106,7 +144,7 @@ func (s *Service) ProcessAnime(ctx context.Context, req domain.AnimeProcessReque
 	case domain.StrategyFlatRename:
 		return s.executeFlatRename(ctx, &dl, &req)
 	case domain.StrategyRemux:
-		return domain.AnimeProcessResult{}, errors.New("remux strategy not implemented")
+		return s.startRemux(ctx, &dl, &req.Plan, req.DryRun)
 	default:
 		return domain.AnimeProcessResult{}, fmt.Errorf("%w: %q", domain.ErrAnimeProcInvalidStrategy, strategy)
 	}

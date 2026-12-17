@@ -140,3 +140,14 @@ func joinRelPath(parts ...string) string {
 func pathsEqual(a, b string) bool {
 	return filepath.Clean(strings.TrimSpace(a)) == filepath.Clean(strings.TrimSpace(b))
 }
+
+func resolvePlanSourcePath(sourceDir, rawPath string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return ""
+	}
+	if filepath.IsAbs(trimmed) || strings.TrimSpace(sourceDir) == "" {
+		return filepath.Clean(trimmed)
+	}
+	return filepath.Join(filepath.Clean(strings.TrimSpace(sourceDir)), filepath.FromSlash(normalizeSlashPath(trimmed)))
+}
