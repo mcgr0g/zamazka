@@ -1,0 +1,175 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+
+	"zamazka/internal/domain"
+	qbtypes "zamazka/internal/infra/qbittorrent/types"
+	"zamazka/internal/usecase/applyprocessing"
+)
+
+var _ applyprocessing.TorrentClient = (*qbApplyAdapter)(nil)
+
+// qbApplyAdapter адаптирует клиент qBittorrent к минимальному контракту applyprocessing.TorrentClient.
+type qbApplyAdapter struct {
+	client qbtypes.Client
+}
+
+// newQBApplyAdapter создаёт адаптер qBittorrent для сервиса применения подтверждённых планов.
+func newQBApplyAdapter(client qbtypes.Client) applyprocessing.TorrentClient {
+	return &qbApplyAdapter{client: client}
+}
+
+func (a *qbApplyAdapter) GetDownload(ctx context.Context, hash string) (applyprocessing.TorrentDownload, error) {
+	if a.client == nil {
+		return applyprocessing.TorrentDownload{}, domain.ErrApplyQBittorrentUnavailable
+	}
+
+	targetHash := strings.TrimSpace(hash)
+	if targetHash == "" {
+		return applyprocessing.TorrentDownload{}, domain.ErrApplyDownloadNotFound
+	}
+
+	items, err := a.client.GetDownloads(ctx, "")
+	if err != nil {
+		return applyprocessing.TorrentDownload{}, mapQBApplyError(err)
+	}
+
+	for i := range items {
+		d := &items[i]
+		if d.Hash != targetHash {
+			continue
+		}
+		return applyprocessing.TorrentDownload{
+			Hash:     d.Hash,
+			Name:     d.Name,
+			Category: d.Category,
+			SavePath: d.SavePath,
+			State:    d.State,
+			AutoTMM:  d.AutoTMM,
+		}, nil
+	}
+
+	return applyprocessing.TorrentDownload{}, domain.ErrApplyDownloadNotFound
+}
+
+func (a *qbApplyAdapter) GetFiles(ctx context.Context, hash string) ([]applyprocessing.TorrentFile, error) {
+	if a.client == nil {
+		return nil, domain.ErrApplyQBittorrentUnavailable
+	}
+
+	targetHash := strings.TrimSpace(hash)
+	if targetHash == "" {
+		return nil, domain.ErrApplyDownloadNotFound
+	}
+
+	raw, err := a.client.GetFiles(ctx, targetHash)
+	if err != nil {
+		return nil, mapQBApplyError(err)
+	}
+
+	files := make([]applyprocessing.TorrentFile, 0, len(raw))
+	for i := range raw {
+		files = append(files, applyprocessing.TorrentFile{
+			Name: raw[i].Name,
+			Size: raw[i].Size,
+		})
+	}
+	return files, nil
+}
+
+func (a *qbApplyAdapter) GetCategorySavePath(ctx context.Context, category string) (string, error) {
+	if a.client == nil {
+		return "", domain.ErrApplyQBittorrentUnavailable
+	}
+
+	targetCategory := strings.TrimSpace(category)
+	if targetCategory == "" {
+		return "", fmt.Errorf("%w: category name is empty", domain.ErrApplyTargetCategoryNotSet)
+	}
+
+	categories, err := a.client.GetCategories(ctx)
+	if err != nil {
+		return "", mapQBApplyError(err)
+	}
+
+	cat, ok := categories[targetCategory]
+	if !ok {
+		return "", fmt.Errorf("%w: category %q not found", domain.ErrApplyTargetCategoryNotSet, targetCategory)
+	}
+
+	savePath := strings.TrimSpace(cat.SavePath)
+	if savePath == "" {
+		return "", fmt.Errorf("%w: category %q save path is empty", domain.ErrApplyTargetCategoryNotSet, targetCategory)
+	}
+
+	return savePath, nil
+}
+
+func (a *qbApplyAdapter) RenameFile(ctx context.Context, hash, oldPath, newPath string) error {
+	if a.client == nil {
+		return domain.ErrApplyQBittorrentUnavailable
+	}
+
+	targetHash := strings.TrimSpace(hash)
+	if targetHash == "" {
+		return domain.ErrApplyDownloadNotFound
+	}
+
+	if err := a.client.RenameFile(ctx, targetHash, oldPath, newPath); err != nil {
+		return mapQBApplyError(err)
+	}
+	return nil
+}
+
+func (a *qbApplyAdapter) SetCategory(ctx context.Context, hash, category string) error {
+	if a.client == nil {
+		return domain.ErrApplyQBittorrentUnavailable
+	}
+
+	targetHash := strings.TrimSpace(hash)
+	if targetHash == "" {
+		return domain.ErrApplyDownloadNotFound
+	}
+
+	if err := a.client.SetCategory(ctx, targetHash, strings.TrimSpace(category)); err != nil {
+		return mapQBApplyError(err)
+	}
+	return nil
+}
+
+func mapQBApplyError(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	var authErr *qbtypes.AuthError
+	if errors.As(err, &authErr) {
+		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, err)
+	}
+
+	var connErr *qbtypes.ConnectionError
+	if errors.As(err, &connErr) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, err)
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, err)
+	}
+
+	if isQBNotFoundError(err) {
+		return fmt.Errorf("%w: %w", domain.ErrApplyDownloadNotFound, err)
+	}
+
+	return err
+}
+
+func isQBNotFoundError(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "API error 404") || strings.Contains(msg, "status 404")
+}
