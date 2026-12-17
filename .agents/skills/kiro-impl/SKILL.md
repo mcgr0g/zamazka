@@ -110,7 +110,7 @@ If multi-agent capability is available, for each task (one at a time):
   - Construct a review prompt with:
     - The task description and relevant spec section numbers
     - Paths to spec files (requirements.md, design.md) so the reviewer can read them directly
-    - The implementer's status report (for reference only — reviewer must verify independently)
+    - The implementer's status report passed **verbatim** (the complete `## Status Report` block including `RED_PHASE_OUTPUT` — never summarize or omit fields when handing off to the reviewer)
   - The reviewer must apply the `kiro-review` protocol to this task-local review.
   - Preserve the existing task-specific context: task text, spec refs, `_Boundary:_` scope, validation commands, implementer report, and the actual `git diff` as the primary source of truth.
   - The reviewer sub-agent will run `git diff` itself to read the actual code changes and verify against the spec

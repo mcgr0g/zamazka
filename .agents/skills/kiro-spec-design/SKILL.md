@@ -23,7 +23,8 @@ metadata:
 ### Step 1: Load Context
 
 **Read all necessary context**:
-- `docs/specs/$1/spec.json`, `requirements.md`, `design.md` (if exists)
+- `docs/specs/$1/spec.json`, `brief.md`, `requirements.md`, `design.md` (if exists)
+- If `docs/specs/$1/brief.md` has a `Current State` section that lags behind the actual codebase (for example, newer `internal/usecase/*` or `internal/web` capabilities landed after the brief was drafted), synchronize `Current State` and `Входные данные для design` with the codebase before proceeding to Step 2/Step 3 (project-specific temporary rule while implementing pre-drafted `roadmap.md` specs; see `docs/settings/kiro-customizations.md`).
 - `docs/specs/$1/research.md` (if exists, contains gap analysis from `/kiro-validate-gap`)
 - Core steering context: `product.md`, `tech.md`, `structure.md`
 - Additional steering files only when directly relevant to requirement coverage, architecture boundaries, integrations, runtime prerequisites, security/performance constraints, or team conventions that affect implementation readiness
