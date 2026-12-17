@@ -1,0 +1,81 @@
+package animeprocessing
+
+import (
+	"context"
+
+	"zamazka/internal/domain"
+)
+
+// TorrentDownload описывает метаданные загрузки в qBittorrent для обработки аниме.
+type TorrentDownload struct {
+	Hash     string
+	Name     string
+	Category string
+	SavePath string
+	State    string
+	AutoTMM  bool
+	Tags     []string
+}
+
+// TorrentClient определяет минимальный потребительский интерфейс торрент-клиента для обработки аниме.
+type TorrentClient interface {
+	GetDownload(ctx context.Context, hash string) (TorrentDownload, error)
+	GetCategorySavePath(ctx context.Context, category string) (string, error)
+	RenameFile(ctx context.Context, hash, oldPath, newPath string) error
+	SetCategory(ctx context.Context, hash, category string) error
+	EnsureTagAndAssign(ctx context.Context, hash, tag string) error
+}
+
+// HistoryStore определяет минимальный потребительский интерфейс хранилища истории обработки аниме.
+type HistoryStore interface {
+	GetAnimeByHash(ctx context.Context, hash string) (*domain.Anime, error)
+	SaveAnime(ctx context.Context, anime *domain.Anime) error
+	UpdateAnimeProcessingStatus(ctx context.Context, hash, status, errText string, applied bool) error
+	GetIncompleteRemux(ctx context.Context, hash string) (*domain.AnimeRemuxCheckpoint, error)
+	UpsertRemuxEpisode(ctx context.Context, hash string, rec domain.AnimeCompletedEpisodeRecord) error
+	DeleteRemuxEpisodes(ctx context.Context, hash string) error
+	UpsertExternalArtifact(ctx context.Context, artifact domain.ExternalArtifact) error
+	ReplaceExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string, artifacts []domain.ExternalArtifact) error
+	RecoverStaleAnimeProcessing(ctx context.Context) (int64, error)
+}
+
+// RemuxEpisodeInput задаёт параметры сборки одного эпизода через внешнюю утилиту переупаковки.
+type RemuxEpisodeInput struct {
+	SourceDir  string
+	TargetDir  string
+	TargetName string
+	VideoPath  string
+	Tracks     []domain.AnimeEpisodeTrackPlan
+	FontPaths  []string
+	TempSubDir string
+}
+
+// RemuxEpisodeOutput возвращает путь и размер собранного итогового MKV-файла.
+type RemuxEpisodeOutput struct {
+	FinalPath string
+	FileSize  int64
+}
+
+// RemuxRunner определяет потребительский интерфейс запуска сборки MKV-файлов.
+type RemuxRunner interface {
+	CheckAvailable() error
+	RemuxEpisode(ctx context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error)
+}
+
+// RemuxArtifactChecker определяет read-only интерфейс проверки наличия и целостности MKV-файла.
+type RemuxArtifactChecker interface {
+	CheckMKV(ctx context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error)
+}
+
+// DiskSpaceChecker определяет интерфейс проверки свободного места и индексных дескрипторов.
+type DiskSpaceChecker interface {
+	CheckTargetSpace(ctx context.Context, targetDir string, requiredBytes, requiredInodes uint64) error
+}
+
+// Options задаёт настройки прикладного сервиса обработки аниме.
+type Options struct {
+	PendingCategory  string
+	EnrichedCategory string
+	DefaultStrategy  domain.AnimeStrategy
+	RemuxTag         string
+}

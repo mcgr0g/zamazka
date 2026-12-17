@@ -1,0 +1,180 @@
+package animeprocessing
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"time"
+
+	"zamazka/internal/domain"
+)
+
+const (
+	defaultRemuxTag         = "zamazano"
+	defaultMoveWaitTimeout  = 30 * time.Second
+	defaultMovePollInterval = 200 * time.Millisecond
+)
+
+// Service координирует обработку сложных аниме-загрузок по стратегиям flat_rename и remux.
+type Service struct {
+	bgCtx            context.Context //nolint:containedctx // хранит жизненный контекст приложения для фоновых задач remux
+	torrents         TorrentClient
+	history          HistoryStore
+	remuxer          RemuxRunner
+	checker          RemuxArtifactChecker
+	disk             DiskSpaceChecker
+	opts             Options
+	log              *slog.Logger
+	moveWaitTimeout  time.Duration
+	movePollInterval time.Duration
+}
+
+// NewService создаёт прикладной сервис обработки сложных аниме-загрузок.
+func NewService(
+	bgCtx context.Context,
+	torrents TorrentClient,
+	history HistoryStore,
+	remuxer RemuxRunner,
+	checker RemuxArtifactChecker,
+	disk DiskSpaceChecker,
+	opts Options,
+	log *slog.Logger,
+) *Service {
+	if bgCtx == nil {
+		bgCtx = context.Background()
+	}
+	opts.PendingCategory = strings.TrimSpace(opts.PendingCategory)
+	opts.EnrichedCategory = strings.TrimSpace(opts.EnrichedCategory)
+	opts.RemuxTag = strings.TrimSpace(opts.RemuxTag)
+	if opts.DefaultStrategy == "" {
+		opts.DefaultStrategy = domain.StrategyFlatRename
+	}
+	if opts.RemuxTag == "" {
+		opts.RemuxTag = defaultRemuxTag
+	}
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+
+	return &Service{
+		bgCtx:            bgCtx,
+		torrents:         torrents,
+		history:          history,
+		remuxer:          remuxer,
+		checker:          checker,
+		disk:             disk,
+		opts:             opts,
+		log:              log,
+		moveWaitTimeout:  defaultMoveWaitTimeout,
+		movePollInterval: defaultMovePollInterval,
+	}
+}
+
+// ProcessAnime запускает обработку подтверждённого плана сложной аниме-загрузки.
+//
+//nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
+func (s *Service) ProcessAnime(ctx context.Context, req domain.AnimeProcessRequest) (domain.AnimeProcessResult, error) {
+	if err := validateProcessPlan(&req.Plan); err != nil {
+		return domain.AnimeProcessResult{}, err
+	}
+
+	strategy, err := s.resolveStrategy(req.Strategy, &req.Plan)
+	if err != nil {
+		return domain.AnimeProcessResult{}, err
+	}
+
+	if s.torrents == nil {
+		return domain.AnimeProcessResult{}, domain.ErrAnimeProcQBittorrentUnavailable
+	}
+
+	hash := strings.TrimSpace(req.Plan.TorrentHash)
+	dl, err := s.torrents.GetDownload(ctx, hash)
+	if err != nil {
+		return domain.AnimeProcessResult{}, err
+	}
+	dl.SavePath = strings.TrimSpace(dl.SavePath)
+	if dl.SavePath == "" {
+		return domain.AnimeProcessResult{}, domain.ErrAnimeProcSourcePathMissing
+	}
+
+	switch strategy {
+	case domain.StrategyFlatRename:
+		return s.executeFlatRename(ctx, &dl, &req)
+	case domain.StrategyRemux:
+		return domain.AnimeProcessResult{}, errors.New("remux strategy not implemented")
+	default:
+		return domain.AnimeProcessResult{}, fmt.Errorf("%w: %q", domain.ErrAnimeProcInvalidStrategy, strategy)
+	}
+}
+
+func (s *Service) resolveStrategy(explicit domain.AnimeStrategy, plan *domain.AnimeEnrichmentPlan) (domain.AnimeStrategy, error) {
+	strategy := explicit
+	if strategy == "" {
+		strategy = plan.EffectiveStrategy()
+	}
+	if strategy == "" {
+		strategy = s.opts.DefaultStrategy
+	}
+	if strategy != domain.StrategyFlatRename && strategy != domain.StrategyRemux {
+		return "", fmt.Errorf("%w: %q", domain.ErrAnimeProcInvalidStrategy, strategy)
+	}
+	return strategy, nil
+}
+
+func validateProcessPlan(plan *domain.AnimeEnrichmentPlan) error {
+	if plan == nil {
+		return errors.New("enrichment plan is required")
+	}
+	if strings.TrimSpace(plan.TorrentHash) == "" {
+		return errors.New("torrent hash is required")
+	}
+	if strings.TrimSpace(plan.Title) == "" {
+		return errors.New("anime title is required")
+	}
+	if sanitizePathComponent(plan.Title) == "" {
+		return errors.New("anime title is invalid")
+	}
+	if strings.TrimSpace(plan.SeasonCode) == "" {
+		return errors.New("season code is required")
+	}
+	if len(plan.Episodes) == 0 {
+		return errors.New("at least one episode is required")
+	}
+	for i := range plan.Episodes {
+		if strings.TrimSpace(plan.Episodes[i].VideoSourcePath) == "" {
+			return fmt.Errorf("episode %d video source path is required", plan.Episodes[i].EpisodeNumber)
+		}
+	}
+	return nil
+}
+
+func newUUIDv7() string {
+	const (
+		uuidLen     = 16
+		versionBits = 0x70
+		versionMask = 0x0f
+		variantBits = 0x80
+		variantMask = 0x3f
+		timeBytes   = 6
+		tsBufLen    = 8
+	)
+
+	var raw [uuidLen]byte
+	_, _ = rand.Read(raw[:])
+
+	nowMs := uint64(max(time.Now().UnixMilli(), 0))
+	var tsBuf [tsBufLen]byte
+	binary.BigEndian.PutUint64(tsBuf[:], nowMs)
+	copy(raw[:timeBytes], tsBuf[2:])
+
+	raw[6] = versionBits | (raw[6] & versionMask)
+	raw[8] = variantBits | (raw[8] & variantMask)
+
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16])
+}
