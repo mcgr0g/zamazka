@@ -868,6 +868,36 @@ func TestService_ProcessAnime_FlatRenameExecutionAndIgnoreIsolation(t *testing.T
 			{ContentType: domain.CategoryAnime, TorrentHash: "h-frieren", Kind: domain.ArtifactIgnoreFile, FilePath: fontsIgnore},
 			{ContentType: domain.CategoryAnime, TorrentHash: "h-frieren", Kind: domain.ArtifactIgnoreFile, FilePath: rusSoundIgnore},
 		}, history.replacedArts)
+		require.Equal(t, string(domain.ModeAuto), saved.Mode)
+		require.Equal(t, domain.ComputePlanDigest([]byte(saved.PlanJSON)), saved.PlanDigest)
+		require.NotEmpty(t, saved.PlanDigest)
+	})
+
+	t.Run("records manual mode and plan digest in flat_rename history", func(t *testing.T) {
+		t.Parallel()
+
+		saveDir := filepath.Join(t.TempDir(), "ani-raw")
+		require.NoError(t, os.MkdirAll(filepath.Join(saveDir, "Frieren TV-1"), 0o750))
+
+		plan := sampleFlatPlan()
+		plan.Mode = domain.ModeManual
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "h-frieren", SavePath: saveDir, State: "uploading"}},
+		}
+		history := &fakeHistoryStore{}
+		svc := newTestService(qbit, history, Options{EnrichedCategory: "ani-ready"})
+
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{
+			Plan:     plan,
+			Strategy: domain.StrategyFlatRename,
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateCompleted, res.State)
+		require.Len(t, history.savedAnime, 1)
+		saved := history.savedAnime[0]
+		require.Equal(t, string(domain.ModeManual), saved.Mode)
+		require.Equal(t, domain.ComputePlanDigest([]byte(saved.PlanJSON)), saved.PlanDigest)
+		require.NotEmpty(t, saved.PlanDigest)
 	})
 
 	t.Run("works without commonRoot and skips redundant RenameFile when already at target", func(t *testing.T) {
@@ -998,10 +1028,11 @@ func TestService_ProcessAnime_FlatRenameFailuresPreventSuccess(t *testing.T) {
 		t.Parallel()
 
 		saveDir := filepath.Join(t.TempDir(), "ani-raw")
+		renameBoom := errors.New("rename failed")
 		qbit := &fakeTorrentClient{
-			downloads:   []TorrentDownload{{Hash: "h-frieren", SavePath: saveDir, State: "uploading"}},
+			downloads:   []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: saveDir, State: "uploading"}},
 			renameErrAt: 2,
-			renameErr:   errors.New("rename failed"),
+			renameErr:   renameBoom,
 		}
 		history := &fakeHistoryStore{}
 		svc := newTestService(qbit, history, Options{EnrichedCategory: "ani-ready"})
@@ -1010,7 +1041,26 @@ func TestService_ProcessAnime_FlatRenameFailuresPreventSuccess(t *testing.T) {
 			Plan:     sampleFlatPlan(),
 			Strategy: domain.StrategyFlatRename,
 		})
-		require.Error(t, err)
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.ErrorIs(t, err, renameBoom)
+		require.NotErrorIs(t, err, domain.ErrApplyHistorySaveFailed)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.Equal(t, domain.CategoryAnime, partial.ContentType)
+		require.Equal(t, "h-frieren", partial.TorrentHash)
+		require.Equal(t, domain.ApplyStageRename, partial.FailedStage)
+		require.False(t, partial.ExternalSucceeded)
+		require.Len(t, partial.ExecutedSteps, 1)
+		require.Equal(t, domain.ApplyStepKindRename, partial.ExecutedSteps[0].Kind)
+		require.Equal(t, "Frieren TV-1/Specials/Frieren SP00.mkv", partial.ExecutedSteps[0].SourcePath)
+		require.Len(t, partial.RemainingSteps, 10)
+		require.Equal(t, domain.ApplyStepKindRename, partial.RemainingSteps[0].Kind)
+		require.Equal(t, "Frieren TV-1/Frieren S1 ep.01.mkv", partial.RemainingSteps[0].SourcePath)
+		require.Equal(t, domain.ApplyStepKindCategory, partial.RemainingSteps[7].Kind)
+		require.Equal(t, domain.ApplyStepKindIgnore, partial.RemainingSteps[8].Kind)
+		require.Equal(t, domain.ApplyStepKindIgnore, partial.RemainingSteps[9].Kind)
+
 		require.Len(t, qbit.renames, 2)
 		require.Empty(t, qbit.categories)
 		require.Empty(t, history.savedAnime)
@@ -1022,9 +1072,10 @@ func TestService_ProcessAnime_FlatRenameFailuresPreventSuccess(t *testing.T) {
 		t.Parallel()
 
 		saveDir := filepath.Join(t.TempDir(), "ani-raw")
+		catBoom := errors.New("set category failed")
 		qbit := &fakeTorrentClient{
-			downloads:      []TorrentDownload{{Hash: "h-frieren", SavePath: saveDir, State: "uploading"}},
-			setCategoryErr: errors.New("set category failed"),
+			downloads:      []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: saveDir, State: "uploading"}},
+			setCategoryErr: catBoom,
 		}
 		history := &fakeHistoryStore{}
 		svc := newTestService(qbit, history, Options{EnrichedCategory: "ani-ready"})
@@ -1033,12 +1084,185 @@ func TestService_ProcessAnime_FlatRenameFailuresPreventSuccess(t *testing.T) {
 			Plan:     sampleFlatPlan(),
 			Strategy: domain.StrategyFlatRename,
 		})
-		require.Error(t, err)
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.ErrorIs(t, err, catBoom)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.Equal(t, domain.CategoryAnime, partial.ContentType)
+		require.Equal(t, domain.ApplyStageSetCategory, partial.FailedStage)
+		require.False(t, partial.ExternalSucceeded)
+		require.Len(t, partial.ExecutedSteps, 8)
+		require.Len(t, partial.RemainingSteps, 3)
+		require.Equal(t, domain.ApplyStepKindCategory, partial.RemainingSteps[0].Kind)
+		require.Equal(t, "ani-ready", partial.RemainingSteps[0].TargetPath)
+		require.Equal(t, domain.ApplyStepKindIgnore, partial.RemainingSteps[1].Kind)
+		require.Equal(t, domain.ApplyStepKindIgnore, partial.RemainingSteps[2].Kind)
+
 		require.NotEmpty(t, qbit.renames)
 		require.Len(t, qbit.categories, 1)
 		require.Empty(t, history.savedAnime)
 		_, ignoreErr := os.Stat(filepath.Join(saveDir, "Frieren TV-1", "Fonts", ".ignore"))
 		require.ErrorIs(t, ignoreErr, os.ErrNotExist)
+	})
+
+	t.Run("reports partial failure on AutoTMM move timeout with executed renames and category and remaining ignore steps", func(t *testing.T) {
+		t.Parallel()
+
+		base := t.TempDir()
+		rawDir := filepath.Join(base, "ani-raw")
+		readyDir := filepath.Join(base, "ani-ready")
+
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{
+				{Hash: "h-frieren", Category: "ani-raw", SavePath: rawDir, AutoTMM: true, State: "uploading"},
+				{Hash: "h-frieren", Category: "ani-ready", SavePath: rawDir, AutoTMM: true, State: "moving"},
+			},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}
+		history := &fakeHistoryStore{}
+		svc := newTestService(qbit, history, Options{EnrichedCategory: "ani-ready"})
+		svc.moveWaitTimeout = 25 * time.Millisecond
+		svc.movePollInterval = 5 * time.Millisecond
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{
+			Plan:     sampleFlatPlan(),
+			Strategy: domain.StrategyFlatRename,
+		})
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.Equal(t, domain.ApplyStageWaitMove, partial.FailedStage)
+		require.False(t, partial.ExternalSucceeded)
+		require.Len(t, partial.ExecutedSteps, 9)
+		require.Equal(t, domain.ApplyStepKindCategory, partial.ExecutedSteps[8].Kind)
+		require.Len(t, partial.RemainingSteps, 2)
+		require.Equal(t, domain.ApplyStepKindIgnore, partial.RemainingSteps[0].Kind)
+		require.Equal(t, domain.ApplyStepKindIgnore, partial.RemainingSteps[1].Kind)
+		require.Empty(t, history.savedAnime)
+	})
+
+	t.Run("reports partial failure when writing second ignore file fails", func(t *testing.T) {
+		t.Parallel()
+
+		saveDir := filepath.Join(t.TempDir(), "ani-raw")
+		rootDir := filepath.Join(saveDir, "Frieren TV-1")
+		require.NoError(t, os.MkdirAll(rootDir, 0o750))
+		// Блокируем создание каталога RUS Sound/.ignore обычным файлом на месте каталога RUS Sound.
+		require.NoError(t, os.WriteFile(filepath.Join(rootDir, "RUS Sound"), []byte("blocker"), 0o600))
+
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: saveDir, State: "uploading"}},
+		}
+		history := &fakeHistoryStore{}
+		svc := newTestService(qbit, history, Options{EnrichedCategory: "ani-ready"})
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{
+			Plan:     sampleFlatPlan(),
+			Strategy: domain.StrategyFlatRename,
+		})
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.NotErrorIs(t, err, domain.ErrApplyHistorySaveFailed)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.Equal(t, domain.ApplyStageWriteIgnore, partial.FailedStage)
+		require.False(t, partial.ExternalSucceeded)
+		require.Len(t, partial.ExecutedSteps, 10)
+		require.Equal(t, domain.ApplyStepKindIgnore, partial.ExecutedSteps[9].Kind)
+		require.Equal(t, filepath.Join(rootDir, "Fonts", ".ignore"), partial.ExecutedSteps[9].TargetPath)
+		require.Len(t, partial.RemainingSteps, 1)
+		require.Equal(t, domain.ApplyStepKindIgnore, partial.RemainingSteps[0].Kind)
+		require.Equal(t, filepath.Join(rootDir, "RUS Sound", ".ignore"), partial.RemainingSteps[0].TargetPath)
+		require.Empty(t, history.savedAnime)
+	})
+
+	t.Run("distinguishes SaveAnime failure after all external flat_rename steps succeeded", func(t *testing.T) {
+		t.Parallel()
+
+		saveDir := filepath.Join(t.TempDir(), "ani-raw")
+		require.NoError(t, os.MkdirAll(filepath.Join(saveDir, "Frieren TV-1"), 0o750))
+		dbErr := errors.New("sqlite disk full")
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: saveDir, State: "uploading"}},
+		}
+		history := &fakeHistoryStore{saveErr: dbErr}
+		svc := newTestService(qbit, history, Options{EnrichedCategory: "ani-ready"})
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{
+			Plan:     sampleFlatPlan(),
+			Strategy: domain.StrategyFlatRename,
+		})
+		require.ErrorIs(t, err, domain.ErrApplyHistorySaveFailed)
+		require.ErrorIs(t, err, dbErr)
+		require.NotErrorIs(t, err, domain.ErrApplyPartialExecution)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.Equal(t, domain.CategoryAnime, partial.ContentType)
+		require.Equal(t, "h-frieren", partial.TorrentHash)
+		require.Equal(t, domain.ApplyStageSaveHistory, partial.FailedStage)
+		require.True(t, partial.ExternalSucceeded)
+		require.Len(t, partial.ExecutedSteps, 11)
+		require.Empty(t, partial.RemainingSteps)
+	})
+
+	t.Run("distinguishes DeleteRemuxEpisodes failure after SaveAnime succeeded", func(t *testing.T) {
+		t.Parallel()
+
+		saveDir := filepath.Join(t.TempDir(), "ani-raw")
+		require.NoError(t, os.MkdirAll(filepath.Join(saveDir, "Frieren TV-1"), 0o750))
+		delErr := errors.New("delete checkpoints failed")
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: saveDir, State: "uploading"}},
+		}
+		history := &fakeHistoryStore{deleteRemuxErr: delErr}
+		svc := newTestService(qbit, history, Options{EnrichedCategory: "ani-ready"})
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{
+			Plan:     sampleFlatPlan(),
+			Strategy: domain.StrategyFlatRename,
+		})
+		require.ErrorIs(t, err, domain.ErrApplyHistorySaveFailed)
+		require.ErrorIs(t, err, delErr)
+		require.NotErrorIs(t, err, domain.ErrApplyPartialExecution)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.Equal(t, domain.ApplyStageSaveHistory, partial.FailedStage)
+		require.True(t, partial.ExternalSucceeded)
+		require.Len(t, partial.ExecutedSteps, 11)
+		require.Empty(t, partial.RemainingSteps)
+	})
+
+	t.Run("distinguishes ReplaceExternalArtifacts failure after SaveAnime succeeded", func(t *testing.T) {
+		t.Parallel()
+
+		saveDir := filepath.Join(t.TempDir(), "ani-raw")
+		require.NoError(t, os.MkdirAll(filepath.Join(saveDir, "Frieren TV-1"), 0o750))
+		artErr := errors.New("replace artifacts failed")
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: saveDir, State: "uploading"}},
+		}
+		history := &fakeHistoryStore{replaceArtErr: artErr}
+		svc := newTestService(qbit, history, Options{EnrichedCategory: "ani-ready"})
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{
+			Plan:     sampleFlatPlan(),
+			Strategy: domain.StrategyFlatRename,
+		})
+		require.ErrorIs(t, err, domain.ErrApplyHistorySaveFailed)
+		require.ErrorIs(t, err, artErr)
+		require.NotErrorIs(t, err, domain.ErrApplyPartialExecution)
+
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.Equal(t, domain.ApplyStageSaveHistory, partial.FailedStage)
+		require.True(t, partial.ExternalSucceeded)
+		require.Len(t, partial.ExecutedSteps, 11)
+		require.Empty(t, partial.RemainingSteps)
 	})
 }
 
@@ -1350,11 +1574,14 @@ func TestService_ProcessAnime_RemuxBackgroundLifecycleAndTagging(t *testing.T) {
 	require.Equal(t, string(domain.StatusProcessing), saved[0].ProcessingStatus)
 	require.False(t, saved[0].Applied)
 	require.Equal(t, string(domain.StrategyRemux), saved[0].Strategy)
+	require.Equal(t, string(domain.ModeAuto), saved[0].Mode)
 	require.Equal(t, rawDir, saved[0].SavePath)
 	require.Equal(t, targetDir, saved[0].TargetPath)
 	require.Equal(t, []string{"anilibria"}, saved[0].VoiceGroups)
 	require.Equal(t, []string{"Crunchyroll"}, saved[0].SubtitleGroups)
 	require.NotEmpty(t, saved[0].PlanJSON)
+	require.Equal(t, domain.ComputePlanDigest([]byte(saved[0].PlanJSON)), saved[0].PlanDigest)
+	require.NotEmpty(t, saved[0].PlanDigest)
 
 	// Ждём входа воркера в сборку первого эпизода и проверяем блокировку дублирующего запуска.
 	<-startedCh
@@ -2239,6 +2466,7 @@ func TestService_RetryAnimeRemux(t *testing.T) {
 		readyDir := filepath.Join(base, "ani-ready")
 		targetDir := filepath.Join(readyDir, "Frieren", "Season 01")
 		plan := sampleRemuxPlan()
+		plan.Mode = domain.ModeManual
 		plan.Episodes[0].BuildFingerprint = ""
 		plan.Episodes[1].BuildFingerprint = ""
 		createSamplePlanSourceFiles(t, rawDir, &plan)
@@ -2305,6 +2533,9 @@ func TestService_RetryAnimeRemux(t *testing.T) {
 		require.Len(t, updates, 2)
 		require.Equal(t, string(domain.StatusCompleted), updates[1].status)
 		require.True(t, updates[1].applied)
+		require.Equal(t, string(domain.ModeManual), history.anime.Mode)
+		require.Equal(t, domain.ComputePlanDigest([]byte(history.anime.PlanJSON)), history.anime.PlanDigest)
+		require.NotEmpty(t, history.anime.PlanDigest)
 		require.Equal(t, []string{"zamazano"}, qbit.getTagCalls())
 		require.Len(t, replaced, 5)
 		require.Equal(t, filepath.Join(targetDir, "Frieren - S01E00.mkv"), replaced[0].FilePath)

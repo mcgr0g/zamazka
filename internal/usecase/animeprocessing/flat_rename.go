@@ -67,11 +67,12 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 	}
 
 	hash := result.TorrentHash
-	if err := s.applyFlatRenameChanges(ctx, hash, dl, finalSavePath, ops, ignorePaths); err != nil {
+	executedSteps, err := s.applyFlatRenameChanges(ctx, hash, dl, finalSavePath, ops, ignorePaths)
+	if err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
 
-	if err := s.saveFlatRenameHistory(ctx, hash, finalSavePath, &req.Plan, ignorePaths); err != nil {
+	if err := s.saveFlatRenameHistory(ctx, hash, finalSavePath, &req.Plan, ignorePaths, executedSteps); err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
 
@@ -105,37 +106,155 @@ func (s *Service) applyFlatRenameChanges(
 	finalSavePath string,
 	ops []domain.AnimePlannedFileOp,
 	ignorePaths []string,
-) error {
+) ([]domain.ApplyExecutedStep, error) {
+	renameSteps := buildFlatRenameSteps(ops)
+	catStep := domain.ApplyExecutedStep{
+		Kind:       domain.ApplyStepKindCategory,
+		Label:      fmt.Sprintf("set category %s", s.opts.EnrichedCategory),
+		SourcePath: strings.TrimSpace(dl.Category),
+		TargetPath: s.opts.EnrichedCategory,
+	}
+	ignoreSteps := buildFlatIgnoreSteps(ignorePaths)
+
+	for i := range renameSteps {
+		step := renameSteps[i]
+		if err := s.torrents.RenameFile(ctx, hash, step.SourcePath, step.TargetPath); err != nil {
+			remaining := make([]domain.ApplyExecutedStep, 0, len(renameSteps)-i+1+len(ignoreSteps))
+			remaining = append(remaining, renameSteps[i:]...)
+			remaining = append(remaining, catStep)
+			remaining = append(remaining, ignoreSteps...)
+			return nil, &domain.ApplyPartialError{
+				ContentType:     domain.CategoryAnime,
+				TorrentHash:     hash,
+				FailedStage:     domain.ApplyStageRename,
+				FailedStepLabel: step.Label,
+				ExecutedSteps:   append([]domain.ApplyExecutedStep(nil), renameSteps[:i]...),
+				RemainingSteps:  remaining,
+				Cause:           fmt.Errorf("rename torrent file %q to %q: %w", step.SourcePath, step.TargetPath, err),
+			}
+		}
+	}
+
+	if err := s.torrents.SetCategory(ctx, hash, s.opts.EnrichedCategory); err != nil {
+		remaining := make([]domain.ApplyExecutedStep, 0, 1+len(ignoreSteps))
+		remaining = append(remaining, catStep)
+		remaining = append(remaining, ignoreSteps...)
+		return nil, &domain.ApplyPartialError{
+			ContentType:     domain.CategoryAnime,
+			TorrentHash:     hash,
+			FailedStage:     domain.ApplyStageSetCategory,
+			FailedStepLabel: catStep.Label,
+			ExecutedSteps:   append([]domain.ApplyExecutedStep(nil), renameSteps...),
+			RemainingSteps:  remaining,
+			Cause:           fmt.Errorf("set category %q: %w", s.opts.EnrichedCategory, err),
+		}
+	}
+
+	executed := make([]domain.ApplyExecutedStep, 0, len(renameSteps)+1+len(ignoreSteps))
+	executed = append(executed, renameSteps...)
+	executed = append(executed, catStep)
+
+	if dl.AutoTMM && !pathsEqual(finalSavePath, dl.SavePath) {
+		if err := s.waitForTorrentMove(ctx, hash, dl.SavePath, finalSavePath); err != nil {
+			return nil, &domain.ApplyPartialError{
+				ContentType:     domain.CategoryAnime,
+				TorrentHash:     hash,
+				FailedStage:     domain.ApplyStageWaitMove,
+				FailedStepLabel: fmt.Sprintf("wait for move to %s", finalSavePath),
+				ExecutedSteps:   executed,
+				RemainingSteps:  append([]domain.ApplyExecutedStep(nil), ignoreSteps...),
+				Cause:           err,
+			}
+		}
+	}
+
+	for i := range ignoreSteps {
+		ignorePath := ignoreSteps[i].TargetPath
+		if err := os.MkdirAll(filepath.Dir(ignorePath), ignoreDirPerms); err != nil {
+			return nil, newWriteIgnorePartialError(
+				hash,
+				executed,
+				ignoreSteps,
+				i,
+				fmt.Errorf("create directory for ignore file %q: %w", ignorePath, err),
+			)
+		}
+		if err := os.WriteFile(ignorePath, nil, ignoreFilePerms); err != nil {
+			return nil, newWriteIgnorePartialError(
+				hash,
+				executed,
+				ignoreSteps,
+				i,
+				fmt.Errorf("write ignore file %q: %w", ignorePath, err),
+			)
+		}
+		executed = append(executed, ignoreSteps[i])
+	}
+
+	return executed, nil
+}
+
+func buildFlatRenameSteps(ops []domain.AnimePlannedFileOp) []domain.ApplyExecutedStep {
+	steps := make([]domain.ApplyExecutedStep, 0, len(ops))
 	for i := range ops {
 		op := &ops[i]
 		if op.Kind == opKindIgnore || op.SourcePath == op.TargetPath {
 			continue
 		}
-		if err := s.torrents.RenameFile(ctx, hash, op.SourcePath, op.TargetPath); err != nil {
-			return fmt.Errorf("rename torrent file %q to %q: %w", op.SourcePath, op.TargetPath, err)
-		}
+		steps = append(steps, domain.ApplyExecutedStep{
+			Kind:       domain.ApplyStepKindRename,
+			Label:      fmt.Sprintf("rename %s: %s -> %s", op.Kind, op.SourcePath, op.TargetPath),
+			SourcePath: op.SourcePath,
+			TargetPath: op.TargetPath,
+		})
 	}
+	return steps
+}
 
-	if err := s.torrents.SetCategory(ctx, hash, s.opts.EnrichedCategory); err != nil {
-		return fmt.Errorf("set category %q: %w", s.opts.EnrichedCategory, err)
-	}
-
-	if dl.AutoTMM && !pathsEqual(finalSavePath, dl.SavePath) {
-		if err := s.waitForTorrentMove(ctx, hash, dl.SavePath, finalSavePath); err != nil {
-			return err
-		}
-	}
-
+func buildFlatIgnoreSteps(ignorePaths []string) []domain.ApplyExecutedStep {
+	steps := make([]domain.ApplyExecutedStep, 0, len(ignorePaths))
 	for _, ignorePath := range ignorePaths {
-		if err := os.MkdirAll(filepath.Dir(ignorePath), ignoreDirPerms); err != nil {
-			return fmt.Errorf("create directory for ignore file %q: %w", ignorePath, err)
-		}
-		if err := os.WriteFile(ignorePath, nil, ignoreFilePerms); err != nil {
-			return fmt.Errorf("write ignore file %q: %w", ignorePath, err)
-		}
+		steps = append(steps, domain.ApplyExecutedStep{
+			Kind:       domain.ApplyStepKindIgnore,
+			Label:      fmt.Sprintf("write ignore %s", ignorePath),
+			TargetPath: ignorePath,
+		})
 	}
+	return steps
+}
 
-	return nil
+func newWriteIgnorePartialError(
+	hash string,
+	executed []domain.ApplyExecutedStep,
+	ignoreSteps []domain.ApplyExecutedStep,
+	failedIdx int,
+	cause error,
+) error {
+	return &domain.ApplyPartialError{
+		ContentType:     domain.CategoryAnime,
+		TorrentHash:     hash,
+		FailedStage:     domain.ApplyStageWriteIgnore,
+		FailedStepLabel: ignoreSteps[failedIdx].Label,
+		ExecutedSteps:   append([]domain.ApplyExecutedStep(nil), executed...),
+		RemainingSteps:  append([]domain.ApplyExecutedStep(nil), ignoreSteps[failedIdx:]...),
+		Cause:           cause,
+	}
+}
+
+func newFlatHistoryPartialError(
+	hash, stepLabel string,
+	executedSteps []domain.ApplyExecutedStep,
+	cause error,
+) error {
+	return &domain.ApplyPartialError{
+		ContentType:       domain.CategoryAnime,
+		TorrentHash:       hash,
+		FailedStage:       domain.ApplyStageSaveHistory,
+		FailedStepLabel:   stepLabel,
+		ExternalSucceeded: true,
+		ExecutedSteps:     append([]domain.ApplyExecutedStep(nil), executedSteps...),
+		Cause:             fmt.Errorf("%w: %w", domain.ErrApplyHistorySaveFailed, cause),
+	}
 }
 
 func (s *Service) waitForTorrentMove(ctx context.Context, hash, sourceSavePath, finalSavePath string) error {
@@ -176,10 +295,11 @@ func (s *Service) saveFlatRenameHistory(
 	hash, finalSavePath string,
 	plan *domain.AnimeEnrichmentPlan,
 	ignorePaths []string,
+	executedSteps []domain.ApplyExecutedStep,
 ) error {
 	planBytes, err := json.Marshal(plan)
 	if err != nil {
-		return fmt.Errorf("marshal anime enrichment plan: %w", err)
+		return newFlatHistoryPartialError(hash, "save anime history", executedSteps, fmt.Errorf("marshal anime enrichment plan: %w", err))
 	}
 
 	detectedParts := make([]string, 0, len(plan.Episodes))
@@ -195,7 +315,7 @@ func (s *Service) saveFlatRenameHistory(
 		DetectedBase:     plan.Title,
 		DetectedParts:    detectedParts,
 		Strategy:         string(domain.StrategyFlatRename),
-		Mode:             "auto",
+		Mode:             normalizeProcessMode(plan.Mode),
 		ProcessingStatus: string(domain.StatusCompleted),
 		ProcessingError:  "",
 		Applied:          true,
@@ -206,13 +326,14 @@ func (s *Service) saveFlatRenameHistory(
 		SubtitleGroups:   append([]string(nil), plan.SelectedSubtitleGroups...),
 		CustomPattern:    plan.MatchedPattern,
 		PlanJSON:         string(planBytes),
+		PlanDigest:       domain.ComputePlanDigest(planBytes),
 	}
 
 	if err := s.history.SaveAnime(ctx, record); err != nil {
-		return fmt.Errorf("save flat rename history: %w", err)
+		return newFlatHistoryPartialError(hash, "save anime history", executedSteps, fmt.Errorf("save flat rename history: %w", err))
 	}
 	if err := s.history.DeleteRemuxEpisodes(ctx, hash); err != nil {
-		return fmt.Errorf("clear stale remux episodes: %w", err)
+		return newFlatHistoryPartialError(hash, "clear stale remux episodes", executedSteps, fmt.Errorf("clear stale remux episodes: %w", err))
 	}
 
 	artifacts := make([]domain.ExternalArtifact, 0, len(ignorePaths))
@@ -225,7 +346,7 @@ func (s *Service) saveFlatRenameHistory(
 		})
 	}
 	if err := s.history.ReplaceExternalArtifacts(ctx, domain.CategoryAnime, hash, artifacts); err != nil {
-		return fmt.Errorf("replace external artifacts: %w", err)
+		return newFlatHistoryPartialError(hash, "replace external artifacts", executedSteps, fmt.Errorf("replace external artifacts: %w", err))
 	}
 
 	s.log.InfoContext(ctx, "flat rename completed", "hash", hash, "target_path", finalSavePath, "operations", len(plan.Episodes))

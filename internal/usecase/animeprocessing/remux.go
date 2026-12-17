@@ -516,7 +516,7 @@ func (s *Service) saveRemuxStartHistory(
 		DetectedBase:     plan.Title,
 		DetectedParts:    detectedParts,
 		Strategy:         string(domain.StrategyRemux),
-		Mode:             "auto",
+		Mode:             normalizeProcessMode(plan.Mode),
 		ProcessingStatus: string(domain.StatusProcessing),
 		ProcessingError:  "",
 		Applied:          false,
@@ -527,6 +527,7 @@ func (s *Service) saveRemuxStartHistory(
 		SubtitleGroups:   append([]string(nil), plan.SelectedSubtitleGroups...),
 		CustomPattern:    plan.MatchedPattern,
 		PlanJSON:         string(planBytes),
+		PlanDigest:       domain.ComputePlanDigest(planBytes),
 	}
 
 	if err := s.history.SaveAnime(ctx, record); err != nil {

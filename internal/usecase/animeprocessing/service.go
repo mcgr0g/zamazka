@@ -271,6 +271,13 @@ func validateProcessPlan(plan *domain.AnimeEnrichmentPlan) error {
 	return nil
 }
 
+func normalizeProcessMode(mode domain.ProcessMode) string {
+	if strings.TrimSpace(string(mode)) == string(domain.ModeManual) {
+		return string(domain.ModeManual)
+	}
+	return string(domain.ModeAuto)
+}
+
 func newUUIDv7() string {
 	const (
 		uuidLen     = 16
