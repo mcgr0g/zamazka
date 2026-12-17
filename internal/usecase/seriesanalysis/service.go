@@ -2,6 +2,9 @@ package seriesanalysis
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"path"
 	"sort"
@@ -13,7 +16,11 @@ import (
 	"zamazka/internal/mediaparse"
 )
 
-const skipAllSentinel = "__none__"
+const (
+	skipAllSentinel     = "__none__"
+	seriesParserVersion = "series-parser/v1"
+	configLenBytes      = 4
+)
 
 // TorrentDownload описывает метаданные раздачи, необходимые для анализа сериала.
 type TorrentDownload struct {
@@ -60,13 +67,8 @@ func NewService(reader TorrentReader, parser *mediaparse.SeriesParser) *Service 
 //
 //nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
 func (s *Service) AnalyzeSeries(ctx context.Context, req domain.SeriesAnalysisRequest) (domain.SeriesAnalysisResult, error) {
-	if req.ManualSubmitted && strings.TrimSpace(req.Pattern) == "" {
-		return domain.SeriesAnalysisResult{}, domain.ErrAnalysisEmptyPattern
-	}
-	for _, sel := range req.EpisodeSelections {
-		if len(sel.SelectedFiles) > 1 {
-			return domain.SeriesAnalysisResult{}, domain.ErrAnalysisMultipleMainVideos
-		}
+	if err := validateSeriesRequest(&req); err != nil {
+		return domain.SeriesAnalysisResult{}, err
 	}
 	if s.reader == nil {
 		return domain.SeriesAnalysisResult{}, domain.ErrAnalysisQBittorrentUnavailable
@@ -143,7 +145,21 @@ func (s *Service) AnalyzeSeries(ctx context.Context, req domain.SeriesAnalysisRe
 	result.Warnings = append(result.Warnings, warnings...)
 	result.Conflicts = conflicts
 
-	plan, unavailableReason := buildSeriesRenamePlan(dl.Hash, title, season, seasonCode, editablePattern, groups, missingEpisodes, outcome.UnrecognizedVideos, mixedSeasons)
+	plan, unavailableReason := buildSeriesRenamePlan(&seriesPlanInput{
+		hash:               dl.Hash,
+		title:              title,
+		season:             season,
+		seasonCode:         seasonCode,
+		mode:               resolveProcessMode(req.ManualSubmitted),
+		matchedPattern:     editablePattern,
+		groups:             groups,
+		missingEpisodes:    missingEpisodes,
+		unrecognizedVideos: outcome.UnrecognizedVideos,
+		mixedSeasons:       mixedSeasons,
+	})
+	if plan != nil {
+		plan.Snapshot = s.buildInputSnapshot(dl.Hash, result.AllFiles)
+	}
 	result.Plan = plan
 	result.PlanUnavailableReason = unavailableReason
 
@@ -496,32 +512,111 @@ func collectSeriesIssues(
 	return warnings, conflicts
 }
 
-func buildSeriesRenamePlan(
-	hash, title, season, seasonCode, matchedPattern string,
-	groups []domain.SeriesEpisodeGroup,
-	missingEpisodes []int,
-	unrecognizedVideos []string,
-	mixedSeasons bool,
-) (plan *domain.SeriesRenamePlan, unavailableReason string) {
-	if mixedSeasons {
+type seriesPlanInput struct {
+	hash               string
+	title              string
+	season             string
+	seasonCode         string
+	mode               domain.ProcessMode
+	matchedPattern     string
+	groups             []domain.SeriesEpisodeGroup
+	missingEpisodes    []int
+	unrecognizedVideos []string
+	mixedSeasons       bool
+}
+
+func validateSeriesRequest(req *domain.SeriesAnalysisRequest) error {
+	if req.ManualSubmitted && strings.TrimSpace(req.Pattern) == "" {
+		return domain.ErrAnalysisEmptyPattern
+	}
+	for i := range req.EpisodeSelections {
+		if len(req.EpisodeSelections[i].SelectedFiles) > 1 {
+			return domain.ErrAnalysisMultipleMainVideos
+		}
+	}
+	return nil
+}
+
+func resolveProcessMode(manualSubmitted bool) domain.ProcessMode {
+	if manualSubmitted {
+		return domain.ModeManual
+	}
+	return domain.ModeAuto
+}
+
+func (s *Service) buildInputSnapshot(hash string, allFiles []domain.SeriesFileEntry) domain.InputSnapshot {
+	snapFiles := make([]domain.InputSnapshotFile, 0, len(allFiles))
+	for i := range allFiles {
+		snapFiles = append(snapFiles, domain.InputSnapshotFile{
+			Path: allFiles[i].Path,
+			Size: allFiles[i].Size,
+			Kind: string(allFiles[i].Role),
+		})
+	}
+	return domain.BuildInputSnapshot(hash, snapFiles, seriesParserVersion, computeSeriesConfigVersion(s.parser))
+}
+
+func computeSeriesConfigVersion(parser *mediaparse.SeriesParser) string {
+	h := sha256.New()
+	strategies := parser.Strategies()
+	writeConfigUint32(h, len(strategies))
+	for i := range strategies {
+		writeConfigString(h, strategies[i].Name)
+		if strategies[i].HasRootFolder {
+			_, _ = h.Write([]byte{1})
+		} else {
+			_, _ = h.Write([]byte{0})
+		}
+		writeConfigString(h, strategies[i].FolderPattern)
+		writeConfigString(h, strategies[i].FilePattern)
+	}
+	ext := parser.Extensions()
+	writeConfigStrings(h, ext.Video)
+	writeConfigStrings(h, ext.Audio)
+	writeConfigStrings(h, ext.Subtitles)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func writeConfigString(h interface{ Write([]byte) (int, error) }, s string) {
+	writeConfigUint32(h, len(s))
+	_, _ = h.Write([]byte(s))
+}
+
+func writeConfigStrings(h interface{ Write([]byte) (int, error) }, items []string) {
+	writeConfigUint32(h, len(items))
+	for i := range items {
+		writeConfigString(h, items[i])
+	}
+}
+
+func writeConfigUint32(h interface{ Write([]byte) (int, error) }, n int) {
+	var lenBuf [configLenBytes]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(n)) //nolint:gosec // G115: длина строк и списков правил конфигурации не превышает uint32
+	_, _ = h.Write(lenBuf[:])
+}
+
+func buildSeriesRenamePlan(in *seriesPlanInput) (plan *domain.SeriesRenamePlan, unavailableReason string) {
+	if in.mixedSeasons {
 		return nil, "Уточните номер сезона, чтобы сформировать план переименования."
 	}
-	if strings.TrimSpace(title) == "" {
+	if strings.TrimSpace(in.title) == "" {
 		return nil, "Укажите название сериала, чтобы сформировать итоговые имена Jellyfin."
 	}
-	if strings.TrimSpace(season) == "" || seasonCode == "" {
+	if strings.TrimSpace(in.season) == "" || in.seasonCode == "" {
 		return nil, "Укажите корректный номер сезона, чтобы сформировать итоговые имена Jellyfin."
 	}
 
-	changes := make([]domain.SeriesRenameChange, 0, len(groups))
-	skipped := make([]string, 0, len(unrecognizedVideos))
-	partial := len(missingEpisodes) > 0 || len(unrecognizedVideos) > 0
+	changes := make([]domain.SeriesRenameChange, 0, len(in.groups))
+	detectedParts := make([]string, 0, len(in.groups))
+	skipped := make([]string, 0, len(in.unrecognizedVideos))
+	partial := len(in.missingEpisodes) > 0 || len(in.unrecognizedVideos) > 0
 
-	for _, g := range groups {
+	for i := range in.groups {
+		g := &in.groups[i]
 		if g.SelectedFile == "" || g.SelectedFile == skipAllSentinel {
 			partial = true
-			for _, v := range g.Videos {
-				skipped = append(skipped, v.Path)
+			for j := range g.Videos {
+				skipped = append(skipped, g.Videos[j].Path)
 			}
 			continue
 		}
@@ -534,15 +629,16 @@ func buildSeriesRenamePlan(
 			TargetPath:    buildTargetPath(g.SelectedFile, g.TargetName),
 			TargetName:    g.TargetName,
 		})
-		for _, v := range g.Videos {
-			if v.Path != g.SelectedFile {
+		detectedParts = append(detectedParts, g.EpisodeCode)
+		for j := range g.Videos {
+			if g.Videos[j].Path != g.SelectedFile {
 				partial = true
-				skipped = append(skipped, v.Path)
+				skipped = append(skipped, g.Videos[j].Path)
 			}
 		}
 	}
 
-	skipped = append(skipped, unrecognizedVideos...)
+	skipped = append(skipped, in.unrecognizedVideos...)
 	if len(changes) == 0 {
 		return nil, "Не выбран ни один эпизод для переименования."
 	}
@@ -555,15 +651,18 @@ func buildSeriesRenamePlan(
 	}
 
 	return &domain.SeriesRenamePlan{
-		TorrentHash:     hash,
-		Title:           title,
-		SeasonCode:      seasonCode,
-		MatchedPattern:  matchedPattern,
+		TorrentHash:     in.hash,
+		Title:           in.title,
+		Season:          in.season,
+		SeasonCode:      in.seasonCode,
+		Mode:            in.mode,
+		MatchedPattern:  in.matchedPattern,
+		DetectedParts:   detectedParts,
 		FirstTargetName: firstTarget,
 		LastTargetName:  lastTarget,
 		RangeSummary:    rangeSummary,
 		PartialAssembly: partial,
-		MissingEpisodes: append([]int(nil), missingEpisodes...),
+		MissingEpisodes: append([]int(nil), in.missingEpisodes...),
 		Changes:         changes,
 		SkippedFiles:    skipped,
 	}, ""

@@ -18,6 +18,8 @@ import (
 	"zamazka/internal/mediaparse"
 )
 
+const animeParserVersion = "anime-parser/v1"
+
 // TorrentDownload описывает метаданные раздачи, необходимые для анализа сложного аниме.
 type TorrentDownload struct {
 	Hash     string
@@ -216,6 +218,7 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 		title:                title,
 		season:               season,
 		seasonCode:           seasonCode,
+		mode:                 resolveProcessMode(req.ManualSubmitted),
 		defaultStrategy:      s.opts.DefaultStrategy,
 		matchedPattern:       result.EditablePattern,
 		posterFile:           classified.PosterFile,
@@ -234,6 +237,9 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 		hasEpisodeConflict:   hasEpisodeConflict,
 		skippedEpisodesCount: skippedEpisodesCount,
 	})
+	if plan != nil {
+		plan.Snapshot = s.buildInputSnapshot(dl.Hash, result.AllFiles)
+	}
 	result.Plan = plan
 	result.PlanUnavailableReason = unavailableReason
 	if plan != nil {
@@ -1033,6 +1039,7 @@ type planBuildInput struct {
 	title                string
 	season               string
 	seasonCode           string
+	mode                 domain.ProcessMode
 	defaultStrategy      domain.AnimeStrategy
 	matchedPattern       string
 	posterFile           string
@@ -1050,6 +1057,66 @@ type planBuildInput struct {
 	mixedSeasons         bool
 	hasEpisodeConflict   bool
 	skippedEpisodesCount int
+}
+
+func resolveProcessMode(manualSubmitted bool) domain.ProcessMode {
+	if manualSubmitted {
+		return domain.ModeManual
+	}
+	return domain.ModeAuto
+}
+
+func (s *Service) buildInputSnapshot(hash string, allFiles []domain.AnimeFileEntry) domain.InputSnapshot {
+	snapFiles := make([]domain.InputSnapshotFile, 0, len(allFiles))
+	for i := range allFiles {
+		snapFiles = append(snapFiles, domain.InputSnapshotFile{
+			Path: allFiles[i].Path,
+			Size: allFiles[i].Size,
+			Kind: string(allFiles[i].Role),
+		})
+	}
+	return domain.BuildInputSnapshot(
+		hash,
+		snapFiles,
+		animeParserVersion,
+		computeAnimeConfigVersion(s.parser, s.opts.DefaultStrategy),
+	)
+}
+
+func computeAnimeConfigVersion(parser *mediaparse.AnimeParser, defaultStrategy domain.AnimeStrategy) string {
+	h := sha256.New()
+	writeFingerprintString(h, string(defaultStrategy))
+
+	strategies := parser.Strategies()
+	writeConfigLen(h, len(strategies))
+	for i := range strategies {
+		writeFingerprintString(h, strategies[i].Name)
+		if strategies[i].HasRootFolder {
+			_, _ = h.Write([]byte{1})
+		} else {
+			_, _ = h.Write([]byte{0})
+		}
+		writeFingerprintString(h, strategies[i].FolderPattern)
+		writeFingerprintString(h, strategies[i].FilePattern)
+	}
+
+	ext := parser.Extensions()
+	writeFingerprintSlice(h, ext.Video)
+	writeFingerprintSlice(h, ext.Audio)
+	writeFingerprintSlice(h, ext.Subtitles)
+
+	extras := parser.ExtrasRules()
+	writeFingerprintSlice(h, extras.Directories)
+	writeFingerprintSlice(h, extras.Markers)
+
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func writeConfigLen(h interface{ Write([]byte) (int, error) }, n int) {
+	const uint32Bytes = 4
+	var lenBuf [uint32Bytes]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(n)) //nolint:gosec // G115: количество стратегий конфигурации не превышает uint32
+	_, _ = h.Write(lenBuf[:])
 }
 
 func buildAnimeEnrichmentPlan(in *planBuildInput) (plan *domain.AnimeEnrichmentPlan, unavailableReason string) {
@@ -1092,6 +1159,7 @@ func buildAnimeEnrichmentPlan(in *planBuildInput) (plan *domain.AnimeEnrichmentP
 		TorrentHash:            in.hash,
 		Title:                  in.title,
 		SeasonCode:             in.seasonCode,
+		Mode:                   in.mode,
 		DefaultStrategy:        in.defaultStrategy,
 		MatchedPattern:         in.matchedPattern,
 		FirstTargetName:        firstTarget,

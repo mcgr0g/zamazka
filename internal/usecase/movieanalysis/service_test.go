@@ -331,3 +331,132 @@ func TestService_BuildMovieSnapshot_ExcludesSecrets(t *testing.T) {
 	require.NotContains(t, body, "username")
 	require.NotContains(t, body, "address")
 }
+
+func TestService_AnalyzeMovie_PopulatesPlanMetadataAndInputSnapshot(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("auto mode builds versioned input snapshot and movie plan metadata without side effects", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-movie-auto",
+				Name:     "Blade.Runner",
+				Category: "radarr",
+			},
+			files: []TorrentFile{
+				{Name: `\Blade\info.nfo`, Size: 50},
+				{Name: "Blade/ru.srt", Size: 120},
+				{Name: "Blade/Blade.Runner.1982.Final.BDRip.mkv", Size: 4500},
+				{Name: "Blade/Trailer.mp4", Size: 300},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "h-movie-auto"})
+		require.NoError(t, err)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, []string{"GetDownload:h-movie-auto", "GetFiles:h-movie-auto"}, reader.calls)
+
+		require.Equal(t, "Blade Runner", res.Plan.Title)
+		require.Equal(t, "1982", res.Plan.Year)
+		require.Equal(t, domain.ModeAuto, res.Plan.Mode)
+		require.Equal(t, "%t.%y.%v.%*", res.Plan.MatchedPattern)
+		require.Equal(t, []string{"Blade.Runner.1982.Final.BDRip.mkv", "Final"}, res.Plan.DetectedParts)
+
+		snap := res.Plan.Snapshot
+		require.Equal(t, domain.InputSnapshotVersion, snap.Version)
+		require.Equal(t, "h-movie-auto", snap.TorrentHash)
+		require.NotEmpty(t, snap.ParserVersion)
+		require.NotEmpty(t, snap.ConfigVersion)
+		require.Len(t, snap.FilesFingerprint, 64)
+		require.NoError(t, domain.ValidateInputSnapshot(&snap, "h-movie-auto"))
+		require.Equal(t, []domain.InputSnapshotFile{
+			{Path: "Blade/Blade.Runner.1982.Final.BDRip.mkv", Size: 4500, Kind: string(domain.MovieFileRoleMain)},
+			{Path: "Blade/Trailer.mp4", Size: 300, Kind: string(domain.MovieFileRoleUnrecognized)},
+			{Path: "Blade/info.nfo", Size: 50, Kind: string(domain.MovieFileRoleIgnoredNonMedia)},
+			{Path: "Blade/ru.srt", Size: 120, Kind: string(domain.MovieFileRoleAuxiliaryMedia)},
+		}, snap.Files)
+	})
+
+	t.Run("manual mode sets ModeManual and preserves overridden metadata in plan", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-movie-manual",
+				Name:     "The Matrix",
+				Category: "radarr",
+			},
+			files: []TorrentFile{
+				{Name: "The Matrix - 1999 - Theatrical.mkv", Size: 3500},
+				{Name: "The Matrix - 1999 - Remastered.mkv", Size: 4000},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{
+			TorrentHash:      "h-movie-manual",
+			ManualSubmitted:  true,
+			Pattern:          "%t - %y - %v",
+			Title:            "Матрица",
+			Year:             "1999",
+			Version:          "Ремастер",
+			SelectedMainFile: "The Matrix - 1999 - Theatrical.mkv",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, "Матрица", res.Plan.Title)
+		require.Equal(t, "1999", res.Plan.Year)
+		require.Equal(t, domain.ModeManual, res.Plan.Mode)
+		require.Equal(t, "%t - %y - %v", res.Plan.MatchedPattern)
+		require.Equal(t, []string{"The Matrix - 1999 - Theatrical.mkv", "Ремастер"}, res.Plan.DetectedParts)
+		require.NoError(t, domain.ValidateInputSnapshot(&res.Plan.Snapshot, "h-movie-manual"))
+	})
+
+	t.Run("fingerprint is invariant to order and separators while ConfigVersion reflects parser rules", func(t *testing.T) {
+		t.Parallel()
+
+		svcA := NewService(&fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-inv"},
+			files: []TorrentFile{
+				{Name: "Dune (2021)/Dune (2021).mkv", Size: 4800},
+				{Name: "Dune (2021)/info.nfo", Size: 50},
+			},
+		}, testParser())
+		svcB := NewService(&fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-inv"},
+			files: []TorrentFile{
+				{Name: `\Dune (2021)\info.nfo`, Size: 50},
+				{Name: "///Dune (2021)/Dune (2021).mkv", Size: 4800},
+			},
+		}, testParser())
+
+		resA, err := svcA.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "h-inv"})
+		require.NoError(t, err)
+		resB, err := svcB.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "h-inv"})
+		require.NoError(t, err)
+		require.NotNil(t, resA.Plan)
+		require.NotNil(t, resB.Plan)
+		require.Equal(t, resA.Plan.Snapshot.FilesFingerprint, resB.Plan.Snapshot.FilesFingerprint)
+		require.Equal(t, resA.Plan.Snapshot.ConfigVersion, resB.Plan.Snapshot.ConfigVersion)
+		require.Equal(t, []string{"Dune (2021).mkv"}, resA.Plan.DetectedParts)
+
+		altParser := mediaparse.NewMovieParser(
+			[]mediaparse.ParseStrategy{{Name: "Custom", FilePattern: "%t (%y)"}},
+			mediaparse.MediaExtensions{Video: []string{".mkv"}, Audio: []string{".flac"}},
+		)
+		svcAlt := NewService(&fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-inv"},
+			files: []TorrentFile{
+				{Name: "Dune (2021)/Dune (2021).mkv", Size: 4800},
+			},
+		}, altParser)
+		resAlt, err := svcAlt.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "h-inv"})
+		require.NoError(t, err)
+		require.NotNil(t, resAlt.Plan)
+		require.NotEqual(t, resA.Plan.Snapshot.ConfigVersion, resAlt.Plan.Snapshot.ConfigVersion)
+	})
+}

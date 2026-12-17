@@ -2,6 +2,9 @@ package movieanalysis
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"path"
 	"strings"
 	"time"
@@ -10,7 +13,11 @@ import (
 	"zamazka/internal/mediaparse"
 )
 
-const skipAllSentinel = "__none__"
+const (
+	skipAllSentinel    = "__none__"
+	movieParserVersion = "movie-parser/v1"
+	configLenBytes     = 4
+)
 
 // TorrentDownload описывает метаданные раздачи, необходимые для анализа фильма.
 type TorrentDownload struct {
@@ -142,7 +149,10 @@ func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequ
 
 	result.Warnings, result.Conflicts = collectIssues(&outcome, title, year, selectedMain)
 
-	plan, unavailableReason := buildRenamePlan(dl.Hash, selectedMain, title, year, version, &outcome)
+	plan, unavailableReason := buildRenamePlan(dl.Hash, selectedMain, title, year, version, resolveProcessMode(req.ManualSubmitted), &outcome)
+	if plan != nil {
+		plan.Snapshot = s.buildInputSnapshot(dl.Hash, result.AllFiles)
+	}
 	result.Plan = plan
 	result.PlanUnavailableReason = unavailableReason
 
@@ -367,7 +377,82 @@ func collectIssues(outcome *mediaparse.MovieParseOutcome, title, year, selectedM
 	return warnings, conflicts
 }
 
-func buildRenamePlan(hash, selectedMain, title, year, version string, outcome *mediaparse.MovieParseOutcome) (plan *domain.MovieRenamePlan, unavailableReason string) {
+func resolveProcessMode(manualSubmitted bool) domain.ProcessMode {
+	if manualSubmitted {
+		return domain.ModeManual
+	}
+	return domain.ModeAuto
+}
+
+func (s *Service) buildInputSnapshot(hash string, allFiles []domain.MovieFileEntry) domain.InputSnapshot {
+	snapFiles := make([]domain.InputSnapshotFile, 0, len(allFiles))
+	for i := range allFiles {
+		snapFiles = append(snapFiles, domain.InputSnapshotFile{
+			Path: allFiles[i].Path,
+			Size: allFiles[i].Size,
+			Kind: string(allFiles[i].Role),
+		})
+	}
+	return domain.BuildInputSnapshot(hash, snapFiles, movieParserVersion, computeMovieConfigVersion(s.parser))
+}
+
+func computeMovieConfigVersion(parser *mediaparse.MovieParser) string {
+	h := sha256.New()
+	strategies := parser.Strategies()
+	writeConfigUint32(h, len(strategies))
+	for i := range strategies {
+		writeConfigString(h, strategies[i].Name)
+		if strategies[i].HasRootFolder {
+			_, _ = h.Write([]byte{1})
+		} else {
+			_, _ = h.Write([]byte{0})
+		}
+		writeConfigString(h, strategies[i].FolderPattern)
+		writeConfigString(h, strategies[i].FilePattern)
+	}
+	ext := parser.Extensions()
+	writeConfigStrings(h, ext.Video)
+	writeConfigStrings(h, ext.Audio)
+	writeConfigStrings(h, ext.Subtitles)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func writeConfigString(h interface{ Write([]byte) (int, error) }, s string) {
+	writeConfigUint32(h, len(s))
+	_, _ = h.Write([]byte(s))
+}
+
+func writeConfigStrings(h interface{ Write([]byte) (int, error) }, items []string) {
+	writeConfigUint32(h, len(items))
+	for i := range items {
+		writeConfigString(h, items[i])
+	}
+}
+
+func writeConfigUint32(h interface{ Write([]byte) (int, error) }, n int) {
+	var lenBuf [configLenBytes]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(n)) //nolint:gosec // G115: длина строк и списков правил конфигурации не превышает uint32
+	_, _ = h.Write(lenBuf[:])
+}
+
+func buildMovieDetectedParts(selectedMain, version string) []string {
+	base := path.Base(strings.ReplaceAll(selectedMain, "\\", "/"))
+	trimmedVersion := strings.TrimSpace(version)
+	parts := make([]string, 0, 2)
+	if base != "" && base != "." && base != "/" {
+		parts = append(parts, base)
+	}
+	if trimmedVersion != "" && trimmedVersion != base {
+		parts = append(parts, trimmedVersion)
+	}
+	return parts
+}
+
+func buildRenamePlan(
+	hash, selectedMain, title, year, version string,
+	mode domain.ProcessMode,
+	outcome *mediaparse.MovieParseOutcome,
+) (plan *domain.MovieRenamePlan, unavailableReason string) {
 	if selectedMain == "" || selectedMain == skipAllSentinel {
 		return nil, "Выберите один основной видеофайл для формирования плана."
 	}
@@ -390,6 +475,11 @@ func buildRenamePlan(hash, selectedMain, title, year, version string, outcome *m
 		TorrentHash:    hash,
 		MainSourceFile: selectedMain,
 		TargetName:     targetName,
+		Title:          title,
+		Year:           year,
+		Mode:           mode,
+		MatchedPattern: outcome.MatchedPattern,
+		DetectedParts:  buildMovieDetectedParts(selectedMain, version),
 		Changes: []domain.MovieRenameChange{
 			{
 				SourcePath: selectedMain,

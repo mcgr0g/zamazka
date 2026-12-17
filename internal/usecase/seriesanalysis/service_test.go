@@ -779,3 +779,136 @@ func TestService_BuildSeriesSnapshot_ExcludesSecrets(t *testing.T) {
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 	})
 }
+
+func TestService_AnalyzeSeries_PopulatesPlanMetadataAndInputSnapshot(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("auto mode builds versioned input snapshot, season, mode and episode codes without side effects", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-series-auto",
+				Name:     "Dark S01",
+				Category: "sonarr",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: `\Dark S01\readme.txt`, Size: 24},
+				{Name: "Dark S01/Dark S01E03.mkv", Size: 1200},
+				{Name: "Dark S01/Dark S01E01.rus.mka", Size: 200},
+				{Name: "Dark S01/Dark S01E01.mkv", Size: 1000},
+				{Name: "Dark S01/Trailer.mp4", Size: 150},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{TorrentHash: "h-series-auto"})
+		require.NoError(t, err)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, []string{"GetDownload:h-series-auto", "GetFiles:h-series-auto"}, reader.calls)
+
+		require.Equal(t, "01", res.Plan.Season)
+		require.Equal(t, "S01", res.Plan.SeasonCode)
+		require.Equal(t, domain.ModeAuto, res.Plan.Mode)
+		require.Equal(t, "%t S%sE%e.%*", res.Plan.MatchedPattern)
+		require.Equal(t, []string{"E01", "E03"}, res.Plan.DetectedParts)
+
+		snap := res.Plan.Snapshot
+		require.Equal(t, domain.InputSnapshotVersion, snap.Version)
+		require.Equal(t, "h-series-auto", snap.TorrentHash)
+		require.NotEmpty(t, snap.ParserVersion)
+		require.NotEmpty(t, snap.ConfigVersion)
+		require.Len(t, snap.FilesFingerprint, 64)
+		require.NoError(t, domain.ValidateInputSnapshot(&snap, "h-series-auto"))
+		require.Equal(t, []domain.InputSnapshotFile{
+			{Path: "Dark S01/Dark S01E01.mkv", Size: 1000, Kind: string(domain.SeriesFileRoleMain)},
+			{Path: "Dark S01/Dark S01E01.rus.mka", Size: 200, Kind: string(domain.SeriesFileRoleAuxiliaryMedia)},
+			{Path: "Dark S01/Dark S01E03.mkv", Size: 1200, Kind: string(domain.SeriesFileRoleMain)},
+			{Path: "Dark S01/Trailer.mp4", Size: 150, Kind: string(domain.SeriesFileRoleUnrecognized)},
+			{Path: "Dark S01/readme.txt", Size: 24, Kind: string(domain.SeriesFileRoleIgnoredNonMedia)},
+		}, snap.Files)
+	})
+
+	t.Run("manual mode sets ModeManual, overridden season and excludes skipped episodes from DetectedParts", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-series-manual",
+				Name:     "Andor",
+				Category: "sonarr",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "Andor.S01E01.1080p.mkv", Size: 1000},
+				{Name: "Andor.S01E02.1080p.mkv", Size: 1100},
+				{Name: "Andor.S01E03.1080p.mkv", Size: 1200},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+			TorrentHash:     "h-series-manual",
+			ManualSubmitted: true,
+			Pattern:         "%t.S%sE%e.%*",
+			Title:           "Андор",
+			Season:          "2",
+			EpisodeSelections: []domain.SeriesEpisodeSelection{
+				{EpisodeNumber: 2, SelectedFile: skipAllSentinel},
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, "2", res.Plan.Season)
+		require.Equal(t, "S02", res.Plan.SeasonCode)
+		require.Equal(t, domain.ModeManual, res.Plan.Mode)
+		require.Equal(t, []string{"E01", "E03"}, res.Plan.DetectedParts)
+		require.NoError(t, domain.ValidateInputSnapshot(&res.Plan.Snapshot, "h-series-manual"))
+	})
+
+	t.Run("ConfigVersion reflects parser rules and fingerprint is invariant to file order", func(t *testing.T) {
+		t.Parallel()
+
+		svcA := NewService(&fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-series-inv", Progress: 1},
+			files: []TorrentFile{
+				{Name: "Show.S01E01.mkv", Size: 1000},
+				{Name: "Show.S01E02.mkv", Size: 1100},
+			},
+		}, testParser())
+		svcB := NewService(&fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-series-inv", Progress: 1},
+			files: []TorrentFile{
+				{Name: `\Show.S01E02.mkv`, Size: 1100},
+				{Name: "./Show.S01E01.mkv", Size: 1000},
+			},
+		}, testParser())
+
+		resA, err := svcA.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{TorrentHash: "h-series-inv"})
+		require.NoError(t, err)
+		resB, err := svcB.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{TorrentHash: "h-series-inv"})
+		require.NoError(t, err)
+		require.NotNil(t, resA.Plan)
+		require.NotNil(t, resB.Plan)
+		require.Equal(t, resA.Plan.Snapshot.FilesFingerprint, resB.Plan.Snapshot.FilesFingerprint)
+		require.Equal(t, resA.Plan.Snapshot.ConfigVersion, resB.Plan.Snapshot.ConfigVersion)
+
+		altParser := mediaparse.NewSeriesParser(
+			[]mediaparse.ParseStrategy{{Name: "Alt", FilePattern: "%t.S%sE%e.%*"}},
+			mediaparse.MediaExtensions{Video: []string{".mkv"}},
+		)
+		svcAlt := NewService(&fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-series-inv", Progress: 1},
+			files: []TorrentFile{
+				{Name: "Show.S01E01.mkv", Size: 1000},
+			},
+		}, altParser)
+		resAlt, err := svcAlt.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{TorrentHash: "h-series-inv"})
+		require.NoError(t, err)
+		require.NotNil(t, resAlt.Plan)
+		require.NotEqual(t, resA.Plan.Snapshot.ConfigVersion, resAlt.Plan.Snapshot.ConfigVersion)
+	})
+}

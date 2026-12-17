@@ -1290,3 +1290,102 @@ func TestService_BuildAnimeSnapshot_ExcludesSecrets(t *testing.T) {
 		require.ErrorIs(t, err, domain.ErrAnalysisEmptyPattern)
 	})
 }
+
+func TestService_AnalyzeAnime_PopulatesPlanModeAndInputSnapshot(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("auto mode builds versioned input snapshot across all classified files without side effects", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-anime-auto",
+				Name:     "Frieren TV-1",
+				Category: "ani-raw",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: `\Frieren TV-1\Fonts\font.ttf`, Size: 30},
+				{Name: "Frieren TV-1/poster.jpg", Size: 20},
+				{Name: "Frieren TV-1/Bonus/PV01.mp4", Size: 100},
+				{Name: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.01.ass", Size: 25},
+				{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", Size: 150},
+				{Name: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 4000},
+				{Name: "Frieren TV-1/readme.txt", Size: 10},
+			},
+		}
+		svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyRemux})
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-anime-auto"})
+		require.NoError(t, err)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, []string{"GetDownload:h-anime-auto", "GetFiles:h-anime-auto"}, reader.calls)
+		require.Equal(t, domain.ModeAuto, res.Plan.Mode)
+
+		snap := res.Plan.Snapshot
+		require.Equal(t, domain.InputSnapshotVersion, snap.Version)
+		require.Equal(t, "h-anime-auto", snap.TorrentHash)
+		require.NotEmpty(t, snap.ParserVersion)
+		require.NotEmpty(t, snap.ConfigVersion)
+		require.Len(t, snap.FilesFingerprint, 64)
+		require.NoError(t, domain.ValidateInputSnapshot(&snap, "h-anime-auto"))
+		require.Equal(t, []domain.InputSnapshotFile{
+			{Path: "Frieren TV-1/Bonus/PV01.mp4", Size: 100, Kind: string(domain.AnimeFileRoleExtra)},
+			{Path: "Frieren TV-1/Fonts/font.ttf", Size: 30, Kind: string(domain.AnimeFileRoleFont)},
+			{Path: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 4000, Kind: string(domain.AnimeFileRoleMain)},
+			{Path: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", Size: 150, Kind: string(domain.AnimeFileRoleAudio)},
+			{Path: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.01.ass", Size: 25, Kind: string(domain.AnimeFileRoleSubtitles)},
+			{Path: "Frieren TV-1/poster.jpg", Size: 20, Kind: string(domain.AnimeFileRolePoster)},
+			{Path: "Frieren TV-1/readme.txt", Size: 10, Kind: string(domain.AnimeFileRoleIgnoredNonMedia)},
+		}, snap.Files)
+	})
+
+	t.Run("manual mode sets ModeManual and ConfigVersion changes when parser rules change", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{
+				Hash:     "h-anime-manual",
+				Name:     "Frieren TV-1",
+				Category: "ani-raw",
+				Progress: 1,
+			},
+			files: []TorrentFile{
+				{Name: "[SubGroup] Frieren - S01E01.mkv", Size: 4000},
+			},
+		}
+		svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyFlatRename})
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+			TorrentHash:     "h-anime-manual",
+			ManualSubmitted: true,
+			Pattern:         "[%g] %t - S%sE%e",
+			Title:           "Провожающая в последний путь Фрирен",
+			Season:          "1",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, domain.ModeManual, res.Plan.Mode)
+		require.NoError(t, domain.ValidateInputSnapshot(&res.Plan.Snapshot, "h-anime-manual"))
+
+		altParser := mediaparse.NewAnimeParser(
+			[]mediaparse.ParseStrategy{
+				{Name: "Alt", FilePattern: "[%g] %t - S%sE%e"},
+			},
+			mediaparse.MediaExtensions{
+				Video: []string{".mkv"},
+			},
+			mediaparse.AnimeExtrasRules{
+				Directories: []string{"specials"},
+				Markers:     []string{"ncop"},
+			},
+		)
+		svcAlt := NewService(reader, nil, nil, altParser, Options{DefaultStrategy: domain.StrategyFlatRename}, nil)
+		resAlt, err := svcAlt.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-anime-manual"})
+		require.NoError(t, err)
+		require.NotNil(t, resAlt.Plan)
+		require.NotEqual(t, res.Plan.Snapshot.ConfigVersion, resAlt.Plan.Snapshot.ConfigVersion)
+	})
+}
