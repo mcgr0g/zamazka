@@ -236,26 +236,18 @@ func (h *appHandler) dispatchNonMovieAnalysisHandoff(w http.ResponseWriter, r *h
 }
 
 func (h *appHandler) handleAnimeRetryHandoff(w http.ResponseWriter, r *http.Request) {
-	var hash string
-	if r.Method == http.MethodPost {
-		r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
-		_ = r.ParseForm()
-		hash = strings.TrimSpace(r.PostFormValue("hash"))
-	}
-	if hash == "" {
-		hash = strings.TrimSpace(r.URL.Query().Get("hash"))
+	hash, ok := h.extractAnimeRetryHash(w, r)
+	if !ok {
+		return
 	}
 
 	backURL := h.downloadsListURL(domain.CategoryAnime)
 	if hash == "" {
-		data := handoffUnavailableViewData{
-			StylesheetURL: h.prefix + staticBulmaSuffix,
-			BackURL:       backURL,
-			HeaderTitle:   "Повтор переупаковки",
-			Heading:       "Некорректный запрос повтора",
-			Message:       "Не указан идентификатор аниме-загрузки для повторного запуска.",
+		if r.Method == http.MethodPost && h.animeRetryHandler == nil && h.animeProcessing != nil {
+			h.renderAnimeRetryBadRequest(w, r, "Не указан идентификатор аниме-загрузки для повторного запуска.")
+			return
 		}
-		h.renderTemplate(w, r, http.StatusBadRequest, h.pages.handoffUnavailable, data, "handoff_unavailable")
+		h.renderAnimeRetryUnavailable(w, r, backURL, http.StatusBadRequest, "Некорректный запрос повтора", "Не указан идентификатор аниме-загрузки для повторного запуска.")
 		return
 	}
 
@@ -264,19 +256,49 @@ func (h *appHandler) handleAnimeRetryHandoff(w http.ResponseWriter, r *http.Requ
 			http.Redirect(w, r, backURL, http.StatusSeeOther)
 			return
 		}
-	} else if h.animeRetryHandler != nil {
-		h.animeRetryHandler(w, r, hash)
+		h.renderAnimeRetryUnavailable(w, r, backURL, http.StatusNotImplemented, "Прямой повтор ещё не подключён", "Запрос на повторный запуск сбойной переупаковки принят, но сам исполнитель переупаковки будет подключён на следующем этапе.")
 		return
 	}
 
+	if h.animeRetryHandler != nil {
+		h.animeRetryHandler(w, r, hash)
+		return
+	}
+	if h.animeProcessing != nil {
+		h.executeAnimeRetry(w, r, hash)
+		return
+	}
+	h.renderAnimeRetryUnavailable(w, r, backURL, http.StatusNotImplemented, "Прямой повтор ещё не подключён", "Запрос на повторный запуск сбойной переупаковки принят, но сам исполнитель переупаковки будет подключён на следующем этапе.")
+}
+
+func (h *appHandler) extractAnimeRetryHash(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var hash string
+	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
+		if err := r.ParseForm(); err != nil {
+			if h.animeRetryHandler == nil && h.animeProcessing != nil {
+				h.renderAnimeRetryBadRequest(w, r, "Некорректные данные запроса повтора переупаковки.")
+				return "", false
+			}
+			return strings.TrimSpace(r.URL.Query().Get("hash")), true
+		}
+		hash = strings.TrimSpace(r.PostFormValue("hash"))
+	}
+	if hash == "" {
+		hash = strings.TrimSpace(r.URL.Query().Get("hash"))
+	}
+	return hash, true
+}
+
+func (h *appHandler) renderAnimeRetryUnavailable(w http.ResponseWriter, r *http.Request, backURL string, status int, heading, message string) {
 	data := handoffUnavailableViewData{
 		StylesheetURL: h.prefix + staticBulmaSuffix,
 		BackURL:       backURL,
 		HeaderTitle:   "Повтор переупаковки",
-		Heading:       "Прямой повтор ещё не подключён",
-		Message:       "Запрос на повторный запуск сбойной переупаковки принят, но сам исполнитель переупаковки будет подключён на следующем этапе.",
+		Heading:       heading,
+		Message:       message,
 	}
-	h.renderTemplate(w, r, http.StatusNotImplemented, h.pages.handoffUnavailable, data, "handoff_unavailable")
+	h.renderTemplate(w, r, status, h.pages.handoffUnavailable, data, "handoff_unavailable")
 }
 
 func (h *appHandler) baseDownloadsViewData(active domain.DownloadCategory) downloadsViewData {

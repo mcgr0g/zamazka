@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Результат обработки аниме — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .break-name { overflow-wrap: anywhere; }
+    .op-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.55rem 0;
+      border-bottom: 1px solid var(--bulma-border-weak, #ececec);
+    }
+    .op-row:last-child { border-bottom: 0; }
+    .op-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      align-items: center;
+    }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Назад</a>
+        <h1 class="title is-4 mb-0">Результат обработки аниме</h1>
+      </header>
+
+      {{- if .ErrorMessage}}
+      <section class="notification {{.ErrorBannerClass}} mb-4" data-state="error" role="alert">
+        <p class="has-text-weight-semibold">{{.ErrorHeading}}</p>
+        <p class="is-size-7 mt-1 break-name">{{.ErrorMessage}}</p>
+        <div class="buttons mt-3">
+          {{- if .AnalysisURL}}
+          <a class="button is-light" href="{{.AnalysisURL}}">Вернуться к анализу</a>
+          {{- end}}
+          <a class="button is-primary is-light" href="{{.DownloadsURL}}">Вернуться к загрузкам</a>
+        </div>
+      </section>
+      {{- else}}
+
+      {{- if .IsDryRun}}
+      <section class="notification is-info is-light mb-4" data-state="dry_run" role="status">
+        <p class="has-text-weight-semibold">Пробный запуск (DryRun)</p>
+        {{- if or .Title .SeasonCode}}
+        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.Title}}{{if and .Title .SeasonCode}} · {{end}}{{.SeasonCode}}</p>
+        {{- end}}
+        <p class="is-size-7 mt-1">Изменения на диске, в qBittorrent и истории не выполнялись. Проверьте планируемые операции и при необходимости запустите обработку.</p>
+      </section>
+      {{- else if .IsStarted}}
+      <section class="notification is-info is-light mb-4" data-state="started" role="status">
+        <p class="has-text-weight-semibold">Переупаковка запущена в фоне</p>
+        {{- if or .Title .SeasonCode}}
+        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.Title}}{{if and .Title .SeasonCode}} · {{end}}{{.SeasonCode}}</p>
+        {{- end}}
+        <p class="is-size-7 mt-1">Сборка MKV-файлов выполняется в фоновом режиме. Актуальный статус отображается в разделе «Загрузки → Аниме».</p>
+      </section>
+      {{- else}}
+      <section class="notification is-success is-light mb-4" data-state="completed" role="status">
+        <p class="has-text-weight-semibold">Готово</p>
+        {{- if or .Title .SeasonCode}}
+        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.Title}}{{if and .Title .SeasonCode}} · {{end}}{{.SeasonCode}}</p>
+        {{- end}}
+        <p class="is-size-7 mt-1">Обработка аниме успешно завершена.</p>
+      </section>
+      {{- end}}
+
+      {{- if .Warnings}}
+      <section class="notification is-warning is-light mb-4" role="status">
+        <p class="is-size-7 has-text-weight-semibold mb-1">Предупреждения</p>
+        <ul class="is-size-7">
+          {{- range .Warnings}}
+          <li class="break-name">• {{.}}</li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      <section class="box mb-4">
+        <h2 class="title is-5 mb-3">Сводка обработки</h2>
+        <p class="is-size-7 mb-2">
+          <strong>Стратегия:</strong> {{.StrategyLabel}} (<code>{{.StrategyCode}}</code>)
+        </p>
+        {{- if .SourcePath}}
+        <p class="is-size-7 mb-2">
+          <strong>Исходный каталог:</strong> <code class="break-name">{{.SourcePath}}</code>
+        </p>
+        {{- end}}
+        {{- if .TargetPath}}
+        <p class="is-size-7 mb-2">
+          <strong>Целевой каталог:</strong> <code class="break-name">{{.TargetPath}}</code>
+        </p>
+        {{- end}}
+        {{- if .TargetCategory}}
+        <p class="is-size-7 mb-2">
+          <strong>{{.TargetCategoryLabel}}:</strong> <code>{{.TargetCategory}}</code>
+        </p>
+        {{- end}}
+        {{- if .RemuxTag}}
+        <p class="is-size-7 mb-2">
+          <strong>Служебный тег переупаковки:</strong> <code>{{.RemuxTag}}</code>
+        </p>
+        {{- end}}
+        {{- if or (gt .BuildEpisodesCount 0) (gt .ReusedEpisodesCount 0)}}
+        <p class="is-size-7 has-text-grey mb-0">
+          {{- if .IsRemux}}
+          <strong>Эпизоды:</strong> к переупаковке — {{.BuildEpisodesCount}}
+          {{- if gt .ReusedEpisodesCount 0}} · готовы к переиспользованию — {{.ReusedEpisodesCount}}{{end}}
+          {{- else}}
+          <strong>Эпизодов в плане:</strong> {{.BuildEpisodesCount}}
+          {{- end}}
+        </p>
+        {{- end}}
+      </section>
+
+      <section class="box mb-4">
+        <h2 class="title is-5 mb-3">{{if .IsDryRun}}Планируемые операции{{else}}Операции обработки{{end}} ({{len .Operations}})</h2>
+        {{- if not .Operations}}
+        <p class="is-size-7 has-text-grey">Операции отсутствуют.</p>
+        {{- else}}
+        <div>
+          {{- range .Operations}}
+          <div class="op-row">
+            <div class="break-name is-size-7" style="flex: 1 1 14rem;">
+              {{- if .MetaLabel}}
+              <p class="has-text-grey mb-1">{{.MetaLabel}}</p>
+              {{- end}}
+              {{- if and .SourcePath .TargetPath}}
+              <div><code class="break-name">{{.SourcePath}}</code> → <code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .TargetPath}}
+              <div><code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .SourcePath}}
+              <div><code class="break-name">{{.SourcePath}}</code></div>
+              {{- end}}
+            </div>
+            <div class="op-tags">
+              <span class="tag is-light">{{.KindLabel}}</span>
+              {{- if .ReuseReady}}
+              <span class="tag is-success is-light">Переиспользуется</span>
+              {{- end}}
+            </div>
+          </div>
+          {{- end}}
+        </div>
+        {{- end}}
+      </section>
+
+      {{- if .IsDryRun}}
+      <section class="box mb-4">
+        <form method="post" action="{{.ApplyActionURL}}">
+          <input type="hidden" name="type" value="anime">
+          <input type="hidden" name="hash" value="{{.TorrentHash}}">
+          <input type="hidden" name="strategy" value="{{.StrategyCode}}">
+          {{- range .HiddenFields}}
+          <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+          {{- end}}
+          <button type="submit" name="dry_run" value="0" class="button is-primary is-fullwidth">Применить</button>
+          <p class="is-size-7 has-text-grey mt-2">Запустит обработку с теми же параметрами анализа и выбранной стратегией.</p>
+        </form>
+      </section>
+      {{- end}}
+
+      <section class="mb-5">
+        <div class="buttons">
+          <a class="button is-light is-fullwidth" href="{{.DownloadsURL}}">Вернуться к загрузкам</a>
+          {{- if and .IsDryRun .AnalysisURL}}
+          <a class="button is-light is-fullwidth" href="{{.AnalysisURL}}">Изменить параметры анализа</a>
+          {{- end}}
+        </div>
+      </section>
+
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>

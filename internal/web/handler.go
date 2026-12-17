@@ -86,6 +86,7 @@ type pageTemplates struct {
 	movieAnalysis      *template.Template
 	seriesAnalysis     *template.Template
 	animeAnalysis      *template.Template
+	animeResult        *template.Template
 }
 
 type appHandler struct {
@@ -146,6 +147,10 @@ func loadPageTemplates() (*pageTemplates, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse anime_analysis template: %w", err)
 	}
+	animeResultTmpl, err := template.New("anime_result.html").Parse(animeResultTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse anime_result template: %w", err)
+	}
 	return &pageTemplates{
 		welcome:            welcomeTmpl,
 		downloads:          dlTmpl,
@@ -154,6 +159,7 @@ func loadPageTemplates() (*pageTemplates, error) {
 		movieAnalysis:      movieTmpl,
 		seriesAnalysis:     seriesTmpl,
 		animeAnalysis:      animeTmpl,
+		animeResult:        animeResultTmpl,
 	}, nil
 }
 

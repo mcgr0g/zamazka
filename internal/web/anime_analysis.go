@@ -255,6 +255,10 @@ func (h *appHandler) handleAnimeApplyPost(w http.ResponseWriter, r *http.Request
 		h.animeApplyHandler(w, r, *res.Plan, dryRun)
 		return
 	}
+	if h.animeProcessing != nil {
+		h.executeAnimeProcess(w, r, res.Plan, dryRun, &req)
+		return
+	}
 
 	detailLabel := "Тип контента"
 	detailValue := contentTypeLabel(domain.CategoryAnime)
