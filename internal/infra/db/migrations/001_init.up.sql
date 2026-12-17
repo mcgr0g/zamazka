@@ -5,11 +5,14 @@ CREATE TABLE kino (
     year TEXT,
     detected_base TEXT,                  -- Общая часть имени файла/каталога фильма
     detected_parts TEXT,                 -- Плоский JSON-массив исходных переменных частиц: '["2024.1080p"]'
+    custom_pattern TEXT NOT NULL DEFAULT '',
     poster_url TEXT,
     mode TEXT NOT NULL CHECK(mode IN ('auto', 'manual')),
     applied BOOLEAN NOT NULL DEFAULT 0,
     orphaned BOOLEAN NOT NULL DEFAULT 0, -- признак потеряшки
     save_path TEXT NOT NULL,
+    plan_json TEXT NOT NULL DEFAULT '',
+    plan_digest TEXT NOT NULL DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -31,6 +34,8 @@ CREATE TABLE serial (
     applied BOOLEAN NOT NULL DEFAULT 0,
     orphaned BOOLEAN NOT NULL DEFAULT 0, -- признак потеряшки
     save_path TEXT NOT NULL,
+    plan_json TEXT NOT NULL DEFAULT '',
+    plan_digest TEXT NOT NULL DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -59,6 +64,7 @@ CREATE TABLE anime (
     subtitle_groups_json TEXT NOT NULL DEFAULT '[]',
     custom_pattern TEXT NOT NULL DEFAULT '',
     plan_json TEXT NOT NULL DEFAULT '',
+    plan_digest TEXT NOT NULL DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );

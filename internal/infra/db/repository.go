@@ -30,72 +30,69 @@ func NewRepository(store *Store, logger *slog.Logger) *Repository {
 
 // --- Реализация для Сериалов (Serial) ---
 
-func (r *Repository) GetSerialByHash(ctx context.Context, hash string) (*domain.Serial, error) {
-	query := `SELECT id, torrent_hash, title, detected_base, custom_pattern, 
-	                 detected_parts, poster_url, mode, applied, orphaned, save_path, 
-	                 created_at, updated_at 
-	          FROM serial WHERE torrent_hash = ?`
+const serialSelectColumns = `id, torrent_hash, title, detected_base, custom_pattern,
+	detected_parts, poster_url, mode, applied, orphaned, save_path,
+	plan_json, plan_digest, created_at, updated_at`
 
+func scanSerialRow(row rowScanner) (*domain.Serial, error) {
 	var s domain.Serial
-	var partsJSON string
+	var detectedBase, customPattern, partsJSON, posterURL, planJSON, planDigest sql.NullString
 
-	err := r.store.QueryRowContext(ctx, query, hash).Scan(
-		&s.ID, &s.TorrentHash, &s.Title, &s.DetectedBase, &s.CustomPattern,
-		&partsJSON, &s.PosterURL, &s.Mode, &s.Applied, &s.Orphaned, &s.SavePath,
-		&s.CreatedAt, &s.UpdatedAt,
-	)
+	if err := row.Scan(
+		&s.ID, &s.TorrentHash, &s.Title, &detectedBase, &customPattern,
+		&partsJSON, &posterURL, &s.Mode, &s.Applied, &s.Orphaned, &s.SavePath,
+		&planJSON, &planDigest, &s.CreatedAt, &s.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+
+	s.DetectedBase = detectedBase.String
+	s.CustomPattern = customPattern.String
+	s.PosterURL = posterURL.String
+	s.PlanJSON = planJSON.String
+	s.PlanDigest = planDigest.String
+
+	if err := unmarshalOptionalStringSlice("detected_parts for serial", partsJSON, &s.DetectedParts); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (r *Repository) GetSerialByHash(ctx context.Context, hash string) (*domain.Serial, error) {
+	query := `SELECT ` + serialSelectColumns + ` FROM serial WHERE torrent_hash = ?`
+	s, err := scanSerialRow(r.store.QueryRowContext(ctx, query, hash))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("serial not found for hash %s: %w", hash, err)
 		}
 		return nil, fmt.Errorf("failed to fetch serial by hash: %w", err)
 	}
-
-	if err := json.Unmarshal([]byte(partsJSON), &s.DetectedParts); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal detected_parts for serial: %w", err)
-	}
-
-	return &s, nil
+	return s, nil
 }
 
 func (r *Repository) FindSerialByPath(ctx context.Context, savePath string) (*domain.Serial, error) {
-	query := `SELECT id, torrent_hash, title, detected_base, custom_pattern, 
-	                 detected_parts, poster_url, mode, applied, orphaned, save_path, 
-	                 created_at, updated_at 
-	          FROM serial WHERE save_path = ? AND orphaned = 0`
-
-	var s domain.Serial
-	var partsJSON string
-
-	err := r.store.QueryRowContext(ctx, query, savePath).Scan(
-		&s.ID, &s.TorrentHash, &s.Title, &s.DetectedBase, &s.CustomPattern,
-		&partsJSON, &s.PosterURL, &s.Mode, &s.Applied, &s.Orphaned, &s.SavePath,
-		&s.CreatedAt, &s.UpdatedAt,
-	)
+	query := `SELECT ` + serialSelectColumns + ` FROM serial WHERE save_path = ? AND orphaned = 0`
+	s, err := scanSerialRow(r.store.QueryRowContext(ctx, query, savePath))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil // Перезагрузки нет, это чистый импорт
 		}
 		return nil, fmt.Errorf("failed to find serial by path: %w", err)
 	}
-
-	if err := json.Unmarshal([]byte(partsJSON), &s.DetectedParts); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal parts on find serial: %w", err)
-	}
-
-	return &s, nil
+	return s, nil
 }
 
 func (r *Repository) SaveSerial(ctx context.Context, s *domain.Serial) error {
-	partsBytes, err := json.Marshal(s.DetectedParts)
+	partsJSON, err := marshalStringSlice("detected_parts for serial", s.DetectedParts)
 	if err != nil {
-		return fmt.Errorf("failed to marshal detected_parts for serial: %w", err)
+		return err
 	}
 
 	query := `INSERT INTO serial (
-		id, torrent_hash, title, detected_base, custom_pattern, 
-		detected_parts, poster_url, mode, applied, orphaned, save_path, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		id, torrent_hash, title, detected_base, custom_pattern,
+		detected_parts, poster_url, mode, applied, orphaned, save_path,
+		plan_json, plan_digest, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 	ON CONFLICT(torrent_hash) DO UPDATE SET
 		title = excluded.title,
 		detected_base = excluded.detected_base,
@@ -106,11 +103,14 @@ func (r *Repository) SaveSerial(ctx context.Context, s *domain.Serial) error {
 		applied = excluded.applied,
 		orphaned = excluded.orphaned,
 		save_path = excluded.save_path,
+		plan_json = excluded.plan_json,
+		plan_digest = excluded.plan_digest,
 		updated_at = CURRENT_TIMESTAMP`
 
 	_, err = r.store.ExecContext(ctx, query,
 		s.ID, s.TorrentHash, s.Title, s.DetectedBase, s.CustomPattern,
-		string(partsBytes), s.PosterURL, s.Mode, s.Applied, s.Orphaned, s.SavePath,
+		partsJSON, s.PosterURL, s.Mode, s.Applied, s.Orphaned, s.SavePath,
+		s.PlanJSON, s.PlanDigest,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert serial: %w", err)
@@ -121,85 +121,89 @@ func (r *Repository) SaveSerial(ctx context.Context, s *domain.Serial) error {
 
 // --- Реализация для Кино (Kino) ---
 
-func (r *Repository) GetKinoByHash(ctx context.Context, hash string) (*domain.Kino, error) {
-	query := `SELECT id, torrent_hash, title, year, detected_base, detected_parts, 
-	                 poster_url, mode, applied, orphaned, save_path, created_at, updated_at 
-	          FROM kino WHERE torrent_hash = ?`
+const kinoSelectColumns = `id, torrent_hash, title, year, detected_base, detected_parts,
+	custom_pattern, poster_url, mode, applied, orphaned, save_path,
+	plan_json, plan_digest, created_at, updated_at`
 
+func scanKinoRow(row rowScanner) (*domain.Kino, error) {
 	var k domain.Kino
-	var partsJSON string
+	var year, detectedBase, partsJSON, customPattern, posterURL, planJSON, planDigest sql.NullString
 
-	err := r.store.QueryRowContext(ctx, query, hash).Scan(
-		&k.ID, &k.TorrentHash, &k.Title, &k.Year, &k.DetectedBase, &partsJSON,
-		&k.PosterURL, &k.Mode, &k.Applied, &k.Orphaned, &k.SavePath,
-		&k.CreatedAt, &k.UpdatedAt,
-	)
+	if err := row.Scan(
+		&k.ID, &k.TorrentHash, &k.Title, &year, &detectedBase, &partsJSON,
+		&customPattern, &posterURL, &k.Mode, &k.Applied, &k.Orphaned, &k.SavePath,
+		&planJSON, &planDigest, &k.CreatedAt, &k.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+
+	k.Year = year.String
+	k.DetectedBase = detectedBase.String
+	k.CustomPattern = customPattern.String
+	k.PosterURL = posterURL.String
+	k.PlanJSON = planJSON.String
+	k.PlanDigest = planDigest.String
+
+	if err := unmarshalOptionalStringSlice("detected_parts for kino", partsJSON, &k.DetectedParts); err != nil {
+		return nil, err
+	}
+	return &k, nil
+}
+
+func (r *Repository) GetKinoByHash(ctx context.Context, hash string) (*domain.Kino, error) {
+	query := `SELECT ` + kinoSelectColumns + ` FROM kino WHERE torrent_hash = ?`
+	k, err := scanKinoRow(r.store.QueryRowContext(ctx, query, hash))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("kino not found for hash %s: %w", hash, err)
 		}
 		return nil, fmt.Errorf("failed to fetch kino by hash: %w", err)
 	}
-
-	if err := json.Unmarshal([]byte(partsJSON), &k.DetectedParts); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal detected_parts for kino: %w", err)
-	}
-
-	return &k, nil
+	return k, nil
 }
 
 func (r *Repository) FindKinoByPath(ctx context.Context, savePath string) (*domain.Kino, error) {
-	query := `SELECT id, torrent_hash, title, year, detected_base, detected_parts, 
-	                 poster_url, mode, applied, orphaned, save_path, created_at, updated_at 
-	          FROM kino WHERE save_path = ? AND orphaned = 0`
-
-	var k domain.Kino
-	var partsJSON string
-
-	err := r.store.QueryRowContext(ctx, query, savePath).Scan(
-		&k.ID, &k.TorrentHash, &k.Title, &k.Year, &k.DetectedBase, &partsJSON,
-		&k.PosterURL, &k.Mode, &k.Applied, &k.Orphaned, &k.SavePath,
-		&k.CreatedAt, &k.UpdatedAt,
-	)
+	query := `SELECT ` + kinoSelectColumns + ` FROM kino WHERE save_path = ? AND orphaned = 0`
+	k, err := scanKinoRow(r.store.QueryRowContext(ctx, query, savePath))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to find kino by path: %w", err)
 	}
-
-	if err := json.Unmarshal([]byte(partsJSON), &k.DetectedParts); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal parts on find kino: %w", err)
-	}
-
-	return &k, nil
+	return k, nil
 }
 
 func (r *Repository) SaveKino(ctx context.Context, k *domain.Kino) error {
-	partsBytes, err := json.Marshal(k.DetectedParts)
+	partsJSON, err := marshalStringSlice("detected_parts for kino", k.DetectedParts)
 	if err != nil {
-		return fmt.Errorf("failed to marshal detected_parts for kino: %w", err)
+		return err
 	}
 
 	query := `INSERT INTO kino (
-		id, torrent_hash, title, year, detected_base, detected_parts, 
-		poster_url, mode, applied, orphaned, save_path, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		id, torrent_hash, title, year, detected_base, detected_parts,
+		custom_pattern, poster_url, mode, applied, orphaned, save_path,
+		plan_json, plan_digest, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 	ON CONFLICT(torrent_hash) DO UPDATE SET
 		title = excluded.title,
 		year = excluded.year,
 		detected_base = excluded.detected_base,
 		detected_parts = excluded.detected_parts,
+		custom_pattern = excluded.custom_pattern,
 		poster_url = excluded.poster_url,
 		mode = excluded.mode,
 		applied = excluded.applied,
 		orphaned = excluded.orphaned,
 		save_path = excluded.save_path,
+		plan_json = excluded.plan_json,
+		plan_digest = excluded.plan_digest,
 		updated_at = CURRENT_TIMESTAMP`
 
 	_, err = r.store.ExecContext(ctx, query,
-		k.ID, k.TorrentHash, k.Title, k.Year, k.DetectedBase, string(partsBytes),
-		k.PosterURL, k.Mode, k.Applied, k.Orphaned, k.SavePath,
+		k.ID, k.TorrentHash, k.Title, k.Year, k.DetectedBase, partsJSON,
+		k.CustomPattern, k.PosterURL, k.Mode, k.Applied, k.Orphaned, k.SavePath,
+		k.PlanJSON, k.PlanDigest,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert kino: %w", err)
@@ -216,16 +220,16 @@ type rowScanner interface {
 
 const animeSelectColumns = `id, torrent_hash, title, season, detected_base, detected_parts,
 	strategy, mode, processing_status, processing_error, applied, orphaned, save_path,
-	target_path, voice_groups_json, subtitle_groups_json, custom_pattern, plan_json, created_at, updated_at`
+	target_path, voice_groups_json, subtitle_groups_json, custom_pattern, plan_json, plan_digest, created_at, updated_at`
 
 func scanAnimeRow(row rowScanner) (*domain.Anime, error) {
 	var a domain.Anime
-	var detectedBase, partsJSON, targetPath, voiceJSON, subtitleJSON, customPattern, planJSON sql.NullString
+	var detectedBase, partsJSON, targetPath, voiceJSON, subtitleJSON, customPattern, planJSON, planDigest sql.NullString
 
 	if err := row.Scan(
 		&a.ID, &a.TorrentHash, &a.Title, &a.Season, &detectedBase, &partsJSON,
 		&a.Strategy, &a.Mode, &a.ProcessingStatus, &a.ProcessingError, &a.Applied, &a.Orphaned, &a.SavePath,
-		&targetPath, &voiceJSON, &subtitleJSON, &customPattern, &planJSON, &a.CreatedAt, &a.UpdatedAt,
+		&targetPath, &voiceJSON, &subtitleJSON, &customPattern, &planJSON, &planDigest, &a.CreatedAt, &a.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -234,14 +238,15 @@ func scanAnimeRow(row rowScanner) (*domain.Anime, error) {
 	a.TargetPath = targetPath.String
 	a.CustomPattern = customPattern.String
 	a.PlanJSON = planJSON.String
+	a.PlanDigest = planDigest.String
 
-	if err := unmarshalOptionalStringSlice("detected_parts", partsJSON, &a.DetectedParts); err != nil {
+	if err := unmarshalOptionalStringSlice("detected_parts for anime", partsJSON, &a.DetectedParts); err != nil {
 		return nil, err
 	}
-	if err := unmarshalOptionalStringSlice("voice_groups_json", voiceJSON, &a.VoiceGroups); err != nil {
+	if err := unmarshalOptionalStringSlice("voice_groups_json for anime", voiceJSON, &a.VoiceGroups); err != nil {
 		return nil, err
 	}
-	if err := unmarshalOptionalStringSlice("subtitle_groups_json", subtitleJSON, &a.SubtitleGroups); err != nil {
+	if err := unmarshalOptionalStringSlice("subtitle_groups_json for anime", subtitleJSON, &a.SubtitleGroups); err != nil {
 		return nil, err
 	}
 	return &a, nil
@@ -252,7 +257,7 @@ func unmarshalOptionalStringSlice(column string, raw sql.NullString, dest *[]str
 		return nil
 	}
 	if err := json.Unmarshal([]byte(raw.String), dest); err != nil {
-		return fmt.Errorf("failed to unmarshal %s for anime: %w", column, err)
+		return fmt.Errorf("failed to unmarshal %s: %w", column, err)
 	}
 	return nil
 }
@@ -309,8 +314,8 @@ func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
 	query := `INSERT INTO anime (
 		id, torrent_hash, title, season, detected_base, detected_parts,
 		strategy, mode, processing_status, processing_error, applied, orphaned, save_path,
-		target_path, voice_groups_json, subtitle_groups_json, custom_pattern, plan_json, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		target_path, voice_groups_json, subtitle_groups_json, custom_pattern, plan_json, plan_digest, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 	ON CONFLICT(torrent_hash) DO UPDATE SET
 		title = excluded.title,
 		season = excluded.season,
@@ -328,12 +333,13 @@ func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
 		subtitle_groups_json = excluded.subtitle_groups_json,
 		custom_pattern = excluded.custom_pattern,
 		plan_json = excluded.plan_json,
+		plan_digest = excluded.plan_digest,
 		updated_at = CURRENT_TIMESTAMP`
 
 	_, err = r.store.ExecContext(ctx, query,
 		a.ID, a.TorrentHash, a.Title, a.Season, a.DetectedBase, partsJSON,
 		a.Strategy, a.Mode, a.ProcessingStatus, a.ProcessingError, a.Applied, a.Orphaned, a.SavePath,
-		a.TargetPath, voiceJSON, subtitleJSON, a.CustomPattern, a.PlanJSON,
+		a.TargetPath, voiceJSON, subtitleJSON, a.CustomPattern, a.PlanJSON, a.PlanDigest,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert anime: %w", err)

@@ -992,3 +992,260 @@ func listExternalArtifactsForTest(t *testing.T, repo *Repository, contentType do
 	require.NoError(t, rows.Err())
 	return out
 }
+
+func TestNewInitializesPlanAndDigestColumns(t *testing.T) {
+	store, err := New(t.TempDir(), slog.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := t.Context()
+
+	readCols := func(table string) map[string]bool {
+		t.Helper()
+		rows, qErr := store.QueryContext(ctx, "PRAGMA table_info("+table+")")
+		require.NoError(t, qErr)
+		defer func() { _ = rows.Close() }()
+
+		cols := make(map[string]bool)
+		for rows.Next() {
+			var cid, notNull, pk int
+			var name, colType string
+			var dflt sql.NullString
+			require.NoError(t, rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk))
+			cols[name] = true
+		}
+		require.NoError(t, rows.Err())
+		return cols
+	}
+
+	kinoCols := readCols("kino")
+	for _, col := range []string{"custom_pattern", "plan_json", "plan_digest"} {
+		require.True(t, kinoCols[col], "missing column %s in kino", col)
+	}
+
+	serialCols := readCols("serial")
+	for _, col := range []string{"plan_json", "plan_digest"} {
+		require.True(t, serialCols[col], "missing column %s in serial", col)
+	}
+
+	animeCols := readCols("anime")
+	require.True(t, animeCols["plan_digest"], "missing column plan_digest in anime")
+
+	_, err = store.ExecContext(ctx, `INSERT INTO kino (id, torrent_hash, title, mode, save_path)
+		VALUES ('k-def', 'hk-def', 'Default Kino', 'auto', '/dl/k-def')`)
+	require.NoError(t, err)
+
+	var kCustom, kPlan, kDigest string
+	err = store.QueryRowContext(ctx,
+		`SELECT custom_pattern, plan_json, plan_digest FROM kino WHERE torrent_hash = 'hk-def'`,
+	).Scan(&kCustom, &kPlan, &kDigest)
+	require.NoError(t, err)
+	require.Empty(t, kCustom)
+	require.Empty(t, kPlan)
+	require.Empty(t, kDigest)
+
+	_, err = store.ExecContext(ctx, `INSERT INTO serial (id, torrent_hash, title, mode, save_path)
+		VALUES ('s-def', 'hs-def', 'Default Serial', 'auto', '/dl/s-def')`)
+	require.NoError(t, err)
+
+	var sPlan, sDigest string
+	err = store.QueryRowContext(ctx,
+		`SELECT plan_json, plan_digest FROM serial WHERE torrent_hash = 'hs-def'`,
+	).Scan(&sPlan, &sDigest)
+	require.NoError(t, err)
+	require.Empty(t, sPlan)
+	require.Empty(t, sDigest)
+
+	_, err = store.ExecContext(ctx, `INSERT INTO anime (id, torrent_hash, title, strategy, mode, save_path)
+		VALUES ('a-def2', 'ha-def2', 'Default Anime', 'flat_rename', 'auto', '/dl/a-def2')`)
+	require.NoError(t, err)
+
+	var aDigest string
+	err = store.QueryRowContext(ctx,
+		`SELECT plan_digest FROM anime WHERE torrent_hash = 'ha-def2'`,
+	).Scan(&aDigest)
+	require.NoError(t, err)
+	require.Empty(t, aDigest)
+}
+
+func TestRepositoryKinoPlanDigestRoundTripAndNullScan(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	want := &domain.Kino{
+		ID:            "k-1",
+		TorrentHash:   "hk-1",
+		Title:         "Blade Runner",
+		Year:          "1982",
+		DetectedBase:  "Blade.Runner.1982",
+		DetectedParts: []string{"1080p", "BluRay"},
+		CustomPattern: `(?P<title>.+)\.(?P<year>\d{4})`,
+		PosterURL:     "https://example.com/br.jpg",
+		Mode:          "manual",
+		Applied:       true,
+		SavePath:      "/media/movies/blade-runner",
+		PlanJSON:      `{"title":"Blade Runner","year":"1982"}`,
+		PlanDigest:    "sha256:kino-v1",
+	}
+	require.NoError(t, repo.SaveKino(ctx, want))
+
+	gotByHash, err := repo.GetKinoByHash(ctx, want.TorrentHash)
+	require.NoError(t, err)
+	require.Equal(t, want.CustomPattern, gotByHash.CustomPattern)
+	require.Equal(t, want.PlanJSON, gotByHash.PlanJSON)
+	require.Equal(t, want.PlanDigest, gotByHash.PlanDigest)
+	require.Equal(t, want.DetectedParts, gotByHash.DetectedParts)
+
+	gotByPath, err := repo.FindKinoByPath(ctx, want.SavePath)
+	require.NoError(t, err)
+	require.NotNil(t, gotByPath)
+	require.Equal(t, want.CustomPattern, gotByPath.CustomPattern)
+	require.Equal(t, want.PlanJSON, gotByPath.PlanJSON)
+	require.Equal(t, want.PlanDigest, gotByPath.PlanDigest)
+
+	want.CustomPattern = `(?P<title>.+)`
+	want.PlanJSON = `{"title":"Blade Runner","year":"1982","v":2}`
+	want.PlanDigest = "sha256:kino-v2"
+	require.NoError(t, repo.SaveKino(ctx, want))
+
+	updated, err := repo.GetKinoByHash(ctx, want.TorrentHash)
+	require.NoError(t, err)
+	require.Equal(t, want.CustomPattern, updated.CustomPattern)
+	require.Equal(t, want.PlanJSON, updated.PlanJSON)
+	require.Equal(t, want.PlanDigest, updated.PlanDigest)
+
+	_, err = repo.store.ExecContext(ctx, `INSERT INTO kino (
+		id, torrent_hash, title, year, detected_base, detected_parts, poster_url, mode, save_path
+	) VALUES ('k-null', 'hk-null', 'Null Kino', NULL, NULL, NULL, NULL, 'auto', '/dl/k-null')`)
+	require.NoError(t, err)
+
+	nullRow, err := repo.GetKinoByHash(ctx, "hk-null")
+	require.NoError(t, err)
+	require.Empty(t, nullRow.Year)
+	require.Empty(t, nullRow.DetectedBase)
+	require.Empty(t, nullRow.DetectedParts)
+	require.Empty(t, nullRow.PosterURL)
+	require.Empty(t, nullRow.CustomPattern)
+	require.Empty(t, nullRow.PlanJSON)
+	require.Empty(t, nullRow.PlanDigest)
+
+	nullByPath, err := repo.FindKinoByPath(ctx, "/dl/k-null")
+	require.NoError(t, err)
+	require.NotNil(t, nullByPath)
+	require.Empty(t, nullByPath.Year)
+	require.Empty(t, nullByPath.DetectedParts)
+
+	_, err = repo.store.ExecContext(ctx, `UPDATE kino SET detected_parts = '{bad' WHERE torrent_hash = 'hk-null'`)
+	require.NoError(t, err)
+	_, err = repo.GetKinoByHash(ctx, "hk-null")
+	require.Error(t, err)
+}
+
+func TestRepositorySerialPlanDigestRoundTripAndNullScan(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	want := &domain.Serial{
+		ID:            "s-1",
+		TorrentHash:   "hs-1",
+		Title:         "Andor",
+		DetectedBase:  "Andor S01E",
+		DetectedParts: []string{"01", "02"},
+		CustomPattern: `S\d+E(?P<ep>\d+)`,
+		PosterURL:     "https://example.com/andor.jpg",
+		Mode:          "manual",
+		Applied:       true,
+		SavePath:      "/media/series/andor",
+		PlanJSON:      `{"title":"Andor","season":"01"}`,
+		PlanDigest:    "sha256:serial-v1",
+	}
+	require.NoError(t, repo.SaveSerial(ctx, want))
+
+	gotByHash, err := repo.GetSerialByHash(ctx, want.TorrentHash)
+	require.NoError(t, err)
+	require.Equal(t, want.CustomPattern, gotByHash.CustomPattern)
+	require.Equal(t, want.PlanJSON, gotByHash.PlanJSON)
+	require.Equal(t, want.PlanDigest, gotByHash.PlanDigest)
+	require.Equal(t, want.DetectedParts, gotByHash.DetectedParts)
+
+	gotByPath, err := repo.FindSerialByPath(ctx, want.SavePath)
+	require.NoError(t, err)
+	require.NotNil(t, gotByPath)
+	require.Equal(t, want.PlanJSON, gotByPath.PlanJSON)
+	require.Equal(t, want.PlanDigest, gotByPath.PlanDigest)
+
+	want.PlanJSON = `{"title":"Andor","season":"02"}`
+	want.PlanDigest = "sha256:serial-v2"
+	require.NoError(t, repo.SaveSerial(ctx, want))
+
+	updated, err := repo.GetSerialByHash(ctx, want.TorrentHash)
+	require.NoError(t, err)
+	require.Equal(t, want.PlanJSON, updated.PlanJSON)
+	require.Equal(t, want.PlanDigest, updated.PlanDigest)
+
+	_, err = repo.store.ExecContext(ctx, `INSERT INTO serial (
+		id, torrent_hash, title, detected_base, detected_parts, custom_pattern, poster_url, mode, save_path
+	) VALUES ('s-null', 'hs-null', 'Null Serial', NULL, NULL, NULL, NULL, 'auto', '/dl/s-null')`)
+	require.NoError(t, err)
+
+	nullRow, err := repo.GetSerialByHash(ctx, "hs-null")
+	require.NoError(t, err)
+	require.Empty(t, nullRow.DetectedBase)
+	require.Empty(t, nullRow.DetectedParts)
+	require.Empty(t, nullRow.CustomPattern)
+	require.Empty(t, nullRow.PosterURL)
+	require.Empty(t, nullRow.PlanJSON)
+	require.Empty(t, nullRow.PlanDigest)
+
+	nullByPath, err := repo.FindSerialByPath(ctx, "/dl/s-null")
+	require.NoError(t, err)
+	require.NotNil(t, nullByPath)
+	require.Empty(t, nullByPath.CustomPattern)
+	require.Empty(t, nullByPath.DetectedParts)
+
+	_, err = repo.store.ExecContext(ctx, `UPDATE serial SET detected_parts = '{bad' WHERE torrent_hash = 'hs-null'`)
+	require.NoError(t, err)
+	_, err = repo.GetSerialByHash(ctx, "hs-null")
+	require.Error(t, err)
+}
+
+func TestRepositoryAnimePlanDigestRoundTrip(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	want := &domain.Anime{
+		ID:               "a-digest",
+		TorrentHash:      "ha-digest",
+		Title:            "Dungeon Meshi",
+		Season:           1,
+		DetectedBase:     "Dungeon Meshi - ",
+		DetectedParts:    []string{"01", "02"},
+		Strategy:         string(domain.StrategyRemux),
+		Mode:             "auto",
+		ProcessingStatus: string(domain.StatusFailed),
+		SavePath:         "/dl/meshi",
+		TargetPath:       "/media/meshi",
+		PlanJSON:         `{"title":"Dungeon Meshi"}`,
+		PlanDigest:       "sha256:anime-v1",
+	}
+	require.NoError(t, repo.SaveAnime(ctx, want))
+
+	gotByHash, err := repo.GetAnimeByHash(ctx, want.TorrentHash)
+	require.NoError(t, err)
+	require.Equal(t, want.PlanJSON, gotByHash.PlanJSON)
+	require.Equal(t, want.PlanDigest, gotByHash.PlanDigest)
+
+	gotByPath, err := repo.FindAnimeByPath(ctx, want.SavePath)
+	require.NoError(t, err)
+	require.NotNil(t, gotByPath)
+	require.Equal(t, want.PlanDigest, gotByPath.PlanDigest)
+
+	want.PlanJSON = `{"title":"Dungeon Meshi","v":2}`
+	want.PlanDigest = "sha256:anime-v2"
+	require.NoError(t, repo.SaveAnime(ctx, want))
+
+	updated, err := repo.GetAnimeByHash(ctx, want.TorrentHash)
+	require.NoError(t, err)
+	require.Equal(t, want.PlanJSON, updated.PlanJSON)
+	require.Equal(t, want.PlanDigest, updated.PlanDigest)
+}
