@@ -135,6 +135,7 @@ type AnimeEnrichmentPlan struct {
 	Title                     string
 	SeasonCode                string
 	DefaultStrategy           AnimeStrategy
+	SelectedStrategy          AnimeStrategy
 	MatchedPattern            string
 	FirstTargetName           string
 	LastTargetName            string
@@ -151,6 +152,17 @@ type AnimeEnrichmentPlan struct {
 	MissingEpisodes           []int
 	Episodes                  []AnimeEpisodePlan
 	SkippedFiles              []string
+}
+
+// EffectiveStrategy возвращает явно выбранную пользователем стратегию либо стратегию по умолчанию плана.
+func (p *AnimeEnrichmentPlan) EffectiveStrategy() AnimeStrategy {
+	if p == nil {
+		return ""
+	}
+	if p.SelectedStrategy != "" {
+		return p.SelectedStrategy
+	}
+	return p.DefaultStrategy
 }
 
 // AnimeCompletedEpisodeRecord хранит параметры ранее завершённого эпизода из контрольной точки переупаковки.

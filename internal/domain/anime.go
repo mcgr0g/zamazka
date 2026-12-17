@@ -16,7 +16,7 @@ func (s AnimeStrategy) String() string {
 type AnimeProcessingStatus string
 
 const (
-	StatusPending    AnimeProcessingStatus = "pending"
+	StatusIdle       AnimeProcessingStatus = "idle"
 	StatusProcessing AnimeProcessingStatus = "processing"
 	StatusCompleted  AnimeProcessingStatus = "completed"
 	StatusFailed     AnimeProcessingStatus = "failed"

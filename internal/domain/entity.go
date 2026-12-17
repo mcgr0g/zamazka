@@ -50,8 +50,31 @@ type Anime struct {
 	Orphaned         bool
 	SavePath         string
 	TargetPath       string // Путь к готовой медиатеке
-	VoicePreference  string // Пресет любимой озвучки
-	SubsPreference   string // Пресет любимых субтитров
+	VoiceGroups      []string
+	SubtitleGroups   []string
+	CustomPattern    string
+	PlanJSON         string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+}
+
+// ExternalArtifactKind описывает тип внешнего файла или артефакта диска, созданного вне qBittorrent.
+type ExternalArtifactKind string
+
+const (
+	ArtifactRemuxEpisode ExternalArtifactKind = "remux_episode"
+	ArtifactRemuxPoster  ExternalArtifactKind = "remux_poster"
+	ArtifactRemuxExtra   ExternalArtifactKind = "remux_extra"
+	ArtifactIgnoreFile   ExternalArtifactKind = "ignore_file"
+	ArtifactPosterFile   ExternalArtifactKind = "poster_file"
+	ArtifactNFOFile      ExternalArtifactKind = "nfo_file"
+)
+
+// ExternalArtifact описывает запись реестра внешнего файла диска, связанного с обработкой раздачи.
+type ExternalArtifact struct {
+	ContentType DownloadCategory
+	TorrentHash string
+	Kind        ExternalArtifactKind
+	FilePath    string
+	SourcePath  string
 }
