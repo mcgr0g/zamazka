@@ -2,29 +2,27 @@
 
 ## Статус
 
-`proposed`
+`accepted` — реализовано в рабочем контуре приложения (`internal/domain`, `movieanalysis`, `seriesanalysis`, `animeanalysis`, `applyprocessing`, `animeprocessing`, `internal/infra/db`, `internal/web`, `cmd/zamazka`).
 
 ## Контекст
 
-Принято продуктовое правило: применение обогащения всегда выполняется по подтверждённому результату анализа. Однако в текущей реализации `internal/usecase/processor` метод `ProcessTorrentAnalysis` возвращает DTO, а `processStandardPipeline` и `processAnimePipeline` заново читают список файлов из qBittorrent и строят действия из `ApplyFixesRequest`. Поэтому подтверждённый пользователем набор операций не связан с неизменяемым снимком входа, а безопасная граница фаз (требуемая в [apply-processing](../../specs/apply-processing/requirements.md)) в коде не обеспечена.
+Принято продуктовое правило: применение обогащения всегда выполняется по подтверждённому результату анализа. В исходном прототипе `internal/usecase/processor` метод `ProcessTorrentAnalysis` возвращал DTO без снимка входа, а `processStandardPipeline` и `processAnimePipeline` заново читали список файлов из qBittorrent и строили действия из `ApplyFixesRequest`, из-за чего подтверждённый пользователем набор операций не был связан с неизменяемым снимком входа.
 
 ## Решение
 
-Ввести явную границу `InputSnapshot` → `AnalysisResult` → `ProcessingPlan` → `Apply` (см. [contracts/analysis-and-plan.md](../contracts/analysis-and-plan.md)):
+Введена явная граница `InputSnapshot` → `AnalysisResult` → `ProcessingPlan` → `Apply` (см. [contracts/analysis-and-plan.md](../contracts/analysis-and-plan.md)):
 
-- `InputSnapshot` и `ProcessingPlan` должны быть версионируемыми;
-- перед первым побочным эффектом `Apply` пересчитывает отпечаток текущей загрузки в qBittorrent и сравнивает его с отпечатком в `InputSnapshot`;
-- несовпадение отпечатка останавливает применение без изменений внешних систем и требует повторного анализа;
-- режим `DryRun` строит и показывает тот же `ProcessingPlan`, не выполняя побочных эффектов в qBittorrent, файловой системе и истории.
+- версионированный `InputSnapshot` (`InputSnapshotVersion = 1`) и криптографический отпечаток `ComputeFilesFingerprint` (SHA-256 по версии, хешу и канонически отсортированным парам `(NormalizedPath, Size)`) вычисляются на фазе анализа (`movieanalysis`, `seriesanalysis`, `animeanalysis`) и включаются в `MovieRenamePlan`, `SeriesRenamePlan` и `AnimeEnrichmentPlan`;
+- единый прикладной шлюз `internal/usecase/applyprocessing` перед первым побочным эффектом проверяет валидность плана/снимка и сверяет `ComputeFilesFingerprint` с актуальными файлами загрузки в qBittorrent при применении фильмов, сериалов, аниме (вне `DryRun`) и при прямом повторе переупаковки (`RetryAnimeRemux`, вместе со сверкой `ComputePlanDigest` по сохранённому `plan_json`);
+- несовпадение отпечатка останавливает применение без изменений внешних систем (`ErrApplySnapshotMismatch`, HTTP `409`) и предлагает пользователю повторить анализ;
+- режим `DryRun` использует тот же подтверждённый план, показывает планируемые операции пользователю (с сохранением `snapshot_json`/`plan_json` для финального подтверждения) и пишет структурный JSON-лог через `log/slog` без побочных эффектов в qBittorrent, файловой системе и истории;
+- частичные сбои и отказ сохранения истории после успешных операций в qBittorrent оформляются через `*domain.ApplyPartialError` и `ErrApplyHistorySaveFailed`.
 
-## Открытые проектные решения
+## Примечания по реализации
 
-- формат и сериализация версионированного `InputSnapshot` и `ProcessingPlan`;
-- алгоритм канонического представления списка файлов и расчёта отпечатка;
-- политика отображения, фиксации и восстановления (`retry`) при частичном выполнении плана.
-
-Эти решения имеют статус `proposed` и должны быть уточнены в `design.md` до изменения кода. Они не являются открытыми вопросами владельцу продукта.
+- Утверждённые проектные решения по формату `InputSnapshot`, расчёту отпечатка, контрольной сумме плана `PlanDigest` (в таблицах `kino`, `serial`, `anime`), переносу подтверждённых планов через серверные формы Web UI (`apply_result.html` и `anime_result.html`) и делегированию сложных аниме в `animeprocessing` зафиксированы в `docs/specs/apply-processing/design.md` и `docs/system/data-model.md`.
+- Устаревший пакет `internal/usecase/processor` не используется в `cmd/zamazka` и сохранён временно вне рабочего контура.
 
 ## Последствия
 
-Пользователь получает подтверждаемую границу между анализом и применением; исчезает молчаливое повторное толкование списка файлов после подтверждения. Потребуются новые доменные структуры, механизм хранения или передачи плана между запросами Web UI и явная обработка частичных сбоев.
+Пользователь получает подтверждаемую границу между анализом и применением для фильмов, сериалов и аниме; исключено молчаливое пересчитывание состава файлов после подтверждения и обеспечены прозрачные отчёты при частичных сбоях и безопасный прямой повтор переупаковки.

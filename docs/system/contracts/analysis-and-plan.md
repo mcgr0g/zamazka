@@ -2,31 +2,29 @@
 
 ## Статус
 
-Целевая граница между анализом и применением имеет статус `proposed` (см. [ADR-001](../decisions/ADR-001-analysis-processing-boundary.md)). Текущий DTO-контракт в `internal/usecase/processor` требует доработки до соответствия этой границе.
+Граница между анализом и применением по [ADR-001](../decisions/ADR-001-analysis-processing-boundary.md) **принята и реализована** в рабочем контуре приложения (`internal/domain`, `movieanalysis`, `seriesanalysis`, `animeanalysis`, `applyprocessing`, `animeprocessing`, `internal/infra/db`, `internal/web` и `cmd/zamazka`). Устаревший пакет `internal/usecase/processor` не обновлялся и не используется при сборке приложения.
 
-## Целевая модель
+## Контракт фаз
 
 Граница фаз строится вокруг неизменяемого снимка входа и подтверждаемого плана:
 
-1. **`InputSnapshot`** фиксирует хеш загрузки, полный канонически отсортированный список файлов, нормализованные пути, классифицированные типы файлов, а также версии парсера и конфигурации, действовавшие при анализе.
-2. **`AnalysisResult`** строится исключительно из `InputSnapshot` и содержит распознанные сведения, предупреждения и диагностику без побочных эффектов в qBittorrent, на диске и в истории (см. [movie-analysis](../../specs/movie-analysis/requirements.md), [series-analysis](../../specs/series-analysis/requirements.md), [anime-analysis](../../specs/anime-analysis/requirements.md)).
-3. **`ProcessingPlan`** фиксирует ровно тот набор операций переименования, смены категории, тегирования, создания `.ignore` или переупаковки, который пользователь проверил и подтвердил.
-4. **`Apply`** принимает подтверждённый `ProcessingPlan` ([apply-processing](../../specs/apply-processing/requirements.md)).
+1. **`InputSnapshot` (`internal/domain/snapshot.go`)**: версионированная структура (`InputSnapshotVersion = 1`) фиксирует хеш загрузки (`TorrentHash`), канонически нормализованный (`NormalizeSnapshotPath`) и отсортированный по `(Path, Size, Kind)` список файлов (`[]InputSnapshotFile`), версии парсера и конфигурации (`ParserVersion`, `ConfigVersion`) и криптографический отпечаток `FilesFingerprint` (`ComputeFilesFingerprint` — SHA-256 с length-prefixed полями по версии, хешу и отсортированным парам `(NormalizedPath, Size)`).
+2. **`AnalysisResult` (`movieanalysis`, `seriesanalysis`, `animeanalysis`)**: строится без побочных эффектов в qBittorrent, на диске и в истории и при наличии доступного плана включает `InputSnapshot` и метаданные для истории.
+3. **Подтверждаемый план (`MovieRenamePlan`, `SeriesRenamePlan`, `AnimeEnrichmentPlan`)**: фиксирует ровно тот набор операций переименования, смены категории, исключённых элементов, тегирования или переупаковки, который пользователь проверил и подтвердил; передаётся через HTML-формы Web UI (`snapshot_json` для фильмов и сериалов, `plan_json` для аниме) без повторного анализа при применении.
+4. **Применение (`internal/usecase/applyprocessing`)**: единый шлюз (`ApplyMovie`, `ApplySeries`, `ApplyAnime`, `RetryAnimeRemux`), проверяющий валидность плана и снимка (`ValidateInputSnapshot`) и сверяющий `ComputeFilesFingerprint` по актуальному списку файлов из qBittorrent до первого побочного эффекта:
+   - при расхождении отпечатка (`ErrApplySnapshotMismatch`, HTTP `409`), отсутствии загрузки (`ErrApplyDownloadNotFound`, HTTP `404`) или недоступности qBittorrent (`ErrApplyQBittorrentUnavailable`, HTTP `503`) применение останавливается до любых изменений qBittorrent, диска и истории и предлагает повторить анализ;
+   - при совпадении отпечатка фильмы и сериалы выполняют строго подтверждённые переименования, перевод категории (с ожиданием переноса при `AutoTMM`) и сохранение в SQLite (`plan_json`, `plan_digest`, `custom_pattern`, `save_path`), а сложные аниме делегируются в `animeprocessing.Service`;
+   - при сбое на любом внешнем шаге или ошибке сохранения истории после успешных операций в qBittorrent возвращается структурированный `*domain.ApplyPartialError` с фактически выполненными и оставшимися шагами (`ErrApplyHistorySaveFailed` при отказе БД после внешних изменений).
+5. **Прямой повтор (`RetryAnimeRemux`)**: загружает `Anime` из SQLite, сверяет `PlanDigest` (`ComputePlanDigest(plan_json)`) и валидность `InputSnapshot`, проверяет актуальный отпечаток файлов загрузки в qBittorrent и только при полном совпадении передаёт продолжение переупаковки в `animeprocessing.Service.RetryAnimeRemux`.
 
-До выполнения первого побочного эффекта `Apply` пересчитывает отпечаток текущей загрузки в qBittorrent и сравнивает его с отпечатком в `InputSnapshot`. Несовпадение останавливает применение и требует повторного анализа.
+Режим **`DryRun`** формирует точный перечень операций подтверждённого плана, показывает его пользователю (со скрытыми полями для перехода к реальному подтверждению с тем же `InputSnapshot`) и пишет диагностический структурный JSON-лог через `log/slog`, не изменяя qBittorrent, файловую систему и историю.
 
-Режим **`DryRun`** строит тот же `ProcessingPlan` и показывает его пользователю без изменения qBittorrent, файловой системы и истории. Дополнительное структурное JSON-логирование плана через `log/slog` рассматривается как вспомогательная диагностика проектирования (см. «Входные данные для design» в [apply-processing/brief.md](../../specs/apply-processing/brief.md)), не заменяющая пользовательский показ плана.
+## Legacy-расхождение
 
-## Текущее расхождение
+В неиспользуемом пакете `internal/usecase/processor`:
 
-В существующем пакете `internal/usecase/processor`:
-
-- `ProcessTorrentAnalysis` возвращает `SerialAnalysisResult`, `KinoAnalysisResult` или `AnimeAnalysisResult`;
+- `ProcessTorrentAnalysis` возвращает DTO без `InputSnapshot`;
 - `processStandardPipeline` и `processAnimePipeline` повторно запрашивают список файлов у qBittorrent и формируют действия из `ApplyFixesRequest`;
-- версионированные `InputSnapshot`/`ProcessingPlan` и проверка отпечатка перед применением отсутствуют.
+- проверка отпечатка, `PlanDigest` и отчётность о частичном выполнении отсутствуют.
 
-Таким образом, гарантия неизменяемости входа из [apply-processing](../../specs/apply-processing/requirements.md) текущей реализацией не обеспечивается.
-
-## Открытые проектные решения
-
-Формат и сериализация версионированного плана, алгоритм канонизации и расчёта отпечатка, а также политика отображения и восстановления при частичном выполнении и повторном запуске (`retry`) уточняются в рамках [ADR-001](../decisions/ADR-001-analysis-processing-boundary.md) и `design.md` спецификации [apply-processing](../../specs/apply-processing/brief.md) до изменения кода. Эти вопросы являются проектными решениями, а не открытыми вопросами владельцу продукта.
+Этот пакет сохранён временно и в `cmd/zamazka` не вызывается.

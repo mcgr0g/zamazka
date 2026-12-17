@@ -21,6 +21,7 @@ import (
 	"zamazka/internal/mediaparse"
 	"zamazka/internal/usecase/animeanalysis"
 	"zamazka/internal/usecase/animeprocessing"
+	"zamazka/internal/usecase/applyprocessing"
 	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/movieanalysis"
 	"zamazka/internal/usecase/seriesanalysis"
@@ -216,6 +217,19 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("failed to recover stale anime processing: %w", recErr)
 	}
 
+	applyProcessingSvc := applyprocessing.NewService(
+		newQBApplyAdapter(connection.Client),
+		repo,
+		animeProcessingSvc,
+		applyprocessing.Options{
+			MoviePendingCategory:   cfg.QBittorrent.CategoryMoviePending,
+			MovieEnrichedCategory:  cfg.QBittorrent.CategoryMovieEnriched,
+			SeriesPendingCategory:  cfg.QBittorrent.CategorySeriesPending,
+			SeriesEnrichedCategory: cfg.QBittorrent.CategorySeriesEnriched,
+		},
+		logger.New("applyprocessing"),
+	)
+
 	return runWebServer(ctx, cfg.Web, web.Dependencies{
 		Overview:        info,
 		Downloads:       downloadsSvc,
@@ -223,6 +237,7 @@ func run(ctx context.Context) error {
 		SeriesAnalysis:  seriesAnalysisSvc,
 		AnimeAnalysis:   animeAnalysisSvc,
 		AnimeProcessing: animeProcessingSvc,
+		ApplyProcessing: applyProcessingSvc,
 		Logger:          logger.New("web"),
 	}, appLogger)
 }

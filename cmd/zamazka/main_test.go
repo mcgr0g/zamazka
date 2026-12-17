@@ -108,6 +108,7 @@ const (
 	testQBLoginPath            = "/api/v2/auth/login"
 	testTorrentsFilesPath      = "/api/v2/torrents/files"
 	testTorrentsCategoriesPath = "/api/v2/torrents/categories"
+	testAnimePendingCategory   = "ani-raw"
 )
 
 type syncLogBuffer struct {
@@ -648,7 +649,7 @@ func TestRunServesAnimeAnalysisFromConfigAndQBittorrent(t *testing.T) {
 			cat := r.URL.Query().Get("category")
 			w.Header().Set("Content-Type", "application/json")
 			switch cat {
-			case "", "ani-raw":
+			case "", testAnimePendingCategory:
 				_, _ = io.WriteString(w, `[{"hash":"animehash1","name":"One Punch Man TV-2","category":"ani-raw","save_path":"/downloads/ani-raw","size":4096,"progress":1,"state":"uploading"}]`)
 			case "radarr":
 				_, _ = io.WriteString(w, `[{"hash":"moviehash1","name":"Dune (2021).mkv","category":"radarr","size":2048,"progress":1,"state":"uploading"}]`)
@@ -740,6 +741,10 @@ func TestRunServesAnimeAnalysisFromConfigAndQBittorrent(t *testing.T) {
 	require.Contains(t, getBody, "NCOP.mkv")
 	require.Contains(t, getBody, "poster.jpg")
 
+	animePlanJSON, ok := doc.Find(`form[action$="/analysis/apply"] input[name="plan_json"]`).Attr("value")
+	require.True(t, ok)
+	require.NotEmpty(t, animePlanJSON)
+
 	// POST /analysis recalculates with manual overrides.
 	postForm := url.Values{
 		"type":                  {"anime"},
@@ -771,35 +776,26 @@ func TestRunServesAnimeAnalysisFromConfigAndQBittorrent(t *testing.T) {
 	require.Contains(t, snap.Rules.Extras.Markers, "ncop")
 	require.Contains(t, snap.ExtraFiles, "One Punch Man TV-2/Bonus/NCOP.mkv")
 
-	// POST /analysis/apply (type=anime, dry_run=1) executes wired animeprocessing.Service.
+	// POST /analysis/apply (type=anime, dry_run=1) executes wired applyprocessing -> animeprocessing.Service using plan_json.
 	applyForm := url.Values{
-		"type":                  {"anime"},
-		"hash":                  {"animehash1"},
-		"strategy":              {"flat_rename"},
-		"dry_run":               {"1"},
-		"manual":                {"0"},
-		"pattern":               {"%* S%s ep.%e%*"},
-		"title":                 {"One Punch Man"},
-		"season":                {"2"},
-		"voice_group_name_0":    {"SHIZA Project"},
-		"voice_group_enabled_0": {"1"},
-		"voice_group_order_0":   {"1"},
-		"sub_group_name_0":      {"AniDub"},
-		"sub_group_enabled_0":   {"1"},
-		"sub_group_order_0":     {"1"},
+		"type":      {"anime"},
+		"hash":      {"animehash1"},
+		"strategy":  {"flat_rename"},
+		"dry_run":   {"1"},
+		"plan_json": {animePlanJSON},
 	}
 	applyStatus, applyBody := postHTTPForm(t, baseURL+"/analysis/apply", applyForm)
 	require.Equal(t, http.StatusOK, applyStatus)
 	require.Contains(t, applyBody, "Пробный запуск (DryRun)")
 	require.Contains(t, applyBody, "One Punch Man - S02E01.mkv")
 
-	// POST /anime/retry reaches wired animeprocessing.Service and returns 422 when no retry plan exists.
+	// POST /anime/retry reaches wired applyprocessing -> animeprocessing.Service and returns 422 when no retry plan exists.
 	retryStatus, retryBody := postHTTPForm(t, baseURL+"/anime/retry", url.Values{"hash": {"animehash1"}})
 	require.Equal(t, http.StatusUnprocessableEntity, retryStatus)
 	require.Contains(t, retryBody, "План переупаковки не найден")
 
-	// POST /analysis/apply for serials still returns 501 Not Implemented until apply-processing.
-	serialApplyStatus, _ := postHTTPForm(t, baseURL+"/analysis/apply", url.Values{
+	// POST /analysis/apply for serials is wired to applyprocessing and rejects missing snapshot_json with 422 instead of 501.
+	serialApplyStatus, serialApplyBody := postHTTPForm(t, baseURL+"/analysis/apply", url.Values{
 		"type":              {"serial"},
 		"hash":              {"serieshash1"},
 		"title":             {"Stranger Things"},
@@ -808,7 +804,8 @@ func TestRunServesAnimeAnalysisFromConfigAndQBittorrent(t *testing.T) {
 		"change_dst_path_0": {"Stranger Things - S05E01.mkv"},
 		"change_dst_name_0": {"Stranger Things - S05E01.mkv"},
 	})
-	require.Equal(t, http.StatusNotImplemented, serialApplyStatus)
+	require.Equal(t, http.StatusUnprocessableEntity, serialApplyStatus)
+	require.Contains(t, serialApplyBody, "Снимок анализа недействителен")
 
 	cancel()
 	require.NoError(t, waitFinished())
@@ -897,7 +894,7 @@ func (rec *animeProcessingQBRecorder) handlePost(t *testing.T, w http.ResponseWr
 func writeAnimeProcessingTestInfo(w http.ResponseWriter, r *http.Request, sourceRoot string) {
 	w.Header().Set("Content-Type", "application/json")
 	cat := r.URL.Query().Get("category")
-	if cat != "" && cat != "ani-raw" {
+	if cat != "" && cat != testAnimePendingCategory {
 		_, _ = io.WriteString(w, `[]`)
 		return
 	}
@@ -954,14 +951,24 @@ exit 0
 	fixture := newCLIConfigFixture(t, qb.server.URL, false)
 
 	// Seed a stale "processing" remux record in SQLite before application startup.
+	staleSnapFiles := []domain.InputSnapshotFile{
+		{Path: "One Punch Man TV-2/One Punch Man S2 ep.01.mkv", Size: 1024},
+		{Path: "One Punch Man TV-2/RUS Sound/[SHIZA Project]/One Punch Man S2 ep.01.mka", Size: 256},
+		{Path: "One Punch Man TV-2/RUS Subs/[AniDub]/One Punch Man S2 ep.01.ass", Size: 64},
+		{Path: "One Punch Man TV-2/RUS Subs/[IgnoredGroup]/ep01.ass", Size: 64},
+		{Path: "One Punch Man TV-2/Bonus/NCOP.mkv", Size: 512},
+		{Path: "One Punch Man TV-2/poster.jpg", Size: 128},
+	}
 	stalePlan := domain.AnimeEnrichmentPlan{
 		TorrentHash:            "stalehash",
 		Title:                  "Stale Show",
 		SeasonCode:             "01",
+		Mode:                   domain.ModeAuto,
 		DefaultStrategy:        domain.StrategyRemux,
 		SelectedStrategy:       domain.StrategyRemux,
 		SelectedVoiceGroups:    []string{"SHIZA Project"},
 		SelectedSubtitleGroups: []string{"AniDub"},
+		Snapshot:               domain.BuildInputSnapshot("stalehash", staleSnapFiles, "test", "test"),
 		Episodes: []domain.AnimeEpisodePlan{
 			{
 				EpisodeNumber:   1,
@@ -1005,23 +1012,12 @@ exit 0
 	require.Equal(t, string(domain.StatusFailed), readStatus)
 	require.NotEmpty(t, readErrText)
 
-	// 2. Execute real flat_rename via POST /analysis/apply.
-	applyForm := url.Values{
-		"type":                  {"anime"},
-		"hash":                  {"animehash1"},
-		"strategy":              {"flat_rename"},
-		"dry_run":               {"0"},
-		"manual":                {"0"},
-		"pattern":               {"%* S%s ep.%e%*"},
-		"title":                 {"One Punch Man"},
-		"season":                {"2"},
-		"voice_group_name_0":    {"SHIZA Project"},
-		"voice_group_enabled_0": {"1"},
-		"voice_group_order_0":   {"1"},
-		"sub_group_name_0":      {"AniDub"},
-		"sub_group_enabled_0":   {"1"},
-		"sub_group_order_0":     {"1"},
-	}
+	// 2. Analyze animehash1 and execute real flat_rename via POST /analysis/apply using plan_json.
+	anStatus, _, anBody := fetchHTTPText(t, baseURL+"/analysis?type=anime&hash=animehash1")
+	require.Equal(t, http.StatusOK, anStatus)
+	applyForm := extractApplyFormValues(t, anBody)
+	applyForm.Set("strategy", "flat_rename")
+	applyForm.Set("dry_run", "0")
 	applyStatus, applyBody := postHTTPForm(t, baseURL+"/analysis/apply", applyForm)
 	require.Equal(t, http.StatusOK, applyStatus)
 	require.Contains(t, applyBody, "Готово")
@@ -1067,6 +1063,7 @@ func seedAnimeRecordInSQLite(t *testing.T, historyDir string, anime *domain.Anim
 	planJSON, err := json.Marshal(plan)
 	require.NoError(t, err)
 	anime.PlanJSON = string(planJSON)
+	anime.PlanDigest = domain.ComputePlanDigest(planJSON)
 
 	seedStore, err := db.New(historyDir, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.NoError(t, err)
@@ -1099,6 +1096,9 @@ func TestRunWaitsForActiveAnimeRemuxOnShutdownBeforeClosingDB(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `[{"hash":"shutdownhash","name":"Show","category":"ani-raw","save_path":%q,"size":1024,"progress":1,"state":"uploading"}]`, sourceRoot)
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsFilesPath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `[{"name":"Show/Show ep.01.mkv","size":%d}]`, len("video-content"))
 		case r.Method == http.MethodGet && r.URL.Path == testTorrentsCategoriesPath:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"ani-raw":{"name":"ani-raw","savePath":%q},"ani-ready":{"name":"ani-ready","savePath":%q}}`, sourceRoot, targetCategoryDir)
@@ -1114,8 +1114,12 @@ func TestRunWaitsForActiveAnimeRemuxOnShutdownBeforeClosingDB(t *testing.T) {
 		TorrentHash:      "shutdownhash",
 		Title:            "Show",
 		SeasonCode:       "01",
+		Mode:             domain.ModeAuto,
 		DefaultStrategy:  domain.StrategyRemux,
 		SelectedStrategy: domain.StrategyRemux,
+		Snapshot: domain.BuildInputSnapshot("shutdownhash", []domain.InputSnapshotFile{
+			{Path: "Show/Show ep.01.mkv", Size: int64(len("video-content"))},
+		}, "test", "test"),
 		Episodes: []domain.AnimeEpisodePlan{
 			{
 				EpisodeNumber:   1,
@@ -1200,4 +1204,455 @@ func readAnimeStatusFromSQLite(t *testing.T, historyDir, hash string) (status, e
 	err = conn.QueryRowContext(t.Context(), `SELECT processing_status, processing_error FROM anime WHERE torrent_hash = ?`, hash).Scan(&status, &errText)
 	require.NoError(t, err)
 	return status, errText
+}
+
+func extractApplyFormValues(t *testing.T, htmlBody string) url.Values {
+	t.Helper()
+	const formSelector = `form[action$="/analysis/apply"]`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlBody))
+	require.NoError(t, err)
+	form := doc.Find(formSelector).First()
+	require.Equal(t, 1, form.Length(), "expected form matching %s", formSelector)
+
+	values := url.Values{}
+	form.Find("input").Each(func(_ int, sel *goquery.Selection) {
+		name, ok := sel.Attr("name")
+		if !ok || name == "" {
+			return
+		}
+		typ, _ := sel.Attr("type")
+		if typ == "submit" || typ == "button" {
+			return
+		}
+		val, _ := sel.Attr("value")
+		values.Add(name, val)
+	})
+	form.Find("select").Each(func(_ int, sel *goquery.Selection) {
+		name, ok := sel.Attr("name")
+		if !ok || name == "" {
+			return
+		}
+		selected := sel.Find("option[selected]").First()
+		if selected.Length() == 0 {
+			selected = sel.Find("option").First()
+		}
+		val, _ := selected.Attr("value")
+		values.Add(name, val)
+	})
+	return values
+}
+
+type applyIntegrationQBServer struct {
+	server        *httptest.Server
+	mu            sync.Mutex
+	movieFiles    []string
+	movieSizes    []int64
+	retryFiles    []string
+	retrySizes    []int64
+	renameCalls   []string
+	setCatCalls   []string
+	createTags    []string
+	addTags       []string
+	movieSaveDir  string
+	seriesSaveDir string
+	animeSaveDir  string
+	animeReadyDir string
+}
+
+func newApplyIntegrationQBServer(t *testing.T, movieSaveDir, seriesSaveDir, animeSaveDir, animeReadyDir string) *applyIntegrationQBServer {
+	t.Helper()
+	stub := &applyIntegrationQBServer{
+		movieFiles:    []string{"Dune (2021).BDRip.mkv", "readme.txt"},
+		movieSizes:    []int64{2048, 64},
+		retryFiles:    []string{"Show/Show ep.01.mkv"},
+		retrySizes:    []int64{1024},
+		movieSaveDir:  movieSaveDir,
+		seriesSaveDir: seriesSaveDir,
+		animeSaveDir:  animeSaveDir,
+		animeReadyDir: animeReadyDir,
+	}
+	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			stub.handlePost(t, w, r)
+		case http.MethodGet:
+			stub.handleGet(t, w, r)
+		default:
+			t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(stub.server.Close)
+	return stub
+}
+
+func (s *applyIntegrationQBServer) handleGet(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case testTorrentsInfoPath:
+		s.mu.Lock()
+		movieDir := s.movieSaveDir
+		seriesDir := s.seriesSaveDir
+		animeDir := s.animeSaveDir
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		cat := r.URL.Query().Get("category")
+		switch cat {
+		case "radarr":
+			_, _ = fmt.Fprintf(w, `[{"hash":"moviehash1","name":"Dune (2021)","category":"radarr","save_path":%q,"size":2112,"progress":1,"state":"uploading","auto_tmm":false}]`, movieDir)
+		case "sonarr":
+			_, _ = fmt.Fprintf(w, `[{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","save_path":%q,"size":2048,"progress":1,"state":"uploading","auto_tmm":false}]`, seriesDir)
+		case testAnimePendingCategory:
+			_, _ = fmt.Fprintf(w, `[{"hash":"retryhash1","name":"Show","category":"ani-raw","save_path":%q,"size":1024,"progress":1,"state":"uploading","auto_tmm":false}]`, animeDir)
+		case "":
+			_, _ = fmt.Fprintf(w, `[
+				{"hash":"moviehash1","name":"Dune (2021)","category":"radarr","save_path":%q,"size":2112,"progress":1,"state":"uploading","auto_tmm":false},
+				{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","save_path":%q,"size":2048,"progress":1,"state":"uploading","auto_tmm":false},
+				{"hash":"retryhash1","name":"Show","category":"ani-raw","save_path":%q,"size":1024,"progress":1,"state":"uploading","auto_tmm":false}
+			]`, movieDir, seriesDir, animeDir)
+		default:
+			_, _ = io.WriteString(w, `[]`)
+		}
+	case testTorrentsFilesPath:
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("hash") {
+		case "moviehash1":
+			s.mu.Lock()
+			files := make([]map[string]any, 0, len(s.movieFiles))
+			for i := range s.movieFiles {
+				files = append(files, map[string]any{"name": s.movieFiles[i], "size": s.movieSizes[i]})
+			}
+			s.mu.Unlock()
+			require.NoError(t, json.NewEncoder(w).Encode(files))
+		case "serieshash1":
+			_, _ = io.WriteString(w, `[{"name":"Stranger.Things.S05E01.1080p.mkv","size":1024},{"name":"Stranger.Things.S05E02.1080p.mkv","size":1024}]`)
+		case "retryhash1":
+			s.mu.Lock()
+			files := make([]map[string]any, 0, len(s.retryFiles))
+			for i := range s.retryFiles {
+				files = append(files, map[string]any{"name": s.retryFiles[i], "size": s.retrySizes[i]})
+			}
+			s.mu.Unlock()
+			require.NoError(t, json.NewEncoder(w).Encode(files))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	case testTorrentsCategoriesPath:
+		s.mu.Lock()
+		movieDir := s.movieSaveDir
+		seriesDir := s.seriesSaveDir
+		animeDir := s.animeSaveDir
+		animeReadyDir := s.animeReadyDir
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{
+			"radarr":{"name":"radarr","savePath":%q},
+			"movie":{"name":"movie","savePath":%q},
+			"sonarr":{"name":"sonarr","savePath":%q},
+			"series":{"name":"series","savePath":%q},
+			"ani-raw":{"name":"ani-raw","savePath":%q},
+			"ani-ready":{"name":"ani-ready","savePath":%q}
+		}`, movieDir, movieDir, seriesDir, seriesDir, animeDir, animeReadyDir)
+	default:
+		t.Errorf("unexpected qBittorrent GET request: %s %s", r.Method, r.URL.String())
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (s *applyIntegrationQBServer) handlePost(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == testQBLoginPath {
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok", Path: "/"})
+		_, _ = io.WriteString(w, "Ok.")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	require.NoError(t, r.ParseForm())
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch r.URL.Path {
+	case "/api/v2/torrents/renameFile":
+		s.renameCalls = append(s.renameCalls, r.PostForm.Get("hash")+":"+r.PostForm.Get("oldPath")+"->"+r.PostForm.Get("newPath"))
+	case "/api/v2/torrents/setCategory":
+		s.setCatCalls = append(s.setCatCalls, r.PostForm.Get("hashes")+":"+r.PostForm.Get("category"))
+	case "/api/v2/torrents/createTags":
+		s.createTags = append(s.createTags, r.PostForm.Get("tags"))
+	case "/api/v2/torrents/addTags":
+		s.addTags = append(s.addTags, r.PostForm.Get("hashes")+":"+r.PostForm.Get("tags"))
+	default:
+		t.Errorf("unexpected qBittorrent POST request: %s %s", r.Method, r.URL.String())
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	_, _ = io.WriteString(w, "Ok.")
+}
+
+func (s *applyIntegrationQBServer) setMovieFiles(files []string, sizes []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.movieFiles = append([]string(nil), files...)
+	s.movieSizes = append([]int64(nil), sizes...)
+}
+
+func (s *applyIntegrationQBServer) setRetryFiles(files []string, sizes []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retryFiles = append([]string(nil), files...)
+	s.retrySizes = append([]int64(nil), sizes...)
+}
+
+func (s *applyIntegrationQBServer) snapshotCalls() (renames, setCats, addTags []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.renameCalls...), append([]string(nil), s.setCatCalls...), append([]string(nil), s.addTags...)
+}
+
+func TestRunApplyMovieAndSeriesEndToEnd(t *testing.T) {
+	movieSaveDir := t.TempDir()
+	seriesSaveDir := t.TempDir()
+	animeSaveDir := t.TempDir()
+	animeReadyDir := t.TempDir()
+
+	qb := newApplyIntegrationQBServer(t, movieSaveDir, seriesSaveDir, animeSaveDir, animeReadyDir)
+	fixture := newCLIConfigFixture(t, qb.server.URL, false)
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d/zamazka", port)
+
+	// 1. Movie: Analyze -> DryRun -> Apply.
+	movieAnalyzeStatus, _, movieAnalyzeBody := fetchHTTPText(t, baseURL+"/analysis?type=kino&hash=moviehash1")
+	require.Equal(t, http.StatusOK, movieAnalyzeStatus)
+	movieDryRunForm := extractApplyFormValues(t, movieAnalyzeBody)
+	movieDryRunForm.Set("dry_run", "1")
+
+	movieDryStatus, movieDryBody := postHTTPForm(t, baseURL+"/analysis/apply", movieDryRunForm)
+	require.Equal(t, http.StatusOK, movieDryStatus)
+	require.Contains(t, movieDryBody, `data-state="dry_run"`)
+	require.Contains(t, movieDryBody, "Dune (2021).mkv")
+
+	renames, setCats, _ := qb.snapshotCalls()
+	require.Empty(t, renames)
+	require.Empty(t, setCats)
+	require.Equal(t, 0, countSQLiteRows(t, fixture.history, "kino", "moviehash1"))
+
+	movieConfirmForm := extractApplyFormValues(t, movieDryBody)
+	movieConfirmForm.Set("dry_run", "0")
+	movieApplyStatus, movieApplyBody := postHTTPForm(t, baseURL+"/analysis/apply", movieConfirmForm)
+	require.Equal(t, http.StatusOK, movieApplyStatus)
+	require.Contains(t, movieApplyBody, `data-state="completed"`)
+	require.Contains(t, movieApplyBody, "Готово")
+
+	// 2. Series: Analyze -> DryRun -> Apply.
+	seriesAnalyzeStatus, _, seriesAnalyzeBody := fetchHTTPText(t, baseURL+"/analysis?type=serial&hash=serieshash1")
+	require.Equal(t, http.StatusOK, seriesAnalyzeStatus)
+	seriesDryRunForm := extractApplyFormValues(t, seriesAnalyzeBody)
+	seriesDryRunForm.Set("dry_run", "1")
+
+	seriesDryStatus, seriesDryBody := postHTTPForm(t, baseURL+"/analysis/apply", seriesDryRunForm)
+	require.Equal(t, http.StatusOK, seriesDryStatus)
+	require.Contains(t, seriesDryBody, `data-state="dry_run"`)
+	require.Contains(t, seriesDryBody, "Stranger Things - S05E01.mkv")
+
+	require.Equal(t, 0, countSQLiteRows(t, fixture.history, "serial", "serieshash1"))
+
+	seriesConfirmForm := extractApplyFormValues(t, seriesDryBody)
+	seriesConfirmForm.Set("dry_run", "0")
+	seriesApplyStatus, seriesApplyBody := postHTTPForm(t, baseURL+"/analysis/apply", seriesConfirmForm)
+	require.Equal(t, http.StatusOK, seriesApplyStatus)
+	require.Contains(t, seriesApplyBody, `data-state="completed"`)
+	require.Contains(t, seriesApplyBody, "Готово")
+
+	renames, setCats, _ = qb.snapshotCalls()
+	require.Equal(t, []string{
+		"moviehash1:Dune (2021).BDRip.mkv->Dune (2021).mkv",
+		"serieshash1:Stranger.Things.S05E01.1080p.mkv->Stranger Things - S05E01.mkv",
+		"serieshash1:Stranger.Things.S05E02.1080p.mkv->Stranger Things - S05E02.mkv",
+	}, renames)
+	require.Equal(t, []string{
+		"moviehash1:movie",
+		"serieshash1:series",
+	}, setCats)
+
+	cancel()
+	require.NoError(t, waitFinished())
+
+	// Verify persisted SQLite records with PlanJSON, PlanDigest, SavePath, CustomPattern, DetectedParts.
+	repoStore, err := db.New(fixture.history, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, err)
+	defer func() { _ = repoStore.Close() }()
+	repo := db.NewRepository(repoStore, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	kino, err := repo.GetKinoByHash(t.Context(), "moviehash1")
+	require.NoError(t, err)
+	require.True(t, kino.Applied)
+	require.Equal(t, "Dune", kino.Title)
+	require.Equal(t, "2021", kino.Year)
+	require.Equal(t, filepath.Clean(movieSaveDir), kino.SavePath)
+	require.NotEmpty(t, kino.CustomPattern)
+	require.NotEmpty(t, kino.DetectedParts)
+	require.NotEmpty(t, kino.PlanJSON)
+	require.Equal(t, domain.ComputePlanDigest([]byte(kino.PlanJSON)), kino.PlanDigest)
+
+	serial, err := repo.GetSerialByHash(t.Context(), "serieshash1")
+	require.NoError(t, err)
+	require.True(t, serial.Applied)
+	require.Equal(t, "Stranger Things", serial.Title)
+	require.Equal(t, filepath.Clean(seriesSaveDir), serial.SavePath)
+	require.NotEmpty(t, serial.CustomPattern)
+	require.NotEmpty(t, serial.DetectedParts)
+	require.NotEmpty(t, serial.PlanJSON)
+	require.Equal(t, domain.ComputePlanDigest([]byte(serial.PlanJSON)), serial.PlanDigest)
+}
+
+func TestRunApplyBlocksOnFileChangeAndVerifiesRetrySnapshot(t *testing.T) {
+	movieSaveDir := t.TempDir()
+	seriesSaveDir := t.TempDir()
+	animeSaveDir := t.TempDir()
+	animeReadyDir := t.TempDir()
+	fakeBinDir := t.TempDir()
+
+	videoPath := filepath.Join(animeSaveDir, "Show", "Show ep.01.mkv")
+	require.NoError(t, os.MkdirAll(filepath.Dir(videoPath), 0o750))
+	require.NoError(t, os.WriteFile(videoPath, []byte("video-content"), 0o600))
+
+	fakeMKVMerge := filepath.Join(fakeBinDir, "mkvmerge")
+	fakeScript := `#!/bin/sh
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then
+    shift
+    out="$1"
+    break
+  fi
+  shift
+done
+if [ -z "$out" ]; then
+  exit 2
+fi
+printf '\x1a\x45\xdf\xa3fake-mkv-payload' > "$out"
+exit 0
+`
+	//nolint:gosec // G306: тестовый исполняемый скрипт fake mkvmerge в t.TempDir()
+	require.NoError(t, os.WriteFile(fakeMKVMerge, []byte(fakeScript), 0o755))
+	t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	qb := newApplyIntegrationQBServer(t, movieSaveDir, seriesSaveDir, animeSaveDir, animeReadyDir)
+	qb.setRetryFiles([]string{"Show/Show ep.01.mkv"}, []int64{int64(len("video-content"))})
+	fixture := newCLIConfigFixture(t, qb.server.URL, false)
+
+	// Seed failed anime remux record with valid PlanDigest and InputSnapshot.
+	retryPlan := domain.AnimeEnrichmentPlan{
+		TorrentHash:      "retryhash1",
+		Title:            "Show",
+		SeasonCode:       "01",
+		Mode:             domain.ModeAuto,
+		DefaultStrategy:  domain.StrategyRemux,
+		SelectedStrategy: domain.StrategyRemux,
+		Snapshot: domain.BuildInputSnapshot("retryhash1", []domain.InputSnapshotFile{
+			{Path: "Show/Show ep.01.mkv", Size: int64(len("video-content"))},
+		}, "test", "test"),
+		Episodes: []domain.AnimeEpisodePlan{
+			{
+				EpisodeNumber:   1,
+				EpisodeCode:     "01",
+				BaseTargetName:  "Show - S01E01",
+				RemuxTargetName: "Show - S01E01.mkv",
+				VideoSourcePath: "Show/Show ep.01.mkv",
+			},
+		},
+	}
+	seedAnimeRecordInSQLite(t, fixture.history, &domain.Anime{
+		ID:               "retry-id-1",
+		TorrentHash:      "retryhash1",
+		Title:            "Show",
+		Season:           1,
+		Strategy:         string(domain.StrategyRemux),
+		Mode:             "auto",
+		ProcessingStatus: string(domain.StatusFailed),
+		ProcessingError:  "previous failure",
+		SavePath:         animeSaveDir,
+		TargetPath:       filepath.Join(animeReadyDir, "Show", "Season 01"),
+	}, &retryPlan)
+
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d/zamazka", port)
+
+	// 1. Movie snapshot mismatch blocks before any mutation (409 Conflict).
+	anStatus, _, anBody := fetchHTTPText(t, baseURL+"/analysis?type=kino&hash=moviehash1")
+	require.Equal(t, http.StatusOK, anStatus)
+	movieApplyForm := extractApplyFormValues(t, anBody)
+	movieApplyForm.Set("dry_run", "0")
+
+	// Simulate file size change by 1 byte in qBittorrent between analysis and apply.
+	qb.setMovieFiles([]string{"Dune (2021).BDRip.mkv", "readme.txt"}, []int64{2049, 64})
+
+	mismatchStatus, mismatchBody := postHTTPForm(t, baseURL+"/analysis/apply", movieApplyForm)
+	require.Equal(t, http.StatusConflict, mismatchStatus)
+	require.Contains(t, mismatchBody, "Файлы изменились")
+	require.Contains(t, mismatchBody, "Повторить анализ")
+
+	renames, setCats, addTags := qb.snapshotCalls()
+	require.Empty(t, renames)
+	require.Empty(t, setCats)
+	require.Empty(t, addTags)
+	require.Equal(t, 0, countSQLiteRows(t, fixture.history, "kino", "moviehash1"))
+
+	// 2. Direct retry mismatch blocks before starting background remux (409 Conflict).
+	qb.setRetryFiles([]string{"Show/Show ep.01.mkv", "Show/extra.txt"}, []int64{int64(len("video-content")), 10})
+	retryMismatchStatus, retryMismatchBody := postHTTPForm(t, baseURL+"/anime/retry", url.Values{"hash": {"retryhash1"}})
+	require.Equal(t, http.StatusConflict, retryMismatchStatus)
+	require.Contains(t, retryMismatchBody, "Файлы изменились")
+	require.Contains(t, retryMismatchBody, "Повторить анализ")
+
+	statusAfterMismatch, _ := readAnimeStatusFromSQLite(t, fixture.history, "retryhash1")
+	require.Equal(t, string(domain.StatusFailed), statusAfterMismatch)
+
+	// 3. Restore matching files and verify direct retry runs and completes.
+	qb.setRetryFiles([]string{"Show/Show ep.01.mkv"}, []int64{int64(len("video-content"))})
+	retryOKStatus, retryOKBody := postHTTPForm(t, baseURL+"/anime/retry", url.Values{"hash": {"retryhash1"}})
+	require.Equal(t, http.StatusAccepted, retryOKStatus)
+	require.Contains(t, retryOKBody, "Переупаковка запущена в фоне")
+
+	require.Eventually(t, func() bool {
+		logs, logErr := os.ReadFile(fixture.log)
+		return logErr == nil && strings.Contains(string(logs), `"msg":"background remux completed"`)
+	}, testReadyTimeout, 10*time.Millisecond)
+
+	_, mkvErr := os.Stat(filepath.Join(animeReadyDir, "Show", "Season 01", "Show - S01E01.mkv"))
+	require.NoError(t, mkvErr)
+
+	_, _, addTags = qb.snapshotCalls()
+	require.Equal(t, []string{"retryhash1:zamazano"}, addTags)
+
+	cancel()
+	require.NoError(t, waitFinished())
+
+	finalStatus, finalErrText := readAnimeStatusFromSQLite(t, fixture.history, "retryhash1")
+	require.Equal(t, string(domain.StatusCompleted), finalStatus)
+	require.Empty(t, finalErrText)
+}
+
+func countSQLiteRows(t *testing.T, historyDir, table, hash string) int {
+	t.Helper()
+	uri := url.URL{Scheme: "file", Path: filepath.Join(historyDir, "zamazka.db"), RawQuery: "mode=ro&_pragma=busy_timeout(2000)"}
+	conn, err := sql.Open("sqlite", uri.String())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	var query string
+	switch table {
+	case "kino":
+		query = `SELECT COUNT(*) FROM kino WHERE torrent_hash = ?`
+	case "serial":
+		query = `SELECT COUNT(*) FROM serial WHERE torrent_hash = ?`
+	default:
+		t.Fatalf("unsupported table %q", table)
+	}
+	var count int
+	require.NoError(t, conn.QueryRowContext(t.Context(), query, hash).Scan(&count))
+	return count
 }
