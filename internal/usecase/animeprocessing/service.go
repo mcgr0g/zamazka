@@ -3,7 +3,9 @@ package animeprocessing
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -84,6 +86,84 @@ func NewService(
 // Wait ожидает завершения всех активных фоновых задач переупаковки.
 func (s *Service) Wait() {
 	s.wg.Wait()
+}
+
+// RetryAnimeRemux запускает повторную переупаковку по сохранённому плану обогащения из истории.
+func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error) {
+	trimmedHash := strings.TrimSpace(hash)
+	if trimmedHash == "" {
+		return domain.AnimeProcessResult{}, errors.New("torrent hash is required")
+	}
+	if s.isActive(trimmedHash) {
+		return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
+	}
+	if err := s.validateRemuxDependencies(); err != nil {
+		return domain.AnimeProcessResult{}, err
+	}
+
+	plan, err := s.loadRetryRemuxPlan(ctx, trimmedHash)
+	if err != nil {
+		return domain.AnimeProcessResult{}, err
+	}
+
+	if s.torrents == nil {
+		return domain.AnimeProcessResult{}, domain.ErrAnimeProcQBittorrentUnavailable
+	}
+	dl, err := s.torrents.GetDownload(ctx, trimmedHash)
+	if err != nil {
+		return domain.AnimeProcessResult{}, err
+	}
+	dl.SavePath = strings.TrimSpace(dl.SavePath)
+	if dl.SavePath == "" {
+		return domain.AnimeProcessResult{}, domain.ErrAnimeProcSourcePathMissing
+	}
+
+	return s.startRemux(ctx, &dl, &plan, false)
+}
+
+func (s *Service) loadRetryRemuxPlan(ctx context.Context, hash string) (domain.AnimeEnrichmentPlan, error) {
+	anime, err := s.history.GetAnimeByHash(ctx, hash)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.AnimeEnrichmentPlan{}, domain.ErrAnimeProcNoRetryPlan
+		}
+		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("load anime retry plan: %w", err)
+	}
+	if anime == nil || strings.TrimSpace(anime.PlanJSON) == "" {
+		return domain.AnimeEnrichmentPlan{}, domain.ErrAnimeProcNoRetryPlan
+	}
+	if anime.Strategy != "" && anime.Strategy != string(domain.StrategyRemux) {
+		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("%w: saved strategy %q is not remux", domain.ErrAnimeProcNoRetryPlan, anime.Strategy)
+	}
+
+	var plan domain.AnimeEnrichmentPlan
+	if unmarshalErr := json.Unmarshal([]byte(anime.PlanJSON), &plan); unmarshalErr != nil {
+		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("%w: decode saved plan: %w", domain.ErrAnimeProcNoRetryPlan, unmarshalErr)
+	}
+	if strings.TrimSpace(plan.TorrentHash) == "" {
+		plan.TorrentHash = hash
+	}
+	plan.SelectedStrategy = domain.StrategyRemux
+	if valErr := validateProcessPlan(&plan); valErr != nil {
+		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("%w: invalid saved plan: %w", domain.ErrAnimeProcNoRetryPlan, valErr)
+	}
+	return plan, nil
+}
+
+// RecoverStaleProcessing переводит зависшие после аварийного завершения задачи remux в состояние ошибки,
+// сохраняя уже собранные поэпизодные контрольные точки для последующего повтора.
+func (s *Service) RecoverStaleProcessing(ctx context.Context) (int64, error) {
+	if s.history == nil {
+		return 0, errors.New("history store is required")
+	}
+	recovered, err := s.history.RecoverStaleAnimeProcessing(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("recover stale anime processing: %w", err)
+	}
+	if recovered > 0 {
+		s.log.WarnContext(ctx, "recovered stale anime processing tasks", "count", recovered)
+	}
+	return recovered, nil
 }
 
 func (s *Service) isActive(hash string) bool {

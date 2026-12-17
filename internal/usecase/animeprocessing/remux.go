@@ -2,6 +2,9 @@ package animeprocessing
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -85,6 +89,14 @@ func (s *Service) startRemux(
 		return domain.AnimeProcessResult{}, err
 	}
 
+	if !dryRun {
+		if err := s.checkMKVMergeAvailable(); err != nil {
+			return domain.AnimeProcessResult{}, err
+		}
+	}
+
+	s.evaluateRemuxReuse(ctx, hash, &builtPlan)
+
 	result := domain.AnimeProcessResult{
 		TorrentHash:         hash,
 		Title:               plan.Title,
@@ -105,7 +117,7 @@ func (s *Service) startRemux(
 		return result, nil
 	}
 
-	if err := s.checkRemuxPreconditions(ctx, dl.SavePath, targetDir, plan, &builtPlan); err != nil {
+	if err := s.checkRemuxDiskSpace(ctx, dl.SavePath, targetDir, plan, &builtPlan); err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
 
@@ -159,24 +171,95 @@ func (s *Service) resolveRemuxTargetDir(ctx context.Context, sourceDir string, p
 	return targetDir, nil
 }
 
-func (s *Service) checkRemuxPreconditions(
-	ctx context.Context,
-	sourceDir, targetDir string,
-	plan *domain.AnimeEnrichmentPlan,
-	built *remuxBuildPlan,
-) error {
+func (s *Service) checkMKVMergeAvailable() error {
 	if err := s.remuxer.CheckAvailable(); err != nil {
 		if errors.Is(err, domain.ErrAnimeProcMKVMergeUnavailable) {
 			return err
 		}
 		return fmt.Errorf("%w: %w", domain.ErrAnimeProcMKVMergeUnavailable, err)
 	}
+	return nil
+}
 
+func (s *Service) checkRemuxDiskSpace(
+	ctx context.Context,
+	sourceDir, targetDir string,
+	plan *domain.AnimeEnrichmentPlan,
+	built *remuxBuildPlan,
+) error {
 	reqBytes, reqInodes := computeRemuxSpaceRequirement(sourceDir, built.episodes, plan.FontFiles, built.poster, built.extras)
 	if err := s.disk.CheckTargetSpace(ctx, targetDir, reqBytes, reqInodes); err != nil {
 		return err
 	}
 	return nil
+}
+
+func (s *Service) evaluateRemuxReuse(ctx context.Context, hash string, built *remuxBuildPlan) {
+	if s.history == nil || s.checker == nil {
+		return
+	}
+	checkpoint, err := s.history.GetIncompleteRemux(ctx, hash)
+	if err != nil {
+		s.log.WarnContext(ctx, "failed to load incomplete remux checkpoint; rebuilding all episodes", "hash", hash, "error", err)
+		return
+	}
+	if checkpoint == nil || len(checkpoint.CompletedEpisodes) == 0 {
+		return
+	}
+
+	completedByEp := make(map[int]domain.AnimeCompletedEpisodeRecord, len(checkpoint.CompletedEpisodes))
+	for i := range checkpoint.CompletedEpisodes {
+		rec := checkpoint.CompletedEpisodes[i]
+		completedByEp[rec.EpisodeNumber] = rec
+	}
+
+	reusableTargets := make(map[string]bool, len(built.episodes))
+	reusedCount := 0
+	buildCount := 0
+	for i := range built.episodes {
+		ep := &built.episodes[i]
+		prev, ok := completedByEp[ep.Plan.EpisodeNumber]
+		if ok && s.isRemuxEpisodeReusable(ctx, ep, &prev) {
+			ep.ReuseReady = true
+			reusableTargets[ep.TargetFilePath] = true
+			reusedCount++
+		} else {
+			ep.ReuseReady = false
+			buildCount++
+		}
+	}
+
+	built.reusedCount = reusedCount
+	built.buildCount = buildCount
+	for i := range built.ops {
+		op := &built.ops[i]
+		if op.Kind == opKindEpisode || op.Kind == opKindTrack {
+			op.ReuseReady = reusableTargets[op.TargetPath]
+		}
+	}
+}
+
+func (s *Service) isRemuxEpisodeReusable(
+	ctx context.Context,
+	ep *remuxPlannedEpisode,
+	prev *domain.AnimeCompletedEpisodeRecord,
+) bool {
+	if strings.TrimSpace(prev.TargetFilePath) == "" {
+		return false
+	}
+	if filepath.Clean(prev.TargetFilePath) != filepath.Clean(ep.TargetFilePath) {
+		return false
+	}
+	if prev.BuildFingerprint == "" || prev.BuildFingerprint != ep.Plan.BuildFingerprint {
+		return false
+	}
+
+	status, err := s.checker.CheckMKV(ctx, ep.TargetFilePath, prev.FileSize)
+	if err != nil {
+		s.log.WarnContext(ctx, "failed to check completed remux episode mkv", "episode", ep.Plan.EpisodeNumber, "path", ep.TargetFilePath, "error", err)
+		return false
+	}
+	return status == domain.RemuxFileIntact
 }
 
 func buildRemuxPlan(sourceDir, targetDir string, plan *domain.AnimeEnrichmentPlan) (remuxBuildPlan, error) {
@@ -194,6 +277,10 @@ func buildRemuxPlan(sourceDir, targetDir string, plan *domain.AnimeEnrichmentPla
 		targetFilePath := filepath.Join(targetDir, targetName)
 		epCopy := *ep
 		epCopy.Tracks = append([]domain.AnimeEpisodeTrackPlan(nil), ep.Tracks...)
+		if strings.TrimSpace(epCopy.BuildFingerprint) == "" {
+			audioPaths, subPaths := splitTrackPaths(epCopy.Tracks)
+			epCopy.BuildFingerprint = buildEpisodeFingerprint(targetName, epCopy.VideoSourcePath, audioPaths, subPaths, plan.FontFiles)
+		}
 
 		plannedEp := remuxPlannedEpisode{
 			Plan:           epCopy,
@@ -287,6 +374,47 @@ func buildRemuxPlan(sourceDir, targetDir string, plan *domain.AnimeEnrichmentPla
 	}
 
 	return built, nil
+}
+
+func splitTrackPaths(tracks []domain.AnimeEpisodeTrackPlan) (audioPaths, subPaths []string) {
+	for i := range tracks {
+		switch tracks[i].Kind {
+		case domain.AnimeTrackKindAudio:
+			audioPaths = append(audioPaths, tracks[i].SourcePath)
+		case domain.AnimeTrackKindSubtitles:
+			subPaths = append(subPaths, tracks[i].SourcePath)
+		}
+	}
+	return audioPaths, subPaths
+}
+
+func buildEpisodeFingerprint(targetName, videoPath string, audioPaths, subtitlePaths, fontPaths []string) string {
+	sortedFonts := append([]string(nil), fontPaths...)
+	sort.Strings(sortedFonts)
+
+	h := sha256.New()
+	writeFingerprintString(h, targetName)
+	writeFingerprintString(h, videoPath)
+	writeFingerprintSlice(h, audioPaths)
+	writeFingerprintSlice(h, subtitlePaths)
+	writeFingerprintSlice(h, sortedFonts)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func writeFingerprintString(h interface{ Write([]byte) (int, error) }, s string) {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s))) //nolint:gosec // длина пути/имени не превышает uint32
+	_, _ = h.Write(lenBuf[:])
+	_, _ = h.Write([]byte(s))
+}
+
+func writeFingerprintSlice(h interface{ Write([]byte) (int, error) }, items []string) {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(items))) //nolint:gosec // количество дорожек/шрифтов не превышает uint32
+	_, _ = h.Write(lenBuf[:])
+	for _, item := range items {
+		writeFingerprintString(h, item)
+	}
 }
 
 func remuxEpisodeTargetName(ep *domain.AnimeEpisodePlan) (string, error) {
