@@ -48,6 +48,26 @@ func (s *stubDownloadsService) Delete(ctx context.Context, contentType domain.Do
 	return nil
 }
 
+type stubAnimeProcessingService struct {
+	processFn func(ctx context.Context, req domain.AnimeProcessRequest) (domain.AnimeProcessResult, error)
+	retryFn   func(ctx context.Context, hash string) (domain.AnimeProcessResult, error)
+}
+
+//nolint:gocritic // hugeParam: реализует контракт AnimeProcessingService со структурой запроса по значению
+func (s *stubAnimeProcessingService) ProcessAnime(ctx context.Context, req domain.AnimeProcessRequest) (domain.AnimeProcessResult, error) {
+	if s.processFn != nil {
+		return s.processFn(ctx, req)
+	}
+	return domain.AnimeProcessResult{}, nil
+}
+
+func (s *stubAnimeProcessingService) RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error) {
+	if s.retryFn != nil {
+		return s.retryFn(ctx, hash)
+	}
+	return domain.AnimeProcessResult{}, nil
+}
+
 func doPostForm(t *testing.T, handler http.Handler, target string, form url.Values) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(form.Encode()))
@@ -390,6 +410,54 @@ func TestAnalysisAndAnimeRetryHandoff(t *testing.T) {
 
 		require.Equal(t, http.StatusBadRequest, doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/analysis?type=bad&hash=h1").Code)
 		require.Equal(t, http.StatusBadRequest, doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/anime/retry").Code)
+		require.Equal(t, http.StatusNotImplemented, doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/anime/retry?hash=a99").Code)
+		require.Equal(t, http.StatusNotImplemented, doWelcomeRequest(t, handler, http.MethodHead, "/zamazka/anime/retry?hash=a99").Code)
+	})
+
+	t.Run("GET and HEAD on anime retry redirect 303 to anime downloads when service or handler is connected", func(t *testing.T) {
+		var retryCalled bool
+		svc := &stubAnimeProcessingService{}
+
+		for _, tc := range []struct {
+			name string
+			deps Dependencies
+		}{
+			{
+				name: "with AnimeProcessing service",
+				deps: Dependencies{
+					Overview:        sampleWelcomeInfo(),
+					Downloads:       &stubDownloadsService{},
+					AnimeProcessing: svc,
+				},
+			},
+			{
+				name: "with AnimeRetryHandler test interceptor",
+				deps: Dependencies{
+					Overview:  sampleWelcomeInfo(),
+					Downloads: &stubDownloadsService{},
+					AnimeRetryHandler: func(w http.ResponseWriter, _ *http.Request, _ string) {
+						retryCalled = true
+						w.WriteHeader(http.StatusAccepted)
+					},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				retryCalled = false
+				handler, err := NewHandler("/zamazka", tc.deps)
+				require.NoError(t, err)
+
+				for _, method := range []string{http.MethodGet, http.MethodHead} {
+					rec := doWelcomeRequest(t, handler, method, "/zamazka/anime/retry?hash=a77")
+					require.Equal(t, http.StatusSeeOther, rec.Code)
+					require.Equal(t, "/zamazka/downloads?type=anime", rec.Header().Get("Location"))
+					require.False(t, retryCalled)
+				}
+
+				// Empty hash still returns 400 even when service is connected.
+				require.Equal(t, http.StatusBadRequest, doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/anime/retry").Code)
+			})
+		}
 	})
 
 	t.Run("invokes wired downstream handlers with parsed selection and hash", func(t *testing.T) {
@@ -417,5 +485,31 @@ func TestAnalysisAndAnimeRetryHandoff(t *testing.T) {
 		recRetry := doPostForm(t, handler, "/zamazka/anime/retry", url.Values{"hash": {"a77"}})
 		require.Equal(t, http.StatusAccepted, recRetry.Code)
 		require.Equal(t, "a77", gotRetryHash)
+	})
+
+	t.Run("AnimeRetryHandler takes priority over AnimeProcessing on POST", func(t *testing.T) {
+		var gotRetryHash string
+		var serviceCalled bool
+
+		handler, err := NewHandler("/zamazka", Dependencies{
+			Overview:  sampleWelcomeInfo(),
+			Downloads: &stubDownloadsService{},
+			AnimeProcessing: &stubAnimeProcessingService{
+				retryFn: func(_ context.Context, _ string) (domain.AnimeProcessResult, error) {
+					serviceCalled = true
+					return domain.AnimeProcessResult{}, nil
+				},
+			},
+			AnimeRetryHandler: func(w http.ResponseWriter, _ *http.Request, hash string) {
+				gotRetryHash = hash
+				w.WriteHeader(http.StatusAccepted)
+			},
+		})
+		require.NoError(t, err)
+
+		rec := doPostForm(t, handler, "/zamazka/anime/retry", url.Values{"hash": {"a88"}})
+		require.Equal(t, http.StatusAccepted, rec.Code)
+		require.Equal(t, "a88", gotRetryHash)
+		require.False(t, serviceCalled)
 	})
 }

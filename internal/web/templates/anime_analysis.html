@@ -191,6 +191,22 @@
           <input type="hidden" name="ep_{{$g.Index}}_role_{{$j}}" value="{{if $v.IsMain}}main{{else if $v.IsExtra}}extra{{else}}skip{{end}}">
           {{- end}}
           {{- end}}
+          {{- if .StrategyError}}
+          <div class="notification is-danger is-light py-2 px-3 mb-3" role="alert">
+            <p class="is-size-7">{{.StrategyError}}</p>
+          </div>
+          {{- end}}
+          <div class="field mb-3">
+            <label class="label is-small" for="anime-strategy">Стратегия обработки</label>
+            <div class="control">
+              <div class="select is-small is-fullwidth">
+                <select id="anime-strategy" name="strategy">
+                  <option value="flat_rename"{{if eq .SelectedStrategy "flat_rename"}} selected{{end}}>flat-rename (переименование в каталоге загрузки)</option>
+                  <option value="remux"{{if eq .SelectedStrategy "remux"}} selected{{end}}>Переупаковка (remux) в медиатеку</option>
+                </select>
+              </div>
+            </div>
+          </div>
           <div class="buttons">
             <button type="submit" name="dry_run" value="1" class="button is-light is-fullwidth">Пробный запуск (DryRun)</button>
             <button type="submit" name="dry_run" value="0" class="button is-primary is-fullwidth">{{if .PlanPartialAssembly}}Применить частичную сборку{{else}}Применить{{end}}</button>

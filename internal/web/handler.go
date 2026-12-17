@@ -56,6 +56,12 @@ type AnimeAnalysisService interface {
 // AnimeApplyHandler принимает подтверждённый план обогащения аниме и признак пробного запуска (DryRun).
 type AnimeApplyHandler func(w http.ResponseWriter, r *http.Request, plan domain.AnimeEnrichmentPlan, dryRun bool)
 
+// AnimeProcessingService — минимальный потребительский интерфейс прикладного сервиса обработки сложных аниме.
+type AnimeProcessingService interface {
+	ProcessAnime(ctx context.Context, req domain.AnimeProcessRequest) (domain.AnimeProcessResult, error)
+	RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error)
+}
+
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview           environment.Info
@@ -63,6 +69,7 @@ type Dependencies struct {
 	MovieAnalysis      MovieAnalysisService
 	SeriesAnalysis     SeriesAnalysisService
 	AnimeAnalysis      AnimeAnalysisService
+	AnimeProcessing    AnimeProcessingService
 	AnalysisHandler    AnalysisHandler
 	MovieApplyHandler  MovieApplyHandler
 	SeriesApplyHandler SeriesApplyHandler
@@ -88,6 +95,7 @@ type appHandler struct {
 	movieAnalysis      MovieAnalysisService
 	seriesAnalysis     SeriesAnalysisService
 	animeAnalysis      AnimeAnalysisService
+	animeProcessing    AnimeProcessingService
 	analysisHandler    AnalysisHandler
 	movieApplyHandler  MovieApplyHandler
 	seriesApplyHandler SeriesApplyHandler
@@ -172,6 +180,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		movieAnalysis:      deps.MovieAnalysis,
 		seriesAnalysis:     deps.SeriesAnalysis,
 		animeAnalysis:      deps.AnimeAnalysis,
+		animeProcessing:    deps.AnimeProcessing,
 		analysisHandler:    deps.AnalysisHandler,
 		movieApplyHandler:  deps.MovieApplyHandler,
 		seriesApplyHandler: deps.SeriesApplyHandler,
@@ -201,7 +210,6 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 	if h.downloads != nil {
 		downloadsPath := prefix + "/downloads"
 		deletePath := prefix + "/downloads/delete"
-		retryPath := prefix + "/anime/retry"
 
 		mux.HandleFunc("GET "+downloadsPath, h.handleDownloadsList)
 		mux.HandleFunc("HEAD "+downloadsPath, h.handleDownloadsList)
@@ -209,7 +217,10 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		mux.HandleFunc("GET "+deletePath, h.handleDownloadDeleteForm)
 		mux.HandleFunc("HEAD "+deletePath, h.handleDownloadDeleteForm)
 		mux.HandleFunc("POST "+deletePath, h.handleDownloadDeleteSubmit)
+	}
 
+	if h.downloads != nil || h.animeProcessing != nil || h.animeRetryHandler != nil {
+		retryPath := prefix + "/anime/retry"
 		mux.HandleFunc("GET "+retryPath, h.handleAnimeRetryHandoff)
 		mux.HandleFunc("HEAD "+retryPath, h.handleAnimeRetryHandoff)
 		mux.HandleFunc("POST "+retryPath, h.handleAnimeRetryHandoff)

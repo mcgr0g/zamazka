@@ -81,6 +81,8 @@ type animeAnalysisViewData struct {
 	TorrentName                string
 	Category                   string
 	DefaultStrategy            string
+	SelectedStrategy           string
+	StrategyError              string
 	TotalSizeLabel             string
 	TotalFiles                 int
 	IsIncomplete               bool
@@ -235,6 +237,19 @@ func (h *appHandler) handleAnimeApplyPost(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	selectedStrategy, strategyErr := parseAnimeStrategy(r.PostForm.Get("strategy"))
+	if strategyErr != nil {
+		data := h.buildAnimeAnalysisViewData(&res, "")
+		data.ManualSubmitted = req.ManualSubmitted
+		data.SnapshotURL = h.animeSnapshotURLForRequest(&req)
+		data.StrategyError = "Некорректная стратегия обработки аниме. Выберите flat-rename или переупаковку (remux)."
+		h.renderTemplate(w, r, http.StatusUnprocessableEntity, h.pages.animeAnalysis, data, "anime_analysis")
+		return
+	}
+	if selectedStrategy != "" {
+		res.Plan.SelectedStrategy = selectedStrategy
+	}
+
 	dryRun := strings.TrimSpace(r.PostForm.Get("dry_run")) == "1"
 	if h.animeApplyHandler != nil {
 		h.animeApplyHandler(w, r, *res.Plan, dryRun)
@@ -369,6 +384,7 @@ func (h *appHandler) buildAnimeAnalysisViewData(res *domain.AnimeAnalysisResult,
 		TorrentName:               res.TorrentName,
 		Category:                  res.Category,
 		DefaultStrategy:           string(defaultStrategy),
+		SelectedStrategy:          string(defaultStrategy),
 		TotalSizeLabel:            formatSize(res.TotalSize),
 		TotalFiles:                res.TotalFiles,
 		IsIncomplete:              res.IsIncomplete,
@@ -431,6 +447,11 @@ func populateAnimePlanViewData(data *animeAnalysisViewData, plan *domain.AnimeEn
 		strategy = fallbackStrategy
 	}
 	data.DefaultStrategy = string(strategy)
+	selectedStrategy := plan.EffectiveStrategy()
+	if selectedStrategy == "" {
+		selectedStrategy = strategy
+	}
+	data.SelectedStrategy = string(selectedStrategy)
 	data.PlanFirstTargetName = plan.FirstTargetName
 	data.PlanLastTargetName = plan.LastTargetName
 	data.PlanRangeSummary = plan.RangeSummary
@@ -891,6 +912,21 @@ func applyAnimeEpisodeSelectionsToViewData(data *animeAnalysisViewData, selectio
 			g.Videos[j].IsExtra = role == domain.AnimeVideoRoleExtra
 			g.Videos[j].IsSkip = role == domain.AnimeVideoRoleSkip
 		}
+	}
+}
+
+func parseAnimeStrategy(raw string) (domain.AnimeStrategy, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	switch domain.AnimeStrategy(trimmed) {
+	case domain.StrategyFlatRename:
+		return domain.StrategyFlatRename, nil
+	case domain.StrategyRemux:
+		return domain.StrategyRemux, nil
+	default:
+		return "", fmt.Errorf("%w: %q", domain.ErrAnimeProcInvalidStrategy, trimmed)
 	}
 }
 

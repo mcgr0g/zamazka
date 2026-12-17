@@ -259,7 +259,12 @@ func (h *appHandler) handleAnimeRetryHandoff(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if h.animeRetryHandler != nil {
+	if r.Method != http.MethodPost {
+		if h.animeRetryHandler != nil || h.animeProcessing != nil {
+			http.Redirect(w, r, backURL, http.StatusSeeOther)
+			return
+		}
+	} else if h.animeRetryHandler != nil {
 		h.animeRetryHandler(w, r, hash)
 		return
 	}

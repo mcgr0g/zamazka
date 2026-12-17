@@ -1028,6 +1028,212 @@ func TestAnimeAnalysis_SnapshotAndApply(t *testing.T) {
 		require.Equal(t, expectedPlan, gotPlan)
 	})
 
+	t.Run("displays strategy selector in apply form pre-selected from DefaultStrategy and forwards valid strategy", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			defaultStrategy domain.AnimeStrategy
+			submitStrategy  domain.AnimeStrategy
+			wantSelected    domain.AnimeStrategy
+		}{
+			{
+				name:            "defaults to remux and forwards remux",
+				defaultStrategy: domain.StrategyRemux,
+				submitStrategy:  domain.StrategyRemux,
+				wantSelected:    domain.StrategyRemux,
+			},
+			{
+				name:            "defaults to flat_rename and allows switching to remux",
+				defaultStrategy: domain.StrategyFlatRename,
+				submitStrategy:  domain.StrategyRemux,
+				wantSelected:    domain.StrategyRemux,
+			},
+			{
+				name:            "defaults to remux and allows switching to flat_rename",
+				defaultStrategy: domain.StrategyRemux,
+				submitStrategy:  domain.StrategyFlatRename,
+				wantSelected:    domain.StrategyFlatRename,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc := &fakeAnimeAnalysisService{
+					analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+						return domain.AnimeAnalysisResult{
+							State:           domain.AnimeAnalysisStateSuccess,
+							TorrentHash:     req.TorrentHash,
+							TorrentName:     "One Punch Man TV-2",
+							Category:        "ani-raw",
+							DefaultStrategy: tc.defaultStrategy,
+							Plan: &domain.AnimeEnrichmentPlan{
+								TorrentHash:     req.TorrentHash,
+								Title:           "One Punch Man",
+								SeasonCode:      "S02",
+								DefaultStrategy: tc.defaultStrategy,
+								RangeSummary:    "One Punch Man - S02E01.mkv",
+								Episodes: []domain.AnimeEpisodePlan{
+									{EpisodeNumber: 1, EpisodeCode: "E01", VideoSourcePath: "ep.01.mkv", FlatVideoTarget: "One Punch Man - S02E01.mkv", RemuxTargetName: "One Punch Man - S02E01.mkv"},
+								},
+							},
+						}, nil
+					},
+				}
+
+				var gotPlan domain.AnimeEnrichmentPlan
+				h := newAnimeTestHandler(t, svc, func(w http.ResponseWriter, _ *http.Request, plan domain.AnimeEnrichmentPlan, _ bool) {
+					gotPlan = plan
+					w.WriteHeader(http.StatusAccepted)
+				})
+
+				// Verify GET renders strategy selector pre-selected with DefaultStrategy.
+				getReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=anime&hash=h123", http.NoBody)
+				getRec := httptest.NewRecorder()
+				h.ServeHTTP(getRec, getReq)
+				require.Equal(t, http.StatusOK, getRec.Code)
+
+				doc, err := goquery.NewDocumentFromReader(getRec.Body)
+				require.NoError(t, err)
+				applyForm := doc.Find(`form[action="/zamazka/analysis/apply"]`)
+				require.Equal(t, 1, applyForm.Length())
+				strategySelect := applyForm.Find(`select[name="strategy"]`)
+				require.Equal(t, 1, strategySelect.Length())
+				require.Equal(t, 1, strategySelect.Find(`option[value="flat_rename"]`).Length())
+				require.Equal(t, 1, strategySelect.Find(`option[value="remux"]`).Length())
+				require.Equal(t, string(tc.defaultStrategy), strategySelect.Find(`option[selected]`).AttrOr("value", ""))
+
+				// Verify POST forwards chosen strategy in plan.SelectedStrategy.
+				form := url.Values{
+					"type":     {"anime"},
+					"hash":     {"h123"},
+					"strategy": {string(tc.submitStrategy)},
+					"dry_run":  {"0"},
+				}
+				postReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+				postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				postRec := httptest.NewRecorder()
+				h.ServeHTTP(postRec, postReq)
+
+				require.Equal(t, http.StatusAccepted, postRec.Code)
+				require.Equal(t, tc.wantSelected, gotPlan.SelectedStrategy)
+				require.Equal(t, tc.wantSelected, gotPlan.EffectiveStrategy())
+			})
+		}
+	})
+
+	t.Run("apply rejects invalid strategy with 422 without invoking apply handler", func(t *testing.T) {
+		var applyCalled bool
+		svc := &fakeAnimeAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+				return domain.AnimeAnalysisResult{
+					State:           domain.AnimeAnalysisStateSuccess,
+					TorrentHash:     req.TorrentHash,
+					TorrentName:     "One Punch Man TV-2",
+					Category:        "ani-raw",
+					DefaultStrategy: domain.StrategyRemux,
+					EditablePattern: "[%g] %t - %e%*",
+					Title:           "One Punch Man",
+					Season:          "2",
+					Plan: &domain.AnimeEnrichmentPlan{
+						TorrentHash:     req.TorrentHash,
+						Title:           "One Punch Man",
+						SeasonCode:      "S02",
+						DefaultStrategy: domain.StrategyRemux,
+						RangeSummary:    "One Punch Man - S02E01.mkv",
+					},
+				}, nil
+			},
+		}
+		h := newAnimeTestHandler(t, svc, func(w http.ResponseWriter, _ *http.Request, _ domain.AnimeEnrichmentPlan, _ bool) {
+			applyCalled = true
+			w.WriteHeader(http.StatusAccepted)
+		})
+
+		form := url.Values{
+			"type":     {"anime"},
+			"hash":     {"h123"},
+			"manual":   {"1"},
+			"pattern":  {"[%g] %t - %e%*"},
+			"title":    {"One Punch Man"},
+			"season":   {"2"},
+			"strategy": {"invalid_mode"},
+			"dry_run":  {"0"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		require.False(t, applyCalled)
+
+		doc, err := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, err)
+		require.Equal(t, 1, doc.Find(`[role="alert"]`).Length())
+		require.Contains(t, doc.Find(`[role="alert"]`).Text(), "стратег")
+		require.Equal(t, "remux", doc.Find(`form[action="/zamazka/analysis/apply"] select[name="strategy"] option[selected]`).AttrOr("value", ""))
+		require.Contains(t, doc.Find(`a[href*="snapshot"]`).AttrOr("href", ""), "manual=1")
+	})
+
+	t.Run("defaults strategy selector to flat_rename when DefaultStrategy is empty and prioritizes AnimeApplyHandler over AnimeProcessing", func(t *testing.T) {
+		svc := &fakeAnimeAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+				return domain.AnimeAnalysisResult{
+					State:       domain.AnimeAnalysisStateSuccess,
+					TorrentHash: req.TorrentHash,
+					TorrentName: "One Punch Man",
+					Category:    "ani-raw",
+					Plan: &domain.AnimeEnrichmentPlan{
+						TorrentHash: req.TorrentHash,
+						Title:       "One Punch Man",
+						SeasonCode:  "S01",
+						Episodes: []domain.AnimeEpisodePlan{
+							{EpisodeNumber: 1, EpisodeCode: "E01", VideoSourcePath: "ep.01.mkv", FlatVideoTarget: "One Punch Man - S01E01.mkv"},
+						},
+					},
+				}, nil
+			},
+		}
+
+		var gotPlan domain.AnimeEnrichmentPlan
+		var serviceCalled bool
+		h, err := NewHandler("/zamazka", Dependencies{
+			AnimeAnalysis: svc,
+			AnimeProcessing: &stubAnimeProcessingService{
+				processFn: func(_ context.Context, _ domain.AnimeProcessRequest) (domain.AnimeProcessResult, error) {
+					serviceCalled = true
+					return domain.AnimeProcessResult{}, nil
+				},
+			},
+			AnimeApplyHandler: func(w http.ResponseWriter, _ *http.Request, plan domain.AnimeEnrichmentPlan, _ bool) {
+				gotPlan = plan
+				w.WriteHeader(http.StatusAccepted)
+			},
+		})
+		require.NoError(t, err)
+
+		getReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=anime&hash=h123", http.NoBody)
+		getRec := httptest.NewRecorder()
+		h.ServeHTTP(getRec, getReq)
+		require.Equal(t, http.StatusOK, getRec.Code)
+
+		doc, err := goquery.NewDocumentFromReader(getRec.Body)
+		require.NoError(t, err)
+		require.Equal(t, "flat_rename", doc.Find(`form[action="/zamazka/analysis/apply"] select[name="strategy"] option[selected]`).AttrOr("value", ""))
+
+		form := url.Values{
+			"type":     {"anime"},
+			"hash":     {"h123"},
+			"strategy": {"remux"},
+			"dry_run":  {"1"},
+		}
+		postReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		postRec := httptest.NewRecorder()
+		h.ServeHTTP(postRec, postReq)
+
+		require.Equal(t, http.StatusAccepted, postRec.Code)
+		require.Equal(t, domain.StrategyRemux, gotPlan.SelectedStrategy)
+		require.False(t, serviceCalled)
+	})
+
 	t.Run("apply blocks with 422 and PlanUnavailableReason when Plan is nil", func(t *testing.T) {
 		var applyCalled bool
 		svc := &fakeAnimeAnalysisService{
