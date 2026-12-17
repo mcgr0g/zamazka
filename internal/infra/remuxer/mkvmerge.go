@@ -2,17 +2,46 @@ package remuxer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"zamazka/internal/domain"
 )
 
-// Права доступа для создаваемых каталогов медиатеки (rwxr-x---)
-const targetDirPerms = 0750
+const (
+	// Права доступа для создаваемых каталогов медиатеки (rwxr-x---).
+	targetDirPerms      = 0750
+	mkvmergeExecutable  = "mkvmerge"
+	mkvExtension        = ".mkv"
+	iso6392Length       = 3
+	isoLangRussian      = "rus"
+	isoLangEnglish      = "eng"
+	isoLangJapanese     = "jpn"
+	isoLangUndetermined = "und"
+)
+
+// PlanEpisodeInput задаёт параметры сборки одного эпизода по подтверждённому плану обогащения.
+type PlanEpisodeInput struct {
+	SourceDir  string
+	TargetDir  string
+	TargetName string
+	VideoPath  string
+	Tracks     []domain.AnimeEpisodeTrackPlan
+	FontPaths  []string
+	TempSubDir string
+}
+
+// PlanEpisodeOutput возвращает путь и размер собранного итогового MKV-файла.
+type PlanEpisodeOutput struct {
+	FinalPath string
+	FileSize  int64
+}
 
 // MKVMergeRunner управляет системными вызовами утилиты mkvmerge.
 // Пассивно удовлетворяет интерфейсу processor.RemuxRunner.
@@ -27,28 +56,267 @@ func New(logger *slog.Logger) *MKVMergeRunner {
 	}
 }
 
+func (r *MKVMergeRunner) log() *slog.Logger {
+	if r != nil && r.logger != nil {
+		return r.logger
+	}
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// CheckAvailable проверяет наличие утилиты mkvmerge в PATH до создания каталогов.
+func (*MKVMergeRunner) CheckAvailable() error {
+	if _, err := exec.LookPath(mkvmergeExecutable); err != nil {
+		return fmt.Errorf("find mkvmerge executable: %w", err)
+	}
+	return nil
+}
+
+// RemuxPlanEpisode собирает один эпизод по плану через временный .tmp файл с метаданными дорожек,
+// перекодировкой не-UTF-8 субтитров и вложением шрифтов, атомарно заменяя итоговый MKV только при успехе.
+func (r *MKVMergeRunner) RemuxPlanEpisode(ctx context.Context, in *PlanEpisodeInput) (PlanEpisodeOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return PlanEpisodeOutput{}, fmt.Errorf("remux episode interrupted: %w", err)
+	}
+
+	targetDir, targetFileName, err := validatePlanInput(in)
+	if err != nil {
+		return PlanEpisodeOutput{}, err
+	}
+
+	mkvmergePath, err := exec.LookPath(mkvmergeExecutable)
+	if err != nil {
+		return PlanEpisodeOutput{}, fmt.Errorf("find mkvmerge executable: %w", err)
+	}
+
+	tempSubDir, cleanupTempSubDir, err := prepareTempSubDir(in.TempSubDir)
+	if err != nil {
+		return PlanEpisodeOutput{}, err
+	}
+	defer cleanupTempSubDir()
+
+	if mkErr := os.MkdirAll(targetDir, targetDirPerms); mkErr != nil {
+		return PlanEpisodeOutput{}, fmt.Errorf("create target directory %q: %w", targetDir, mkErr)
+	}
+
+	finalPath := filepath.Join(targetDir, targetFileName)
+	tmpPath := finalPath + ".tmp"
+	_ = os.Remove(tmpPath)
+
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	args, err := r.buildPlanArgs(in, tmpPath, tempSubDir)
+	if err != nil {
+		return PlanEpisodeOutput{}, err
+	}
+
+	if runErr := r.runMKVMergeCommand(ctx, mkvmergePath, args, tmpPath, targetFileName); runErr != nil {
+		return PlanEpisodeOutput{}, runErr
+	}
+
+	if renameErr := os.Rename(tmpPath, finalPath); renameErr != nil {
+		return PlanEpisodeOutput{}, fmt.Errorf("rename temporary remux file: %w", renameErr)
+	}
+	cleanupTmp = false
+
+	info, err := os.Stat(finalPath)
+	if err != nil {
+		return PlanEpisodeOutput{}, fmt.Errorf("stat remux output file: %w", err)
+	}
+
+	r.log().Info("planned episode remux completed", "target", targetFileName, "size", info.Size())
+	return PlanEpisodeOutput{
+		FinalPath: finalPath,
+		FileSize:  info.Size(),
+	}, nil
+}
+
+func validatePlanInput(in *PlanEpisodeInput) (targetDir, targetFileName string, err error) {
+	if in == nil {
+		return "", "", errors.New("remux episode requires non-nil input")
+	}
+	targetDir = strings.TrimSpace(in.TargetDir)
+	targetName := strings.TrimSpace(in.TargetName)
+	videoPath := strings.TrimSpace(in.VideoPath)
+	if targetDir == "" || targetName == "" || videoPath == "" {
+		return "", "", errors.New("remux episode requires target directory, target name and video path")
+	}
+
+	targetFileName = filepath.Base(targetName)
+	if !strings.EqualFold(filepath.Ext(targetFileName), mkvExtension) {
+		targetFileName += mkvExtension
+	}
+	return targetDir, targetFileName, nil
+}
+
+func prepareTempSubDir(inTempSubDir string) (dir string, cleanup func(), err error) {
+	trimmed := strings.TrimSpace(inTempSubDir)
+	if trimmed != "" {
+		return trimmed, func() {}, nil
+	}
+	ownTempDir, tempErr := os.MkdirTemp("", "zamazka-subtitles-*")
+	if tempErr != nil {
+		return "", nil, fmt.Errorf("create subtitle temp dir: %w", tempErr)
+	}
+	return ownTempDir, func() {
+		_ = os.RemoveAll(ownTempDir)
+	}, nil
+}
+
+func (r *MKVMergeRunner) runMKVMergeCommand(ctx context.Context, mkvmergePath string, args []string, tmpPath, targetFileName string) error {
+	r.log().Debug("executing planned mkvmerge command", "cmd", mkvmergePath, "target", targetFileName)
+
+	// #nosec G204
+	cmd := exec.CommandContext(ctx, mkvmergePath, args...)
+	output, err := cmd.CombinedOutput()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("mkvmerge execution interrupted: %w", ctxErr)
+	}
+	if err != nil {
+		return r.handleRemuxExecError(err, output, tmpPath, targetFileName)
+	}
+	return nil
+}
+
+func (*MKVMergeRunner) buildPlanArgs(in *PlanEpisodeInput, tmpPath, tempSubDir string) ([]string, error) {
+	args := []string{
+		"-o", tmpPath,
+		resolveSourcePath(in.SourceDir, in.VideoPath),
+	}
+
+	for idx, tr := range in.Tracks {
+		trackPath := resolveSourcePath(in.SourceDir, tr.SourcePath)
+		if tr.Kind == domain.AnimeTrackKindSubtitles {
+			preparedPath, err := prepareUTF8Subtitle(trackPath, tr.Language, tr.Group, idx, tempSubDir)
+			if err != nil {
+				return nil, fmt.Errorf("prepare subtitle track %d (%s): %w", idx, tr.SourcePath, err)
+			}
+			trackPath = preparedPath
+		}
+
+		args = append(args, "--language", "0:"+mapLanguageToISO639_2(tr.Language))
+		if group := strings.TrimSpace(tr.Group); group != "" {
+			args = append(args, "--track-name", "0:"+group)
+		}
+		args = append(args, trackPath)
+	}
+
+	for _, fontPath := range in.FontPaths {
+		fontAbs := resolveSourcePath(in.SourceDir, fontPath)
+		mime, ok := fontMIMEType(fontAbs)
+		if !ok {
+			continue
+		}
+		args = append(args, "--attachment-mime-type", mime, "--attach-file", fontAbs)
+	}
+
+	return args, nil
+}
+
+func (r *MKVMergeRunner) handleRemuxExecError(err error, output []byte, tmpPath, targetFileName string) error {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		validErr := validateWarningRemuxOutput(tmpPath)
+		if validErr == nil {
+			r.log().Warn("mkvmerge completed with warnings", "target", targetFileName, "output", strings.TrimSpace(string(output)))
+			return nil
+		}
+		return fmt.Errorf("mkvmerge exited with warning and invalid output (%w): %w, output: %s", validErr, err, strings.TrimSpace(string(output)))
+	}
+	return fmt.Errorf("mkvmerge execution failed: %w, output: %s", err, strings.TrimSpace(string(output)))
+}
+
+func validateWarningRemuxOutput(tmpPath string) error {
+	info, err := os.Stat(tmpPath)
+	if err != nil {
+		return fmt.Errorf("stat temporary remux output: %w", err)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return errors.New("temporary remux output is not a regular file")
+	}
+	if info.Size() <= 0 {
+		return errors.New("temporary remux output is empty")
+	}
+	status, err := checkEBMLHeader(tmpPath)
+	if err != nil {
+		return err
+	}
+	if status != domain.RemuxFileIntact {
+		return fmt.Errorf("invalid ebml header: %s", status)
+	}
+	return nil
+}
+
+func resolveSourcePath(sourceDir, filePath string) string {
+	trimmed := strings.TrimSpace(filePath)
+	if filepath.IsAbs(trimmed) || strings.TrimSpace(sourceDir) == "" {
+		return trimmed
+	}
+	return filepath.Join(sourceDir, trimmed)
+}
+
+func mapLanguageToISO639_2(lang string) string {
+	clean := strings.ToLower(strings.TrimSpace(lang))
+	switch clean {
+	case "ru", isoLangRussian, "russian":
+		return isoLangRussian
+	case "en", isoLangEnglish, "english":
+		return isoLangEnglish
+	case "ja", "jp", isoLangJapanese, "jap", "japanese":
+		return isoLangJapanese
+	}
+	if len(clean) == iso6392Length && isASCIIAlpha(clean) {
+		return clean
+	}
+	return isoLangUndetermined
+}
+
+func isASCIIAlpha(s string) bool {
+	for i := range len(s) {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func fontMIMEType(path string) (string, bool) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".ttf":
+		return "application/x-truetype-font", true
+	case ".otf":
+		return "application/vnd.ms-opentype", true
+	default:
+		return "", false
+	}
+}
+
 // Execute последовательно собирает каждую серию из задачи, запуская mkvmerge через os/exec.
 func (r *MKVMergeRunner) Execute(ctx context.Context, task *domain.AnimeTask) error {
-	r.logger.Info("starting anime remux pipeline", "torrent_hash", task.TorrentHash, "episodes_count", len(task.Episodes))
+	r.log().Info("starting anime remux pipeline", "torrent_hash", task.TorrentHash, "episodes_count", len(task.Episodes))
 
-	mkvmergePath, err := exec.LookPath("mkvmerge")
+	mkvmergePath, err := exec.LookPath(mkvmergeExecutable)
 	if err != nil {
 		return fmt.Errorf("failed to find required remux utility mkvmerge: %w", err)
 	}
 
 	// Создаем целевую директорию медиатеки, если её нет на NAS
-	if err := os.MkdirAll(task.TargetPath, targetDirPerms); err != nil {
-		return fmt.Errorf("failed to create target directory %q: %w", task.TargetPath, err)
+	if mkErr := os.MkdirAll(task.TargetPath, targetDirPerms); mkErr != nil {
+		return fmt.Errorf("failed to create target directory %q: %w", task.TargetPath, mkErr)
 	}
 
 	for i := range task.Episodes {
 		// Проверяем, не отменил ли пользователь операцию в UI или не остановился ли контейнер
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("remux pipeline interrupted: %w", err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("remux pipeline interrupted: %w", ctxErr)
 		}
 
-		if err := r.remuxEpisode(ctx, mkvmergePath, task.SavePath, task.TargetPath, &task.Episodes[i]); err != nil {
-			return fmt.Errorf("failed to process episode %d: %w", task.Episodes[i].EpisodeNum, err)
+		if epErr := r.remuxEpisode(ctx, mkvmergePath, task.SavePath, task.TargetPath, &task.Episodes[i]); epErr != nil {
+			return fmt.Errorf("failed to process episode %d: %w", task.Episodes[i].EpisodeNum, epErr)
 		}
 	}
 
@@ -57,10 +325,10 @@ func (r *MKVMergeRunner) Execute(ctx context.Context, task *domain.AnimeTask) er
 
 // remuxEpisode собирает один конкретный эпизод, используя безопасную стратегию .tmp файлов
 func (r *MKVMergeRunner) remuxEpisode(ctx context.Context, mkvmergePath, srcDir, dstDir string, ep *domain.AnimeEpisode) error {
-	finalPath := filepath.Join(dstDir, ep.TargetName+".mkv")
+	finalPath := filepath.Join(dstDir, ep.TargetName+mkvExtension)
 	tmpPath := finalPath + ".tmp"
 
-	r.logger.Debug("processing episode item", "episode", ep.EpisodeNum, "target", ep.TargetName)
+	r.log().Debug("processing episode item", "episode", ep.EpisodeNum, "target", ep.TargetName)
 
 	// Формируем аргументы для mkvmerge CLI
 	// Базовый синтаксис: mkvmerge -o <выходной_файл> <видео_файл> <звук1> <субтитры1>
@@ -83,7 +351,7 @@ func (r *MKVMergeRunner) remuxEpisode(ctx context.Context, mkvmergePath, srcDir,
 	}
 
 	// Структурное логирование точной CLI команды перед запуском (п. 9.1 / 9.2)
-	r.logger.Debug("executing mkvmerge command", "cmd", mkvmergePath, "args", args)
+	r.log().Debug("executing mkvmerge command", "cmd", mkvmergePath, "args", args)
 
 	// #nosec G204
 	cmd := exec.CommandContext(ctx, mkvmergePath, args...)
@@ -101,6 +369,6 @@ func (r *MKVMergeRunner) remuxEpisode(ctx context.Context, mkvmergePath, srcDir,
 		return fmt.Errorf("failed to rename temporary remux file: %w", err)
 	}
 
-	r.logger.Info("episode remux completed successfully", "file", ep.TargetName)
+	r.log().Info("episode remux completed successfully", "file", ep.TargetName)
 	return nil
 }
