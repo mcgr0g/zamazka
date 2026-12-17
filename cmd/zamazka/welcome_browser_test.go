@@ -35,6 +35,7 @@ const (
 	e2eExitLimit   = 8 * time.Second
 	e2eDialTimeout = 300 * time.Millisecond
 	e2eQBLoginPath = "/api/v2/auth/login"
+	aboutBlankURL  = "about:blank"
 )
 
 type welcomeBrowserDOM struct {
@@ -375,7 +376,6 @@ func inspectWelcomeInIsolatedBrowser(t *testing.T, port int, basePath string, re
 		netMu    sync.Mutex
 		requests []string
 	)
-	const aboutBlankURL = "about:blank"
 	require.NoError(t, chromedp.Listen(browserCtx, func(ev any) {
 		reqEv, ok := ev.(*network.EventRequestWillBeSent)
 		if !ok || reqEv.Request == nil || reqEv.Request.URL == aboutBlankURL {
