@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"zamazka/internal/domain"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
+	"zamazka/internal/infra/remuxer"
 	"zamazka/internal/usecase/animeprocessing"
 )
 
@@ -356,5 +359,43 @@ func TestQBAnimeProcessingAdapter_ErrorMapping(t *testing.T) {
 		err = adapter.SetCategory(ctx, "h1", "anime")
 		require.ErrorIs(t, err, apiErr)
 		require.NotErrorIs(t, err, domain.ErrAnimeProcQBittorrentUnavailable)
+	})
+}
+
+func TestRemuxRunnerAdapter(t *testing.T) {
+	t.Run("nil runner returns error on CheckAvailable and RemuxEpisode", func(t *testing.T) {
+		t.Parallel()
+		adapter := newRemuxRunnerAdapter(nil)
+		require.Error(t, adapter.CheckAvailable())
+		_, err := adapter.RemuxEpisode(t.Context(), animeprocessing.RemuxEpisodeInput{})
+		require.Error(t, err)
+	})
+
+	t.Run("delegates CheckAvailable and RemuxEpisode to MKVMergeRunner", func(t *testing.T) {
+		sourceDir := t.TempDir()
+		targetDir := t.TempDir()
+		fakeBin := t.TempDir()
+
+		videoPath := filepath.Join(sourceDir, "ep01.mkv")
+		require.NoError(t, os.WriteFile(videoPath, []byte("video"), 0o600))
+
+		fakeMKV := filepath.Join(fakeBin, "mkvmerge")
+		script := "#!/bin/sh\nout=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then shift; out=\"$1\"; break; fi\n  shift\ndone\nprintf '\\x1a\\x45\\xdf\\xa3ok' > \"$out\"\n"
+		//nolint:gosec // G306: тестовый исполняемый скрипт fake mkvmerge в t.TempDir()
+		require.NoError(t, os.WriteFile(fakeMKV, []byte(script), 0o755))
+		t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		adapter := newRemuxRunnerAdapter(remuxer.New(nil))
+		require.NoError(t, adapter.CheckAvailable())
+
+		out, err := adapter.RemuxEpisode(t.Context(), animeprocessing.RemuxEpisodeInput{
+			SourceDir:  sourceDir,
+			TargetDir:  targetDir,
+			TargetName: "Show - S01E01.mkv",
+			VideoPath:  "ep01.mkv",
+		})
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(targetDir, "Show - S01E01.mkv"), out.FinalPath)
+		require.Greater(t, out.FileSize, int64(0))
 	})
 }

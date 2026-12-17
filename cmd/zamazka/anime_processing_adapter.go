@@ -8,6 +8,7 @@ import (
 
 	"zamazka/internal/domain"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
+	"zamazka/internal/infra/remuxer"
 	"zamazka/internal/usecase/animeprocessing"
 )
 
@@ -137,4 +138,44 @@ func mapQBAnimeProcessingError(err error) error {
 	}
 
 	return err
+}
+
+// remuxRunnerAdapter адаптирует remuxer.MKVMergeRunner к интерфейсу animeprocessing.RemuxRunner.
+type remuxRunnerAdapter struct {
+	runner *remuxer.MKVMergeRunner
+}
+
+// newRemuxRunnerAdapter создаёт адаптер раннера mkvmerge для сервиса обработки аниме.
+func newRemuxRunnerAdapter(runner *remuxer.MKVMergeRunner) animeprocessing.RemuxRunner {
+	return &remuxRunnerAdapter{runner: runner}
+}
+
+func (a *remuxRunnerAdapter) CheckAvailable() error {
+	if a.runner == nil {
+		return errors.New("remux runner is not configured")
+	}
+	return a.runner.CheckAvailable()
+}
+
+//nolint:gocritic // hugeParam: удовлетворяет контракту animeprocessing.RemuxRunner
+func (a *remuxRunnerAdapter) RemuxEpisode(ctx context.Context, in animeprocessing.RemuxEpisodeInput) (animeprocessing.RemuxEpisodeOutput, error) {
+	if a.runner == nil {
+		return animeprocessing.RemuxEpisodeOutput{}, errors.New("remux runner is not configured")
+	}
+	out, err := a.runner.RemuxPlanEpisode(ctx, &remuxer.PlanEpisodeInput{
+		SourceDir:  in.SourceDir,
+		TargetDir:  in.TargetDir,
+		TargetName: in.TargetName,
+		VideoPath:  in.VideoPath,
+		Tracks:     in.Tracks,
+		FontPaths:  in.FontPaths,
+		TempSubDir: in.TempSubDir,
+	})
+	if err != nil {
+		return animeprocessing.RemuxEpisodeOutput{}, err
+	}
+	return animeprocessing.RemuxEpisodeOutput{
+		FinalPath: out.FinalPath,
+		FileSize:  out.FileSize,
+	}, nil
 }

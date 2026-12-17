@@ -4,27 +4,28 @@
 
 ## Архитектура и состав пакетов
 
-Точка запуска `cmd/zamazka` загружает и проверяет конфигурацию, инициализирует логирование и SQLite-хранилище истории, выполняет единственную попытку входа в qBittorrent (нефатальную при отказе), собирает снимок `environment.Info`, прикладные сервисы `downloads`, `movieanalysis`, `seriesanalysis` и `animeanalysis` (с адаптером qBittorrent, парсерами `mediaparse`, read-only чтением контрольной точки переупаковки из `db.Repository` и проверкой MKV-файлов через `remuxer.MKVChecker`) и запускает HTTP-сервер Web UI (`internal/web`) на `127.0.0.1`. Обработчики применения подтверждённых планов (`apply`), прямого повтора переупаковки и устаревший конвейер `processor` в `cmd/zamazka` на текущий момент не подключаются.
+Точка запуска `cmd/zamazka` загружает и проверяет конфигурацию, инициализирует логирование и SQLite-хранилище истории, выполняет единственную попытку входа в qBittorrent (нефатальную при отказе), собирает снимок `environment.Info`, прикладные сервисы `downloads`, `movieanalysis`, `seriesanalysis`, `animeanalysis` и `animeprocessing` (с адаптерами qBittorrent и `MKVMergeRunner`, парсерами `mediaparse`, `db.Repository`, проверкой MKV-файлов `remuxer.MKVChecker` и проверкой диска/inode `remuxer.DiskChecker`), восстанавливает зависшие задачи переупаковки (`RecoverStaleProcessing`) до запуска HTTP-сервера Web UI (`internal/web`) на `127.0.0.1` и при остановке ожидает завершения активных фоновых задач обработки аниме (`Wait`) с ограниченным таймаутом до закрытия базы данных. Обработчики применения подтверждённых планов фильмов и сериалов (`POST /analysis/apply` для `kino` и `serial`) и устаревший конвейер `processor` в `cmd/zamazka` на текущий момент не подключаются.
 
 ### Текущие пакеты
 
 | Расположение | Назначение |
 |---|---|
-| `cmd/zamazka` | сборка зависимостей (адаптеры qBittorrent, парсеры `mediaparse`, `db.Repository`, `remuxer.MKVChecker`), инициализация приложения, запуск HTTP-сервера Web UI и завершение процесса |
+| `cmd/zamazka` | сборка зависимостей (адаптеры qBittorrent и `MKVMergeRunner`, парсеры `mediaparse`, `db.Repository`, `remuxer.MKVChecker`, `remuxer.DiskChecker`), инициализация приложения, восстановление зависших задач, запуск HTTP-сервера Web UI и graceful shutdown |
 | `internal/infra/config` | загрузка конфигурации (внешний TOML / встроенный TOML через `go:embed` + 5 поддерживаемых ENV) и валидация |
 | `internal/logger` | настройка и создание модульных JSON-логгеров на `log/slog` |
-| `internal/domain` | категории, режимы, доменные сущности (`Serial`, `Kino`, `Anime`) и DTO анализа и применения |
+| `internal/domain` | категории, режимы, доменные сущности (`Serial`, `Kino`, `Anime`, `ExternalArtifact`), DTO анализа и обработки и sentinel-ошибки |
 | `internal/usecase/environment` | формирование снимка состояния и действующих настроек (`Info`, `CategoryPair`, `ConnectionStatus`) для обзора `welcome` |
 | `internal/usecase/downloads` | получение списков загрузок и подтверждённое удаление по настроенным категориям qBittorrent |
 | `internal/usecase/movieanalysis` | read-only анализ фильма, разрешение конфликта видеофайлов, ручной пересчёт и диагностический снимок |
 | `internal/usecase/seriesanalysis` | read-only анализ сериала и простых аниме-раздач, непрерывность серий, конфликты, ручной пересчёт и снимок |
 | `internal/usecase/animeanalysis` | read-only анализ сложного аниме, группы озвучки и субтитров, конфликты, переиспользование MKV при сбойной переупаковке, план и снимок |
+| `internal/usecase/animeprocessing` | исполнение подтверждённого плана сложного аниме (`flat_rename` и фоновый `remux`), режим `DryRun`, поэпизодный `retry`, учёт `external_files` и восстановление зависших задач |
 | `internal/usecase/processor` | legacy-пакет черновой оркестрации анализа и применения (с известным расхождением границы фаз; постепенно заменяется чистыми пакетами `internal/usecase/*`) |
 | `internal/mediaparse` | разбор имён и структуры по стратегиям (`MovieParser`, `SeriesParser`, `AnimeParser`), классификация расширений, бонусов `extra`, постера и шрифтов, трансляция плейсхолдеров |
-| `internal/infra/db` | SQLite-хранилище, встроенные SQL-миграции (`migrations/`) и репозиторий истории |
-| `internal/infra/qbittorrent` | фабрика и адаптер `v3` (WebUI API qBittorrent 5, пути `/api/v2/...`), общие типы и ошибки в `types/` |
-| `internal/infra/remuxer` | read-only проверка наличия и целостности готовых MKV (`MKVChecker`) и запуск внешней утилиты `mkvmerge` для переупаковки аниме в целевой каталог |
-| `internal/web` | серверный Web UI (обзор `welcome`, списки загрузок, удаление, анализ фильма, сериала и аниме со снимками, `501` на неподключённых переходах применения и повтора) на `html/template` и встроенном CSS по [ADR-002](decisions/ADR-002-server-rendered-web-ui.md) |
+| `internal/infra/db` | SQLite-хранилище, встроенные SQL-миграции (`migrations/`) и репозиторий истории (включая чекпоинты `anime_remux_episodes` и реестр внешних файлов `external_files`) |
+| `internal/infra/qbittorrent` | фабрика и адаптер `v3` (WebUI API qBittorrent 5, пути `/api/v2/...`, категории и теги), общие типы и ошибки в `types/` |
+| `internal/infra/remuxer` | read-only проверка наличия и целостности готовых MKV (`MKVChecker`), перекодировка субтитров в UTF-8, проверка свободного места и inode (`DiskChecker`) и запуск внешней утилиты `mkvmerge` (`MKVMergeRunner`) для переупаковки аниме в целевой каталог |
+| `internal/web` | серверный Web UI (обзор `welcome`, списки загрузок, удаление, анализ фильма, сериала и аниме со снимками, подключённые `POST /analysis/apply` для аниме и `POST /anime/retry` с экраном результата `anime_result.html`, а также `501` на неподключённом применении планов фильмов и сериалов) на `html/template` и встроенном CSS по [ADR-002](decisions/ADR-002-server-rendered-web-ui.md) |
 
 ### Целевые расширения по спецификациям
 
@@ -57,4 +58,4 @@
 
 В текущей реализации `internal/usecase/processor` фаза анализа возвращает DTO, а обработчики применения повторно запрашивают файлы у qBittorrent без версионированного снимка и проверки отпечатка; целевая граница фаз описана в [ADR-001](decisions/ADR-001-analysis-processing-boundary.md) и [contracts/analysis-and-plan.md](contracts/analysis-and-plan.md) со статусом `proposed`.
 
-Кроме того, в `cmd/zamazka` сейчас подключены только экраны обзора `welcome`, списков загрузок (`downloads`) и анализа (`movieanalysis`, `seriesanalysis`, `animeanalysis` с read-only проверкой истории и MKV), тогда как обработчики применения планов (`POST /analysis/apply`), прямого повтора переупаковки (`POST /anime/retry`), `processor` и запуск `mkvmerge` пока не подключены и на соответствующих переходах возвращают `501 Not Implemented`. Наличие пакетов `processor` и исполнителя переупаковки в репозитории не означает готовности сквозного применения; фактическое состояние каждой возможности приведено в разделе `Current State` соответствующего `brief.md` и в `tasks.md`.
+Кроме того, в `cmd/zamazka` и `internal/web` подключены экраны обзора `welcome`, списков загрузок (`downloads`), анализа (`movieanalysis`, `seriesanalysis`, `animeanalysis`) и обработка сложных аниме (`animeprocessing`: `POST /analysis/apply` с `type=anime` и `POST /anime/retry`), тогда как обработчики применения планов фильмов и сериалов (`POST /analysis/apply` для `kino` и `serial`) и legacy-пакет `processor` пока не подключены и возвращают `501 Not Implemented` до реализации `apply-processing`. Наличие `processor` в репозитории не означает готовности сквозного применения фильмов и сериалов; фактическое состояние каждой возможности приведено в разделе `Current State` соответствующего `brief.md` и в `tasks.md`.

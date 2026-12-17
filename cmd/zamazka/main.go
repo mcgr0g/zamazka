@@ -20,6 +20,7 @@ import (
 	"zamazka/internal/logger"
 	"zamazka/internal/mediaparse"
 	"zamazka/internal/usecase/animeanalysis"
+	"zamazka/internal/usecase/animeprocessing"
 	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/movieanalysis"
 	"zamazka/internal/usecase/seriesanalysis"
@@ -27,6 +28,8 @@ import (
 )
 
 var appVersion string = "dev"
+
+const animeProcessingShutdownTimeout = 5 * time.Second
 
 // startupConnection is retained for the startup overview without another login.
 type startupConnection struct {
@@ -175,24 +178,71 @@ func run(ctx context.Context) error {
 		newQBSeriesAnalysisAdapter(connection.Client, cfg.QBittorrent.CategorySeriesPending),
 		newSeriesParserFromConfig(cfg),
 	)
+	mkvChecker := remuxer.NewMKVChecker()
 	animeAnalysisSvc := animeanalysis.NewService(
 		newQBAnimeAnalysisAdapter(connection.Client, cfg.QBittorrent.CategoryAnimePending),
 		repo,
-		remuxer.NewMKVChecker(),
+		mkvChecker,
 		newAnimeParserFromConfig(cfg),
 		animeanalysis.Options{
 			DefaultStrategy: cfg.AnimeProcessing.Strategy,
 		},
 		logger.New("animeanalysis"),
 	)
+
+	animeProcessingSvc := animeprocessing.NewService(
+		ctx,
+		newQBAnimeProcessingAdapter(connection.Client),
+		repo,
+		newRemuxRunnerAdapter(remuxer.New(logger.New("remuxer"))),
+		mkvChecker,
+		remuxer.NewDiskChecker(),
+		animeprocessing.Options{
+			PendingCategory:  cfg.QBittorrent.CategoryAnimePending,
+			EnrichedCategory: cfg.QBittorrent.CategoryAnimeEnriched,
+			DefaultStrategy:  cfg.AnimeProcessing.Strategy,
+			RemuxTag:         cfg.AnimeProcessing.RemuxTag,
+		},
+		logger.New("animeprocessing"),
+	)
+	// Wait runs before store.Close() (LIFO defer order) so active remux tasks finish writing status.
+	defer waitAnimeProcessing(animeProcessingSvc, animeProcessingShutdownTimeout, appLogger)
+
+	if _, recErr := animeProcessingSvc.RecoverStaleProcessing(ctx); recErr != nil {
+		if ctx.Err() != nil {
+			appLogger.Info("shutting down gracefully")
+			return nil
+		}
+		return fmt.Errorf("failed to recover stale anime processing: %w", recErr)
+	}
+
 	return runWebServer(ctx, cfg.Web, web.Dependencies{
-		Overview:       info,
-		Downloads:      downloadsSvc,
-		MovieAnalysis:  movieAnalysisSvc,
-		SeriesAnalysis: seriesAnalysisSvc,
-		AnimeAnalysis:  animeAnalysisSvc,
-		Logger:         logger.New("web"),
+		Overview:        info,
+		Downloads:       downloadsSvc,
+		MovieAnalysis:   movieAnalysisSvc,
+		SeriesAnalysis:  seriesAnalysisSvc,
+		AnimeAnalysis:   animeAnalysisSvc,
+		AnimeProcessing: animeProcessingSvc,
+		Logger:          logger.New("web"),
 	}, appLogger)
+}
+
+func waitAnimeProcessing(svc interface{ Wait() }, timeout time.Duration, appLogger *slog.Logger) {
+	if svc == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		svc.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		appLogger.Warn("timed out waiting for background anime processing tasks to stop", "timeout", timeout)
+	}
 }
 
 func mapParseStrategies(raw []config.Strategy) []mediaparse.ParseStrategy {
