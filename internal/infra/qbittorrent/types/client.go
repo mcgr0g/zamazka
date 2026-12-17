@@ -10,7 +10,11 @@ type Client interface {
 	GetDownloads(ctx context.Context, category string) ([]Download, error)
 	GetFiles(ctx context.Context, hash string) ([]File, error)
 	GetProperties(ctx context.Context, hash string) (*Properties, error)
+	GetCategories(ctx context.Context) (map[string]Category, error)
 	Delete(ctx context.Context, hash string, deleteFiles bool) error
 	RenameFile(ctx context.Context, hash, oldPath, newPath string) error
 	SetCategory(ctx context.Context, hash, category string) error
+	CreateTags(ctx context.Context, tags []string) error
+	AddTags(ctx context.Context, hash string, tags []string) error
+	RemoveTags(ctx context.Context, hash string, tags []string) error
 }

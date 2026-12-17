@@ -31,6 +31,12 @@ func (stubStartupClient) GetDownloads(context.Context, string) ([]qbtypes.Downlo
 func (stubStartupClient) GetFiles(context.Context, string) ([]qbtypes.File, error) {
 	return nil, nil
 }
+func (stubStartupClient) GetCategories(context.Context) (map[string]qbtypes.Category, error) {
+	return nil, nil
+}
+func (stubStartupClient) CreateTags(context.Context, []string) error         { return nil }
+func (stubStartupClient) AddTags(context.Context, string, []string) error    { return nil }
+func (stubStartupClient) RemoveTags(context.Context, string, []string) error { return nil }
 
 func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 	cfg := &config.Config{

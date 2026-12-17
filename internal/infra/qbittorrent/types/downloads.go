@@ -10,7 +10,14 @@ type Download struct {
 	NumFiles int     `json:"num_files"`
 	State    string  `json:"state"`
 	Progress float64 `json:"progress"`
+	AutoTMM  bool    `json:"auto_tmm"`
 	Tags     string  `json:"tags"`
+}
+
+// Category представляет настроенную категорию загрузок в qBittorrent.
+type Category struct {
+	Name     string `json:"name"`
+	SavePath string `json:"savePath"`
 }
 
 // File представляет файл внутри загрузки

@@ -37,9 +37,9 @@ func (c qbAnalysisClient) getDownload(ctx context.Context, hash string) (qbtypes
 	}
 
 	targetHash := strings.TrimSpace(hash)
-	for _, d := range items {
-		if d.Hash == targetHash {
-			return d, nil
+	for i := range items {
+		if items[i].Hash == targetHash {
+			return items[i], nil
 		}
 	}
 

@@ -44,6 +44,12 @@ func (m *mockQBitClient) RenameFile(_ context.Context, _, oldPath, newPath strin
 func (*mockQBitClient) GetProperties(_ context.Context, _ string) (*qbtypes.Properties, error) {
 	return nil, nil
 }
+func (*mockQBitClient) GetCategories(_ context.Context) (map[string]qbtypes.Category, error) {
+	return nil, nil
+}
+func (*mockQBitClient) CreateTags(_ context.Context, _ []string) error           { return nil }
+func (*mockQBitClient) AddTags(_ context.Context, _ string, _ []string) error    { return nil }
+func (*mockQBitClient) RemoveTags(_ context.Context, _ string, _ []string) error { return nil }
 func (*mockQBitClient) GetDownloads(_ context.Context, _ string) ([]qbtypes.Download, error) {
 	return []qbtypes.Download{{Hash: "opm2", Name: "One Punch Man TV-2"}}, nil
 }

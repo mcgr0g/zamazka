@@ -14,7 +14,7 @@
 
 Адаптер поддерживает версионирование через фабрику и автономные подпакеты:
 
-- общие типы данных (`Download`, `File`, `Properties`), ошибки и базовый интерфейс `Client` вынесены в `internal/infra/qbittorrent/types`, что исключает циклические зависимости между версиями;
+- общие типы данных (`Download`, `File`, `Properties`, `Category`), ошибки и базовый интерфейс `Client` вынесены в `internal/infra/qbittorrent/types`, что исключает циклические зависимости между версиями;
 - фабрика `qbittorrent.New` в `internal/infra/qbittorrent` выбирает реализацию по `qbittorrent.api_version`; для неподдерживаемых значений возвращается `types.AdapterError`;
 - текущая реализация располагается в `internal/infra/qbittorrent/v3` и используется для `api_version = "v3"` (а также `"v2"` для обратной совместимости).
 
@@ -26,15 +26,19 @@
 
 ## Операции и ошибки
 
-Базовый интерфейс `types.Client` определяет 7 операций:
+Базовый интерфейс `types.Client` определяет 11 операций:
 
 - `Login(ctx)` — аутентификация (без автоматического повтора редиректа, чтобы не пересылать учётные данные повторно);
-- `GetDownloads(ctx, category)` — получение списка загрузок (по категории или всех при пустой категории);
+- `GetDownloads(ctx, category)` — получение списка загрузок (по категории или всех при пустой категории), включая признак автоматического управления путями (`AutoTMM`);
 - `GetFiles(ctx, hash)` — получение списка файлов загрузки;
 - `GetProperties(ctx, hash)` — получение свойств загрузки;
+- `GetCategories(ctx)` — получение словаря настроенных категорий qBittorrent (`Category.Name`, `Category.SavePath`) через `GET /api/v2/torrents/categories`;
 - `Delete(ctx, hash, deleteFiles)` — удаление торрента (с файлами или без);
-- `RenameFile(ctx, hash, oldPath, newPath)` — переименование файла внутри загрузки;
-- `SetCategory(ctx, hash, category)` — смена категории загрузки.
+- `RenameFile(ctx, hash, oldPath, newPath)` — переименование файла внутри загрузки (POST form body `/api/v2/torrents/renameFile`, с маппингом `403` в `AuthError`);
+- `SetCategory(ctx, hash, category)` — смена категории загрузки (POST form body `/api/v2/torrents/setCategory`, с маппингом `403` в `AuthError`);
+- `CreateTags(ctx, tags)` — создание тегов в qBittorrent (`POST /api/v2/torrents/createTags`, form body `tags=a,b`);
+- `AddTags(ctx, hash, tags)` — присвоение тегов загрузке (`POST /api/v2/torrents/addTags`, form body `hashes=H&tags=a,b`);
+- `RemoveTags(ctx, hash, tags)` — снятие тегов с загрузки (`POST /api/v2/torrents/removeTags`, form body `hashes=H&tags=a,b`).
 
 ### Потребительские контракты и обработка ошибок
 
@@ -48,7 +52,6 @@
 
 В соответствии с утверждёнными требованиями следующих спецификаций контракт адаптера расширяется на этапе их проектирования:
 
-- получение путей каталогов категорий qBittorrent и управление тегами (`createTags`, `addTags`, `removeTags`) — для [anime-processing](../../specs/anime-processing/requirements.md) и [processing-history](../../specs/processing-history/requirements.md);
 - переименование корневого каталога (`renameFolder`) при необходимости — для [post-actions](../../specs/post-actions/requirements.md).
 
 ## Границы ответственности

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
@@ -59,7 +58,7 @@ func (c *client) getDownloadsAttempt(ctx context.Context, params url.Values) ([]
 	}()
 
 	if resp.StatusCode == http.StatusForbidden {
-		return nil, &qbtypes.AuthError{Message: "session expired, re-authentication required"}
+		return nil, &qbtypes.AuthError{Message: errSessionExpired}
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -97,7 +96,7 @@ func (c *client) GetProperties(ctx context.Context, hash string) (*qbtypes.Prope
 	}()
 
 	if resp.StatusCode == http.StatusForbidden {
-		return nil, &qbtypes.AuthError{Message: "session expired, re-authentication required"}
+		return nil, &qbtypes.AuthError{Message: errSessionExpired}
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -120,28 +119,7 @@ func (c *client) Delete(ctx context.Context, hash string, deleteFiles bool) erro
 		"deleteFiles": []string{fmt.Sprintf("%t", deleteFiles)},
 	}
 
-	resp, err := c.doRequest(ctx, "POST", "/api/v2/torrents/delete", strings.NewReader(form.Encode()), nil)
-	if err != nil {
-		c.logger.Error("failed delete download", "hash", hash, "err", err)
-		return err
-	}
-	defer func() {
-		err = resp.Body.Close()
-		if err != nil {
-			c.logger.Error("failed close delete response", "hash", hash, "err", err)
-		}
-	}()
-
-	if resp.StatusCode == http.StatusForbidden {
-		return &qbtypes.AuthError{Message: "session expired, re-authentication required"}
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
-	}
-
-	return nil
+	return c.doFormPost(ctx, "/api/v2/torrents/delete", form, "delete download")
 }
 
 // SetCategory отправляет POST-запрос для изменения категории (перевода в enriched-статус).
@@ -154,20 +132,5 @@ func (c *client) SetCategory(ctx context.Context, hash, category string) error {
 		"category": []string{category},
 	}
 
-	resp, err := c.doRequest(ctx, "POST", "/api/v2/torrents/setCategory", nil, form)
-	if err != nil {
-		return fmt.Errorf("qbittorrent: failed to execute set category request: %w", err)
-	}
-	defer func() {
-		if errClose := resp.Body.Close(); errClose != nil {
-			c.logger.Error("failed to close response body in set category command", "err", errClose)
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("qbittorrent: set category failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	return nil
+	return c.doFormPost(ctx, "/api/v2/torrents/setCategory", form, "set category")
 }

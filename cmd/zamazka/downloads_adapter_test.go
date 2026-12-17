@@ -29,6 +29,22 @@ func (s *stubQBClient) Delete(_ context.Context, _ string, _ bool) error {
 	return s.deleteErr
 }
 
+func (*stubQBClient) GetCategories(_ context.Context) (map[string]qbtypes.Category, error) {
+	return nil, nil
+}
+
+func (*stubQBClient) CreateTags(_ context.Context, _ []string) error {
+	return nil
+}
+
+func (*stubQBClient) AddTags(_ context.Context, _ string, _ []string) error {
+	return nil
+}
+
+func (*stubQBClient) RemoveTags(_ context.Context, _ string, _ []string) error {
+	return nil
+}
+
 func TestNewQBDownloadsAdapterNilReturnsNil(t *testing.T) {
 	require.Nil(t, newQBDownloadsAdapter(nil))
 }

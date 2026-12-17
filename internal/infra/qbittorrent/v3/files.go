@@ -27,7 +27,7 @@ func (c *client) GetFiles(ctx context.Context, hash string) ([]qbtypes.File, err
 	}()
 
 	if resp.StatusCode == http.StatusForbidden {
-		return nil, &qbtypes.AuthError{Message: "session expired, re-authentication required"}
+		return nil, &qbtypes.AuthError{Message: errSessionExpired}
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -55,20 +55,5 @@ func (c *client) RenameFile(ctx context.Context, hash, oldPath, newPath string) 
 		"newPath": []string{newPath},
 	}
 
-	resp, err := c.doRequest(ctx, "POST", "/api/v2/torrents/renameFile", nil, form)
-	if err != nil {
-		return fmt.Errorf("qbittorrent: failed to execute rename file request: %w", err)
-	}
-	defer func() {
-		if errClose := resp.Body.Close(); errClose != nil {
-			c.logger.Error("failed to close response body in rename file command", "err", errClose)
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("qbittorrent: rename file failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	return nil
+	return c.doFormPost(ctx, "/api/v2/torrents/renameFile", form, "rename file")
 }

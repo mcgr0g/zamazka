@@ -28,7 +28,8 @@ func (a *qbDownloadsAdapter) ListByCategory(ctx context.Context, category string
 	}
 
 	result := make([]downloads.Torrent, 0, len(raw))
-	for _, d := range raw {
+	for i := range raw {
+		d := &raw[i]
 		result = append(result, downloads.Torrent{
 			Hash:     d.Hash,
 			Name:     d.Name,

@@ -41,6 +41,22 @@ func (f *fakeQBAnalysisClient) SetCategory(_ context.Context, hash, category str
 	return nil
 }
 
+func (*fakeQBAnalysisClient) GetCategories(_ context.Context) (map[string]qbtypes.Category, error) {
+	return nil, nil
+}
+
+func (*fakeQBAnalysisClient) CreateTags(_ context.Context, _ []string) error {
+	return nil
+}
+
+func (*fakeQBAnalysisClient) AddTags(_ context.Context, _ string, _ []string) error {
+	return nil
+}
+
+func (*fakeQBAnalysisClient) RemoveTags(_ context.Context, _ string, _ []string) error {
+	return nil
+}
+
 func (f *fakeQBAnalysisClient) GetDownloads(ctx context.Context, category string) ([]qbtypes.Download, error) {
 	f.lastCategory = category
 	if f.downloadsFn != nil {
