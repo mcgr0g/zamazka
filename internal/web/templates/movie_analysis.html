@@ -246,9 +246,18 @@
         {{- end}}
 
         <form method="post" action="{{.ApplyActionURL}}">
+          <input type="hidden" name="type" value="kino">
           <input type="hidden" name="hash" value="{{.TorrentHash}}">
           <input type="hidden" name="main_file" value="{{.PlanMainSource}}">
           <input type="hidden" name="target_name" value="{{.PlanTargetName}}">
+          <input type="hidden" name="title" value="{{.PlanTitle}}">
+          <input type="hidden" name="year" value="{{.PlanYear}}">
+          <input type="hidden" name="mode" value="{{.PlanMode}}">
+          <input type="hidden" name="matched_pattern" value="{{.PlanMatchedPattern}}">
+          {{- range .PlanDetectedParts}}
+          <input type="hidden" name="detected_parts" value="{{.}}">
+          {{- end}}
+          <input type="hidden" name="snapshot_json" value="{{.PlanSnapshotJSON}}">
           {{- range .PlanSkippedFiles}}
           <input type="hidden" name="skipped" value="{{.}}">
           {{- end}}

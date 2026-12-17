@@ -123,6 +123,20 @@ func snapshotHashPrefix(hash string) string {
 	return clean
 }
 
+func marshalInputSnapshotJSON(snap *domain.InputSnapshot, logger interface{ Error(string, ...any) }) string {
+	if snap == nil {
+		return ""
+	}
+	payload, err := json.Marshal(snap)
+	if err != nil {
+		if logger != nil {
+			logger.Error("failed to marshal input snapshot", "err", err)
+		}
+		return ""
+	}
+	return string(payload)
+}
+
 func (h *appHandler) renderApplyUnavailableHandoff(
 	w http.ResponseWriter,
 	r *http.Request,

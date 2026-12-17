@@ -62,6 +62,14 @@ type AnimeProcessingService interface {
 	RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error)
 }
 
+// ApplyProcessingService — минимальный потребительский интерфейс прикладного сервиса применения планов обогащения.
+type ApplyProcessingService interface {
+	ApplyMovie(ctx context.Context, req *domain.MovieApplyRequest) (domain.ApplyResult, error)
+	ApplySeries(ctx context.Context, req *domain.SeriesApplyRequest) (domain.ApplyResult, error)
+	ApplyAnime(ctx context.Context, req *domain.AnimeApplyRequest) (domain.AnimeProcessResult, error)
+	RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error)
+}
+
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview           environment.Info
@@ -70,6 +78,7 @@ type Dependencies struct {
 	SeriesAnalysis     SeriesAnalysisService
 	AnimeAnalysis      AnimeAnalysisService
 	AnimeProcessing    AnimeProcessingService
+	ApplyProcessing    ApplyProcessingService
 	AnalysisHandler    AnalysisHandler
 	MovieApplyHandler  MovieApplyHandler
 	SeriesApplyHandler SeriesApplyHandler
@@ -97,6 +106,7 @@ type appHandler struct {
 	seriesAnalysis     SeriesAnalysisService
 	animeAnalysis      AnimeAnalysisService
 	animeProcessing    AnimeProcessingService
+	applyProcessing    ApplyProcessingService
 	analysisHandler    AnalysisHandler
 	movieApplyHandler  MovieApplyHandler
 	seriesApplyHandler SeriesApplyHandler
@@ -187,6 +197,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		seriesAnalysis:     deps.SeriesAnalysis,
 		animeAnalysis:      deps.AnimeAnalysis,
 		animeProcessing:    deps.AnimeProcessing,
+		applyProcessing:    deps.ApplyProcessing,
 		analysisHandler:    deps.AnalysisHandler,
 		movieApplyHandler:  deps.MovieApplyHandler,
 		seriesApplyHandler: deps.SeriesApplyHandler,
@@ -197,25 +208,37 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 	}
 
 	mux := http.NewServeMux()
+	h.registerRoutes(mux)
+	return mux, nil
+}
 
-	overviewPath := prefix + "/{$}"
-	cssPath := prefix + staticBulmaSuffix
+func (h *appHandler) hasAnalysisRoutes() bool {
+	return h.downloads != nil ||
+		h.movieAnalysis != nil ||
+		h.seriesAnalysis != nil ||
+		h.animeAnalysis != nil ||
+		h.applyProcessing != nil
+}
+
+func (h *appHandler) registerRoutes(mux *http.ServeMux) {
+	overviewPath := h.prefix + "/{$}"
+	cssPath := h.prefix + staticBulmaSuffix
 	mux.HandleFunc("GET "+overviewPath, h.handleOverview)
 	mux.HandleFunc("HEAD "+overviewPath, h.handleOverview)
 	mux.HandleFunc("GET "+cssPath, h.handleCSS)
 	mux.HandleFunc("HEAD "+cssPath, h.handleCSS)
 
-	if prefix != "" {
+	if h.prefix != "" {
 		handleRedirect := func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, prefix+"/", http.StatusFound)
+			http.Redirect(w, r, h.prefix+"/", http.StatusFound)
 		}
-		mux.HandleFunc("GET "+prefix, handleRedirect)
-		mux.HandleFunc("HEAD "+prefix, handleRedirect)
+		mux.HandleFunc("GET "+h.prefix, handleRedirect)
+		mux.HandleFunc("HEAD "+h.prefix, handleRedirect)
 	}
 
 	if h.downloads != nil {
-		downloadsPath := prefix + "/downloads"
-		deletePath := prefix + "/downloads/delete"
+		downloadsPath := h.prefix + "/downloads"
+		deletePath := h.prefix + "/downloads/delete"
 
 		mux.HandleFunc("GET "+downloadsPath, h.handleDownloadsList)
 		mux.HandleFunc("HEAD "+downloadsPath, h.handleDownloadsList)
@@ -225,17 +248,17 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		mux.HandleFunc("POST "+deletePath, h.handleDownloadDeleteSubmit)
 	}
 
-	if h.downloads != nil || h.animeProcessing != nil || h.animeRetryHandler != nil {
-		retryPath := prefix + "/anime/retry"
+	if h.downloads != nil || h.hasAnimeRetryService() || h.animeRetryHandler != nil {
+		retryPath := h.prefix + "/anime/retry"
 		mux.HandleFunc("GET "+retryPath, h.handleAnimeRetryHandoff)
 		mux.HandleFunc("HEAD "+retryPath, h.handleAnimeRetryHandoff)
 		mux.HandleFunc("POST "+retryPath, h.handleAnimeRetryHandoff)
 	}
 
-	if h.downloads != nil || h.movieAnalysis != nil || h.seriesAnalysis != nil || h.animeAnalysis != nil {
-		analysisPath := prefix + "/analysis"
-		snapshotPath := prefix + "/analysis/snapshot"
-		applyPath := prefix + "/analysis/apply"
+	if h.hasAnalysisRoutes() {
+		analysisPath := h.prefix + "/analysis"
+		snapshotPath := h.prefix + "/analysis/snapshot"
+		applyPath := h.prefix + "/analysis/apply"
 
 		mux.HandleFunc("GET "+analysisPath, h.handleAnalysisHandoff)
 		mux.HandleFunc("HEAD "+analysisPath, h.handleAnalysisHandoff)
@@ -244,8 +267,6 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		mux.HandleFunc("HEAD "+snapshotPath, h.handleAnalysisSnapshotGet)
 		mux.HandleFunc("POST "+applyPath, h.handleAnalysisApplyPost)
 	}
-
-	return mux, nil
 }
 
 func (h *appHandler) handleOverview(w http.ResponseWriter, r *http.Request) {

@@ -2,6 +2,7 @@ package web
 
 import (
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -133,6 +134,7 @@ type animeAnalysisViewData struct {
 	PlanSelectedVoiceGroups    []string
 	PlanSelectedSubtitleGroups []string
 	PlanSkippedFiles           []string
+	PlanJSON                   string
 	PlanUnavailableReason      string
 }
 
@@ -198,12 +200,20 @@ func (h *appHandler) handleAnimeSnapshotGet(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *appHandler) handleAnimeApplyPost(w http.ResponseWriter, r *http.Request) {
+	hash := strings.TrimSpace(r.PostForm.Get("hash"))
+	rawPlanJSON := strings.TrimSpace(r.PostForm.Get("plan_json"))
+	if rawPlanJSON != "" {
+		h.handleAnimeApplyFromPlanJSON(w, r, hash, rawPlanJSON)
+		return
+	}
+	if h.applyProcessing != nil {
+		h.renderAnimeApplyBadRequest(w, r, hash, "Не передан подтверждённый план обогащения. Повторите анализ загрузки перед применением.")
+		return
+	}
 	if h.animeAnalysis == nil {
 		h.renderAnimeUnavailableHandoff(w, r)
 		return
 	}
-
-	hash := strings.TrimSpace(r.PostForm.Get("hash"))
 	if hash == "" {
 		h.renderAnimeAnalysisBadRequest(w, r, "Для подтверждения плана не хватает идентификатора аниме-загрузки.")
 		return
@@ -251,26 +261,75 @@ func (h *appHandler) handleAnimeApplyPost(w http.ResponseWriter, r *http.Request
 	}
 
 	dryRun := strings.TrimSpace(r.PostForm.Get("dry_run")) == "1"
+	h.dispatchAnimeApply(w, r, res.Plan, dryRun, &req)
+}
+
+func (h *appHandler) handleAnimeApplyFromPlanJSON(w http.ResponseWriter, r *http.Request, hash, rawPlanJSON string) {
+	var plan domain.AnimeEnrichmentPlan
+	if err := json.Unmarshal([]byte(rawPlanJSON), &plan); err != nil {
+		h.renderAnimeApplyBadRequest(w, r, hash, "Некорректные данные подтверждённого плана аниме. Повторите анализ загрузки.")
+		return
+	}
+
+	planHash := strings.TrimSpace(plan.TorrentHash)
+	if hash == "" {
+		hash = planHash
+	}
+	if hash == "" {
+		h.renderAnimeApplyBadRequest(w, r, "", "Для подтверждения плана не хватает идентификатора аниме-загрузки.")
+		return
+	}
+	if planHash == "" {
+		plan.TorrentHash = hash
+	} else if planHash != hash {
+		h.renderAnimeApplyBadRequest(w, r, hash, "Идентификатор загрузки в форме не совпадает с подтверждённым планом. Повторите анализ загрузки.")
+		return
+	}
+
+	selectedStrategy, strategyErr := parseAnimeStrategy(r.PostForm.Get("strategy"))
+	if strategyErr != nil {
+		h.renderAnimeProcessError(w, r, hash, true, strategyErr)
+		return
+	}
+	if selectedStrategy != "" {
+		plan.SelectedStrategy = selectedStrategy
+	}
+
+	dryRun := strings.TrimSpace(r.PostForm.Get("dry_run")) == "1"
+	h.dispatchAnimeApply(w, r, &plan, dryRun, nil)
+}
+
+func (h *appHandler) dispatchAnimeApply(
+	w http.ResponseWriter,
+	r *http.Request,
+	plan *domain.AnimeEnrichmentPlan,
+	dryRun bool,
+	analysisReq *domain.AnimeAnalysisRequest,
+) {
 	if h.animeApplyHandler != nil {
-		h.animeApplyHandler(w, r, *res.Plan, dryRun)
+		h.animeApplyHandler(w, r, *plan, dryRun)
+		return
+	}
+	if h.applyProcessing != nil {
+		h.executeAnimeApply(w, r, plan, dryRun)
 		return
 	}
 	if h.animeProcessing != nil {
-		h.executeAnimeProcess(w, r, res.Plan, dryRun, &req)
+		h.executeAnimeProcess(w, r, plan, dryRun, analysisReq)
 		return
 	}
 
 	detailLabel := "Тип контента"
 	detailValue := contentTypeLabel(domain.CategoryAnime)
-	if res.Plan.RangeSummary != "" {
+	if plan.RangeSummary != "" {
 		detailLabel = "Диапазон имён Jellyfin"
-		detailValue = res.Plan.RangeSummary
+		detailValue = plan.RangeSummary
 	}
 
 	h.renderApplyUnavailableHandoff(
 		w,
 		r,
-		h.animeAnalysisURL(hash),
+		h.animeAnalysisURL(plan.TorrentHash),
 		dryRun,
 		"Подготовленный план обогащения аниме передан корректно, но выполнение обработки будет подключено на этапе anime-processing.",
 		"Запрос пробного запуска (DryRun) по подготовленному плану аниме передан корректно, но проверка без изменений будет подключена на этапе apply-processing.",
@@ -430,6 +489,7 @@ func (h *appHandler) buildAnimeAnalysisViewData(res *domain.AnimeAnalysisResult,
 
 	if res.Plan != nil {
 		populateAnimePlanViewData(&data, res.Plan, defaultStrategy)
+		data.PlanJSON = marshalAnimePlanJSON(res.Plan, h.logger)
 	}
 
 	return data

@@ -62,6 +62,12 @@ type movieAnalysisViewData struct {
 	HasPlan               bool
 	PlanTargetName        string
 	PlanMainSource        string
+	PlanTitle             string
+	PlanYear              string
+	PlanMode              string
+	PlanMatchedPattern    string
+	PlanDetectedParts     []string
+	PlanSnapshotJSON      string
 	PlanSkippedFiles      []string
 	PlanUnavailableReason string
 }
@@ -306,6 +312,21 @@ func (h *appHandler) buildMovieAnalysisViewData(res *domain.MovieAnalysisResult,
 		data.HasPlan = true
 		data.PlanTargetName = res.Plan.TargetName
 		data.PlanMainSource = res.Plan.MainSourceFile
+		data.PlanTitle = res.Plan.Title
+		if data.PlanTitle == "" {
+			data.PlanTitle = res.Title
+		}
+		data.PlanYear = res.Plan.Year
+		if data.PlanYear == "" {
+			data.PlanYear = res.Year
+		}
+		data.PlanMode = string(res.Plan.Mode)
+		data.PlanMatchedPattern = res.Plan.MatchedPattern
+		if data.PlanMatchedPattern == "" {
+			data.PlanMatchedPattern = res.MatchedPattern
+		}
+		data.PlanDetectedParts = res.Plan.DetectedParts
+		data.PlanSnapshotJSON = marshalInputSnapshotJSON(&res.Plan.Snapshot, h.logger)
 		data.PlanSkippedFiles = res.Plan.SkippedFiles
 	}
 

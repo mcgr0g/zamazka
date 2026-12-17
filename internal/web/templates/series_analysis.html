@@ -147,8 +147,14 @@
           <input type="hidden" name="type" value="serial">
           <input type="hidden" name="hash" value="{{.TorrentHash}}">
           <input type="hidden" name="title" value="{{.PlanTitle}}">
+          <input type="hidden" name="season" value="{{.PlanSeason}}">
           <input type="hidden" name="season_code" value="{{.PlanSeasonCode}}">
+          <input type="hidden" name="mode" value="{{.PlanMode}}">
           <input type="hidden" name="matched_pattern" value="{{.PlanMatchedPattern}}">
+          {{- range .PlanDetectedParts}}
+          <input type="hidden" name="detected_parts" value="{{.}}">
+          {{- end}}
+          <input type="hidden" name="snapshot_json" value="{{.PlanSnapshotJSON}}">
           <input type="hidden" name="first_target_name" value="{{.PlanFirstTargetName}}">
           <input type="hidden" name="last_target_name" value="{{.PlanLastTargetName}}">
           <input type="hidden" name="range_summary" value="{{.PlanRangeSummary}}">

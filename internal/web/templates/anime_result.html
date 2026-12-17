@@ -40,16 +40,77 @@
       </header>
 
       {{- if .ErrorMessage}}
-      <section class="notification {{.ErrorBannerClass}} mb-4" data-state="error" role="alert">
+      <section class="notification {{.ErrorBannerClass}} mb-4" data-state="error"{{if .ErrorKind}} data-error-kind="{{.ErrorKind}}"{{end}} role="alert">
         <p class="has-text-weight-semibold">{{.ErrorHeading}}</p>
         <p class="is-size-7 mt-1 break-name">{{.ErrorMessage}}</p>
+        {{- if .FailedStepLabel}}
+        <p class="is-size-7 mt-2 break-name"><strong>Шаг сбоя:</strong> <code>{{.FailedStepLabel}}</code></p>
+        {{- end}}
         <div class="buttons mt-3">
           {{- if .AnalysisURL}}
-          <a class="button is-light" href="{{.AnalysisURL}}">Вернуться к анализу</a>
+          <a class="button {{if .HighlightAnalysis}}is-warning{{else}}is-light{{end}}" href="{{.AnalysisURL}}">{{.AnalysisActionLabel}}</a>
           {{- end}}
           <a class="button is-primary is-light" href="{{.DownloadsURL}}">Вернуться к загрузкам</a>
         </div>
       </section>
+
+      {{- if .ExecutedSteps}}
+      <section class="box mb-4" data-section="executed-steps">
+        <h2 class="title is-5 mb-3">Что уже сделано ({{len .ExecutedSteps}})</h2>
+        <div>
+          {{- range .ExecutedSteps}}
+          <div class="op-row">
+            <div class="break-name is-size-7" style="flex: 1 1 14rem;">
+              {{- if and .SourcePath .TargetPath}}
+              <div><code class="break-name">{{.SourcePath}}</code> → <code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .TargetPath}}
+              <div><code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .Label}}
+              <div><code class="break-name">{{.Label}}</code></div>
+              {{- end}}
+              {{- if and .Label (or .SourcePath .TargetPath)}}
+              <p class="has-text-grey mt-1">{{.Label}}</p>
+              {{- end}}
+            </div>
+            {{- if .KindLabel}}
+            <div class="op-tags">
+              <span class="tag is-success is-light">{{.KindLabel}}</span>
+            </div>
+            {{- end}}
+          </div>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
+
+      {{- if .RemainingSteps}}
+      <section class="box mb-4" data-section="remaining-steps">
+        <h2 class="title is-5 mb-3">Не выполнено ({{len .RemainingSteps}})</h2>
+        <div>
+          {{- range .RemainingSteps}}
+          <div class="op-row">
+            <div class="break-name is-size-7" style="flex: 1 1 14rem;">
+              {{- if and .SourcePath .TargetPath}}
+              <div><code class="break-name">{{.SourcePath}}</code> → <code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .TargetPath}}
+              <div><code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .Label}}
+              <div><code class="break-name">{{.Label}}</code></div>
+              {{- end}}
+              {{- if and .Label (or .SourcePath .TargetPath)}}
+              <p class="has-text-grey mt-1">{{.Label}}</p>
+              {{- end}}
+            </div>
+            {{- if .KindLabel}}
+            <div class="op-tags">
+              <span class="tag is-warning is-light">{{.KindLabel}}</span>
+            </div>
+            {{- end}}
+          </div>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
       {{- else}}
 
       {{- if .IsDryRun}}

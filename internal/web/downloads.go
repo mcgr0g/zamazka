@@ -235,6 +235,10 @@ func (h *appHandler) dispatchNonMovieAnalysisHandoff(w http.ResponseWriter, r *h
 	h.renderTemplate(w, r, http.StatusNotImplemented, h.pages.handoffUnavailable, data, "handoff_unavailable")
 }
 
+func (h *appHandler) hasAnimeRetryService() bool {
+	return h.applyProcessing != nil || h.animeProcessing != nil
+}
+
 func (h *appHandler) handleAnimeRetryHandoff(w http.ResponseWriter, r *http.Request) {
 	hash, ok := h.extractAnimeRetryHash(w, r)
 	if !ok {
@@ -243,7 +247,7 @@ func (h *appHandler) handleAnimeRetryHandoff(w http.ResponseWriter, r *http.Requ
 
 	backURL := h.downloadsListURL(domain.CategoryAnime)
 	if hash == "" {
-		if r.Method == http.MethodPost && h.animeRetryHandler == nil && h.animeProcessing != nil {
+		if r.Method == http.MethodPost && h.animeRetryHandler == nil && h.hasAnimeRetryService() {
 			h.renderAnimeRetryBadRequest(w, r, "Не указан идентификатор аниме-загрузки для повторного запуска.")
 			return
 		}
@@ -252,7 +256,7 @@ func (h *appHandler) handleAnimeRetryHandoff(w http.ResponseWriter, r *http.Requ
 	}
 
 	if r.Method != http.MethodPost {
-		if h.animeRetryHandler != nil || h.animeProcessing != nil {
+		if h.animeRetryHandler != nil || h.hasAnimeRetryService() {
 			http.Redirect(w, r, backURL, http.StatusSeeOther)
 			return
 		}
@@ -264,7 +268,7 @@ func (h *appHandler) handleAnimeRetryHandoff(w http.ResponseWriter, r *http.Requ
 		h.animeRetryHandler(w, r, hash)
 		return
 	}
-	if h.animeProcessing != nil {
+	if h.hasAnimeRetryService() {
 		h.executeAnimeRetry(w, r, hash)
 		return
 	}
@@ -276,7 +280,7 @@ func (h *appHandler) extractAnimeRetryHash(w http.ResponseWriter, r *http.Reques
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
 		if err := r.ParseForm(); err != nil {
-			if h.animeRetryHandler == nil && h.animeProcessing != nil {
+			if h.animeRetryHandler == nil && h.hasAnimeRetryService() {
 				h.renderAnimeRetryBadRequest(w, r, "Некорректные данные запроса повтора переупаковки.")
 				return "", false
 			}

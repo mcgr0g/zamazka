@@ -81,8 +81,12 @@ type seriesAnalysisViewData struct {
 	Placeholders          []seriesPlaceholderView
 	HasPlan               bool
 	PlanTitle             string
+	PlanSeason            string
 	PlanSeasonCode        string
+	PlanMode              string
 	PlanMatchedPattern    string
+	PlanDetectedParts     []string
+	PlanSnapshotJSON      string
 	PlanFirstTargetName   string
 	PlanLastTargetName    string
 	PlanRangeSummary      string
@@ -356,41 +360,52 @@ func (h *appHandler) buildSeriesAnalysisViewData(res *domain.SeriesAnalysisResul
 		AllFiles:              allFiles,
 		Placeholders:          defaultSeriesPlaceholders(),
 		PlanTitle:             res.Title,
+		PlanSeason:            res.Season,
 		PlanSeasonCode:        res.SeasonCode,
 		PlanMatchedPattern:    res.MatchedPattern,
 		PlanUnavailableReason: res.PlanUnavailableReason,
 	}
 
 	if res.Plan != nil {
-		data.HasPlan = true
-		if res.Plan.Title != "" {
-			data.PlanTitle = res.Plan.Title
-		}
-		if res.Plan.SeasonCode != "" {
-			data.PlanSeasonCode = res.Plan.SeasonCode
-		}
-		if res.Plan.MatchedPattern != "" {
-			data.PlanMatchedPattern = res.Plan.MatchedPattern
-		}
-		data.PlanFirstTargetName = res.Plan.FirstTargetName
-		data.PlanLastTargetName = res.Plan.LastTargetName
-		data.PlanRangeSummary = res.Plan.RangeSummary
-		data.PlanPartialAssembly = res.Plan.PartialAssembly
-		data.PlanChangesCount = len(res.Plan.Changes)
-		data.PlanSkippedFiles = res.Plan.SkippedFiles
-		data.PlanChanges = make([]seriesRenameChangeView, 0, len(res.Plan.Changes))
-		for k, ch := range res.Plan.Changes {
-			data.PlanChanges = append(data.PlanChanges, seriesRenameChangeView{
-				Index:         k,
-				EpisodeNumber: ch.EpisodeNumber,
-				SourcePath:    ch.SourcePath,
-				TargetPath:    ch.TargetPath,
-				TargetName:    ch.TargetName,
-			})
-		}
+		h.populateSeriesPlanViewData(&data, res.Plan)
 	}
 
 	return data
+}
+
+func (h *appHandler) populateSeriesPlanViewData(data *seriesAnalysisViewData, plan *domain.SeriesRenamePlan) {
+	data.HasPlan = true
+	if plan.Title != "" {
+		data.PlanTitle = plan.Title
+	}
+	if plan.Season != "" {
+		data.PlanSeason = plan.Season
+	}
+	if plan.SeasonCode != "" {
+		data.PlanSeasonCode = plan.SeasonCode
+	}
+	data.PlanMode = string(plan.Mode)
+	if plan.MatchedPattern != "" {
+		data.PlanMatchedPattern = plan.MatchedPattern
+	}
+	data.PlanDetectedParts = plan.DetectedParts
+	data.PlanSnapshotJSON = marshalInputSnapshotJSON(&plan.Snapshot, h.logger)
+	data.PlanFirstTargetName = plan.FirstTargetName
+	data.PlanLastTargetName = plan.LastTargetName
+	data.PlanRangeSummary = plan.RangeSummary
+	data.PlanPartialAssembly = plan.PartialAssembly
+	data.PlanChangesCount = len(plan.Changes)
+	data.PlanSkippedFiles = plan.SkippedFiles
+	data.PlanChanges = make([]seriesRenameChangeView, 0, len(plan.Changes))
+	for k, ch := range plan.Changes {
+		data.PlanChanges = append(data.PlanChanges, seriesRenameChangeView{
+			Index:         k,
+			EpisodeNumber: ch.EpisodeNumber,
+			SourcePath:    ch.SourcePath,
+			TargetPath:    ch.TargetPath,
+			TargetName:    ch.TargetName,
+		})
+	}
 }
 
 func (h *appHandler) seriesAnalysisURL(hash string) string {

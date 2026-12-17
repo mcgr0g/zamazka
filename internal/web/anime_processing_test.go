@@ -226,9 +226,10 @@ func TestAnimeProcessingWeb_ApplyDryRunRemuxAndRoundTrip(t *testing.T) {
 	h.ServeHTTP(applyRec, applyReq)
 
 	require.Equal(t, http.StatusAccepted, applyRec.Code)
-	require.Len(t, analyzeReqs, 2)
-	require.Equal(t, analyzeReqs[0], analyzeReqs[1], "DryRun -> Apply must preserve all manual fields, groups, and episode roles")
+	require.Len(t, analyzeReqs, 1, "DryRun -> Apply must decode plan_json without re-running AnalyzeAnime")
+	require.NotEmpty(t, roundTripForm.Get("plan_json"))
 	require.Len(t, processReqs, 2)
+	require.Equal(t, processReqs[0].Plan, processReqs[1].Plan)
 	require.False(t, processReqs[1].DryRun)
 	require.Equal(t, domain.StrategyRemux, processReqs[1].Strategy)
 

@@ -170,6 +170,7 @@
         <form method="post" action="{{.ApplyActionURL}}" class="mb-3">
           <input type="hidden" name="type" value="anime">
           <input type="hidden" name="hash" value="{{.TorrentHash}}">
+          <input type="hidden" name="plan_json" value="{{.PlanJSON}}">
           <input type="hidden" name="manual" value="{{if .ManualSubmitted}}1{{else}}0{{end}}">
           <input type="hidden" name="pattern" value="{{.EditablePattern}}">
           <input type="hidden" name="title" value="{{.Title}}">
