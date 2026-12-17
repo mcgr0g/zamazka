@@ -56,6 +56,12 @@ type MovieRenamePlan struct {
 	TorrentHash    string
 	MainSourceFile string
 	TargetName     string
+	Title          string
+	Year           string
+	Mode           ProcessMode
+	MatchedPattern string
+	DetectedParts  []string
+	Snapshot       InputSnapshot
 	Changes        []MovieRenameChange
 	SkippedFiles   []string
 }

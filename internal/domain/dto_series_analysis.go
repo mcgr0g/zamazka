@@ -74,13 +74,17 @@ type SeriesRenameChange struct {
 type SeriesRenamePlan struct {
 	TorrentHash     string
 	Title           string
+	Season          string
 	SeasonCode      string // Например, "S05"
+	Mode            ProcessMode
 	MatchedPattern  string
+	DetectedParts   []string
 	FirstTargetName string
 	LastTargetName  string
 	RangeSummary    string
 	PartialAssembly bool
 	MissingEpisodes []int
+	Snapshot        InputSnapshot
 	Changes         []SeriesRenameChange
 	SkippedFiles    []string
 }

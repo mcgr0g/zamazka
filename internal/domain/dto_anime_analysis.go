@@ -134,6 +134,7 @@ type AnimeEnrichmentPlan struct {
 	TorrentHash               string
 	Title                     string
 	SeasonCode                string
+	Mode                      ProcessMode
 	DefaultStrategy           AnimeStrategy
 	SelectedStrategy          AnimeStrategy
 	MatchedPattern            string
@@ -152,6 +153,7 @@ type AnimeEnrichmentPlan struct {
 	MissingEpisodes           []int
 	Episodes                  []AnimeEpisodePlan
 	SkippedFiles              []string
+	Snapshot                  InputSnapshot
 }
 
 // EffectiveStrategy возвращает явно выбранную пользователем стратегию либо стратегию по умолчанию плана.

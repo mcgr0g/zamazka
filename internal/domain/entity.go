@@ -14,6 +14,8 @@ type Serial struct {
 	Applied       bool
 	Orphaned      bool
 	SavePath      string
+	PlanJSON      string
+	PlanDigest    string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 }
@@ -26,11 +28,14 @@ type Kino struct {
 	Year          string
 	DetectedBase  string // Общая часть имени файла/каталога
 	DetectedParts []string
+	CustomPattern string
 	PosterURL     string
 	Mode          string // "auto" | "manual"
 	Applied       bool
 	Orphaned      bool
 	SavePath      string
+	PlanJSON      string
+	PlanDigest    string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 }
@@ -54,6 +59,7 @@ type Anime struct {
 	SubtitleGroups   []string
 	CustomPattern    string
 	PlanJSON         string
+	PlanDigest       string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }
