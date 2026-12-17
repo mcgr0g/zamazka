@@ -138,7 +138,19 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 	mainFile := strings.TrimSpace(r.PostForm.Get("main_file"))
 	targetName := strings.TrimSpace(r.PostForm.Get("target_name"))
 	if hash == "" || mainFile == "" || targetName == "" {
-		h.renderMovieAnalysisBadRequest(w, r, "Для подтверждения плана не хватает данных основного файла.")
+		h.renderMovieApplyBadRequest(w, r, hash, "Для подтверждения плана не хватает данных основного файла.")
+		return
+	}
+
+	mode, modeOK := parseProcessMode(r.PostForm.Get("mode"))
+	if !modeOK {
+		h.renderMovieApplyBadRequest(w, r, hash, "Указан некорректный режим обработки плана. Повторите анализ загрузки.")
+		return
+	}
+
+	snap, snapErr := parseInputSnapshotJSON(r.PostForm.Get("snapshot_json"))
+	if snapErr != nil {
+		h.renderMovieApplyBadRequest(w, r, hash, "Некорректный снимок входных файлов в форме подтверждения. Повторите анализ загрузки.")
 		return
 	}
 
@@ -146,6 +158,12 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 		TorrentHash:    hash,
 		MainSourceFile: mainFile,
 		TargetName:     targetName,
+		Title:          strings.TrimSpace(r.PostForm.Get("title")),
+		Year:           strings.TrimSpace(r.PostForm.Get("year")),
+		Mode:           mode,
+		MatchedPattern: strings.TrimSpace(r.PostForm.Get("matched_pattern")),
+		DetectedParts:  r.PostForm["detected_parts"],
+		Snapshot:       snap,
 		Changes: []domain.MovieRenameChange{
 			{
 				SourcePath: mainFile,
@@ -161,6 +179,10 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 		h.movieApplyHandler(w, r, plan, dryRun)
 		return
 	}
+	if h.applyProcessing != nil {
+		h.executeMovieApply(w, r, &plan, dryRun)
+		return
+	}
 
 	h.renderApplyUnavailableHandoff(
 		w,
@@ -172,6 +194,14 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 		"Итоговое имя Jellyfin",
 		plan.TargetName,
 	)
+}
+
+func (h *appHandler) renderMovieApplyBadRequest(w http.ResponseWriter, r *http.Request, hash, message string) {
+	if h.applyProcessing != nil && h.movieApplyHandler == nil {
+		h.renderApplyBadRequest(w, r, domain.CategoryKino, hash, message)
+		return
+	}
+	h.renderMovieAnalysisBadRequest(w, r, message)
 }
 
 func (h *appHandler) renderMovieValidationError(w http.ResponseWriter, r *http.Request, req *domain.MovieAnalysisRequest, validationMsg string) {

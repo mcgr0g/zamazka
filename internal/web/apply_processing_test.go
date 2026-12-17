@@ -905,3 +905,717 @@ func TestAnimeApplyAndRetry_ApplyProcessingErrorsAndDiagnostics(t *testing.T) {
 		require.Equal(t, "h-override", handlerHash)
 	})
 }
+
+func TestMovieAndSeriesApply_DryRunAndApplyRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	t.Run("movie GET analysis -> DryRun -> Apply preserves exact original InputSnapshot and metadata", func(t *testing.T) {
+		t.Parallel()
+
+		snap := domain.BuildInputSnapshot("m-rt-1", []domain.InputSnapshotFile{
+			{Path: "Dune.2021.mkv", Size: 2048, Kind: "video"},
+			{Path: "extra.mkv", Size: 512, Kind: "skip"},
+		}, "movie-v1", "cfg-movie-1")
+
+		expectedPlan := domain.MovieRenamePlan{
+			TorrentHash:    "m-rt-1",
+			MainSourceFile: "Dune.2021.mkv",
+			TargetName:     "Dune (2021).mkv",
+			Title:          "Dune",
+			Year:           "2021",
+			Mode:           domain.ModeManual,
+			MatchedPattern: "%t (%y)",
+			DetectedParts:  []string{"Dune.2021.mkv", "Director's Cut"},
+			Snapshot:       snap,
+			Changes: []domain.MovieRenameChange{
+				{SourcePath: "Dune.2021.mkv", TargetPath: "Dune (2021).mkv"},
+			},
+			SkippedFiles: []string{"extra.mkv"},
+		}
+
+		analysisSvc := &fakeMovieAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
+				planCopy := expectedPlan
+				return domain.MovieAnalysisResult{
+					State:          domain.MovieAnalysisStateSuccess,
+					TorrentHash:    req.TorrentHash,
+					TorrentName:    "Dune (2021)",
+					Category:       "radarr-raw",
+					Title:          "Dune",
+					Year:           "2021",
+					MatchedPattern: "%t (%y)",
+					Plan:           &planCopy,
+				}, nil
+			},
+		}
+
+		var applyReqs []*domain.MovieApplyRequest
+		applySvc := &stubApplyProcessingService{
+			applyMovieFn: func(_ context.Context, req *domain.MovieApplyRequest) (domain.ApplyResult, error) {
+				applyReqs = append(applyReqs, req)
+				state := domain.ApplyStateCompleted
+				if req.DryRun {
+					state = domain.ApplyStateDryRun
+				}
+				return domain.ApplyResult{
+					ContentType:    domain.CategoryKino,
+					TorrentHash:    req.Plan.TorrentHash,
+					Title:          req.Plan.Title,
+					Subtitle:       req.Plan.Year,
+					State:          state,
+					DryRun:         req.DryRun,
+					SourcePath:     "/downloads/radarr-raw/dune",
+					TargetPath:     "/media/movies/Dune (2021)",
+					FromCategory:   "radarr-raw",
+					TargetCategory: "radarr",
+					Operations: []domain.ApplyOperation{
+						{Kind: domain.ApplyOperationRename, SourcePath: "Dune.2021.mkv", TargetPath: "Dune (2021).mkv"},
+						{Kind: domain.ApplyOperationCategory, SourcePath: "radarr-raw", TargetPath: "radarr"},
+					},
+				}, nil
+			},
+		}
+
+		h, err := NewHandler("/zamazka", Dependencies{
+			Overview:        sampleWelcomeInfo(),
+			Downloads:       &stubDownloadsService{},
+			MovieAnalysis:   analysisSvc,
+			ApplyProcessing: applySvc,
+		})
+		require.NoError(t, err)
+
+		// 1. Open movie analysis page.
+		getReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=kino&hash=m-rt-1", http.NoBody)
+		getRec := httptest.NewRecorder()
+		h.ServeHTTP(getRec, getReq)
+		require.Equal(t, http.StatusOK, getRec.Code)
+
+		analysisDoc, err := goquery.NewDocumentFromReader(getRec.Body)
+		require.NoError(t, err)
+		analysisForm := analysisDoc.Find(`form[action="/zamazka/analysis/apply"]`)
+		require.Equal(t, 1, analysisForm.Length())
+
+		// 2. Submit DryRun.
+		dryForm := extractHiddenFormValues(analysisForm)
+		dryForm.Set("dry_run", "1")
+		dryRec := doPostForm(t, h, "/zamazka/analysis/apply", dryForm)
+		require.Equal(t, http.StatusOK, dryRec.Code)
+		require.Len(t, applyReqs, 1)
+		require.True(t, applyReqs[0].DryRun)
+		require.Equal(t, expectedPlan, applyReqs[0].Plan)
+
+		dryDoc, err := goquery.NewDocumentFromReader(dryRec.Body)
+		require.NoError(t, err)
+		require.Zero(t, dryDoc.Find("script").Length(), "ADR-002 forbids client-side script tags")
+		require.Contains(t, dryDoc.Find(`[data-state="dry_run"]`).Text(), "Пробный запуск (DryRun)")
+		require.Contains(t, dryDoc.Text(), "Dune (2021).mkv")
+		require.Contains(t, dryDoc.Text(), "radarr")
+		require.Equal(t, 1, dryDoc.Find(`a[href="/zamazka/downloads?type=kino"]`).Length())
+		require.GreaterOrEqual(t, dryDoc.Find(`a[href="/zamazka/analysis?type=kino&hash=m-rt-1"]`).Length(), 1)
+
+		dryApplyForm := dryDoc.Find(`form[action="/zamazka/analysis/apply"]`)
+		require.Equal(t, 1, dryApplyForm.Length())
+		require.Equal(t, 1, dryApplyForm.Find(`button[name="dry_run"][value="0"]`).Length())
+		dryHidden := extractHiddenFormValues(dryApplyForm)
+		require.NotEmpty(t, dryHidden.Get("snapshot_json"))
+
+		// 3. Submit final Apply from DryRun result screen.
+		finalForm := extractHiddenFormValues(dryApplyForm)
+		finalForm.Set("dry_run", "0")
+		applyRec := doPostForm(t, h, "/zamazka/analysis/apply", finalForm)
+		require.Equal(t, http.StatusOK, applyRec.Code)
+		require.Len(t, applyReqs, 2)
+		require.False(t, applyReqs[1].DryRun)
+		require.Equal(t, expectedPlan, applyReqs[1].Plan)
+
+		applyDoc, err := goquery.NewDocumentFromReader(applyRec.Body)
+		require.NoError(t, err)
+		require.Zero(t, applyDoc.Find("script").Length())
+		require.Contains(t, applyDoc.Find(`[data-state="completed"]`).Text(), "Готово")
+		require.Contains(t, applyDoc.Text(), "/media/movies/Dune (2021)")
+		require.Contains(t, applyDoc.Text(), "radarr")
+		require.Equal(t, 0, applyDoc.Find(`form[action="/zamazka/analysis/apply"]`).Length())
+	})
+
+	t.Run("series GET analysis -> DryRun -> Apply preserves exact original InputSnapshot, changes, and metadata", func(t *testing.T) {
+		t.Parallel()
+
+		snap := domain.BuildInputSnapshot("s-rt-1", []domain.InputSnapshotFile{
+			{Path: "S01/Andor.S01E01.mkv", Size: 4000, Kind: "video"},
+			{Path: "S01/Andor.S01E03.mkv", Size: 4200, Kind: "video"},
+			{Path: "Extras/Trailer.mp4", Size: 300, Kind: "skip"},
+		}, "series-v1", "cfg-series-1")
+
+		expectedPlan := domain.SeriesRenamePlan{
+			TorrentHash:     "s-rt-1",
+			Title:           "Andor",
+			Season:          "1",
+			SeasonCode:      "S01",
+			Mode:            domain.ModeManual,
+			MatchedPattern:  "%t S%sE%e.%*",
+			DetectedParts:   []string{"E01", "E03"},
+			FirstTargetName: "Andor - S01E01.mkv",
+			LastTargetName:  "Andor - S01E03.mkv",
+			RangeSummary:    "2 серии",
+			PartialAssembly: true,
+			MissingEpisodes: []int{2},
+			Snapshot:        snap,
+			Changes: []domain.SeriesRenameChange{
+				{EpisodeNumber: 1, SourcePath: "S01/Andor.S01E01.mkv", TargetPath: "S01/Andor - S01E01.mkv", TargetName: "Andor - S01E01.mkv"},
+				{EpisodeNumber: 3, SourcePath: "S01/Andor.S01E03.mkv", TargetPath: "S01/Andor - S01E03.mkv", TargetName: "Andor - S01E03.mkv"},
+			},
+			SkippedFiles: []string{"Extras/Trailer.mp4"},
+		}
+
+		analysisSvc := &fakeSeriesAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.SeriesAnalysisRequest) (domain.SeriesAnalysisResult, error) {
+				planCopy := expectedPlan
+				return domain.SeriesAnalysisResult{
+					State:           domain.SeriesAnalysisStateSuccess,
+					TorrentHash:     req.TorrentHash,
+					TorrentName:     "Andor S01",
+					Category:        "sonarr-raw",
+					Title:           "Andor",
+					Season:          "1",
+					SeasonCode:      "S01",
+					MatchedPattern:  "%t S%sE%e.%*",
+					MissingEpisodes: []int{2},
+					Plan:            &planCopy,
+				}, nil
+			},
+		}
+
+		var applyReqs []*domain.SeriesApplyRequest
+		applySvc := &stubApplyProcessingService{
+			applySeriesFn: func(_ context.Context, req *domain.SeriesApplyRequest) (domain.ApplyResult, error) {
+				applyReqs = append(applyReqs, req)
+				state := domain.ApplyStateCompleted
+				if req.DryRun {
+					state = domain.ApplyStateDryRun
+				}
+				return domain.ApplyResult{
+					ContentType:    domain.CategorySerial,
+					TorrentHash:    req.Plan.TorrentHash,
+					Title:          req.Plan.Title,
+					Subtitle:       req.Plan.SeasonCode,
+					State:          state,
+					DryRun:         req.DryRun,
+					SourcePath:     "/downloads/sonarr-raw/andor",
+					TargetPath:     "/media/series/Andor/Season 01",
+					FromCategory:   "sonarr-raw",
+					TargetCategory: "sonarr",
+					Operations: []domain.ApplyOperation{
+						{Kind: domain.ApplyOperationRename, EpisodeCode: "E01", SourcePath: "S01/Andor.S01E01.mkv", TargetPath: "S01/Andor - S01E01.mkv"},
+						{Kind: domain.ApplyOperationRename, EpisodeCode: "E03", SourcePath: "S01/Andor.S01E03.mkv", TargetPath: "S01/Andor - S01E03.mkv"},
+						{Kind: domain.ApplyOperationCategory, SourcePath: "sonarr-raw", TargetPath: "sonarr"},
+					},
+				}, nil
+			},
+		}
+
+		h, err := NewHandler("/zamazka", Dependencies{
+			Overview:        sampleWelcomeInfo(),
+			Downloads:       &stubDownloadsService{},
+			SeriesAnalysis:  analysisSvc,
+			ApplyProcessing: applySvc,
+		})
+		require.NoError(t, err)
+
+		// 1. Open series analysis page.
+		getReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=serial&hash=s-rt-1", http.NoBody)
+		getRec := httptest.NewRecorder()
+		h.ServeHTTP(getRec, getReq)
+		require.Equal(t, http.StatusOK, getRec.Code)
+
+		analysisDoc, err := goquery.NewDocumentFromReader(getRec.Body)
+		require.NoError(t, err)
+		analysisForm := analysisDoc.Find(`form[action="/zamazka/analysis/apply"]`)
+		require.Equal(t, 1, analysisForm.Length())
+
+		// 2. Submit DryRun.
+		dryForm := extractHiddenFormValues(analysisForm)
+		dryForm.Set("dry_run", "1")
+		dryRec := doPostForm(t, h, "/zamazka/analysis/apply", dryForm)
+		require.Equal(t, http.StatusOK, dryRec.Code)
+		require.Len(t, applyReqs, 1)
+		require.True(t, applyReqs[0].DryRun)
+		require.Equal(t, expectedPlan, applyReqs[0].Plan)
+
+		dryDoc, err := goquery.NewDocumentFromReader(dryRec.Body)
+		require.NoError(t, err)
+		require.Zero(t, dryDoc.Find("script").Length())
+		require.Contains(t, dryDoc.Find(`[data-state="dry_run"]`).Text(), "Пробный запуск (DryRun)")
+		require.Contains(t, dryDoc.Text(), "E01")
+		require.Contains(t, dryDoc.Text(), "Andor - S01E03.mkv")
+		require.Equal(t, 1, dryDoc.Find(`a[href="/zamazka/downloads?type=serial"]`).Length())
+		require.GreaterOrEqual(t, dryDoc.Find(`a[href="/zamazka/analysis?type=serial&hash=s-rt-1"]`).Length(), 1)
+
+		dryApplyForm := dryDoc.Find(`form[action="/zamazka/analysis/apply"]`)
+		require.Equal(t, 1, dryApplyForm.Length())
+
+		// 3. Submit final Apply from DryRun screen.
+		finalForm := extractHiddenFormValues(dryApplyForm)
+		finalForm.Set("dry_run", "0")
+		applyRec := doPostForm(t, h, "/zamazka/analysis/apply", finalForm)
+		require.Equal(t, http.StatusOK, applyRec.Code)
+		require.Len(t, applyReqs, 2)
+		require.False(t, applyReqs[1].DryRun)
+		require.Equal(t, expectedPlan, applyReqs[1].Plan)
+
+		applyDoc, err := goquery.NewDocumentFromReader(applyRec.Body)
+		require.NoError(t, err)
+		require.Zero(t, applyDoc.Find("script").Length())
+		require.Contains(t, applyDoc.Find(`[data-state="completed"]`).Text(), "Готово")
+		require.Contains(t, applyDoc.Text(), "/media/series/Andor/Season 01")
+		require.Equal(t, 0, applyDoc.Find(`form[action="/zamazka/analysis/apply"]`).Length())
+	})
+
+	t.Run("test hooks take priority over ApplyProcessing and 501 is preserved when both nil", func(t *testing.T) {
+		t.Parallel()
+
+		var movieHookCalled, seriesHookCalled bool
+		hHooks, err := NewHandler("/zamazka", Dependencies{
+			Overview: sampleWelcomeInfo(),
+			ApplyProcessing: &stubApplyProcessingService{
+				applyMovieFn: func(_ context.Context, _ *domain.MovieApplyRequest) (domain.ApplyResult, error) {
+					t.Fatal("ApplyMovie must not be called when MovieApplyHandler is set")
+					return domain.ApplyResult{}, nil
+				},
+				applySeriesFn: func(_ context.Context, _ *domain.SeriesApplyRequest) (domain.ApplyResult, error) {
+					t.Fatal("ApplySeries must not be called when SeriesApplyHandler is set")
+					return domain.ApplyResult{}, nil
+				},
+			},
+			MovieApplyHandler: func(w http.ResponseWriter, _ *http.Request, plan domain.MovieRenamePlan, _ bool) {
+				movieHookCalled = true
+				require.Equal(t, "m-hook", plan.TorrentHash)
+				w.WriteHeader(http.StatusAccepted)
+			},
+			SeriesApplyHandler: func(w http.ResponseWriter, _ *http.Request, plan domain.SeriesRenamePlan, _ bool) {
+				seriesHookCalled = true
+				require.Equal(t, "s-hook", plan.TorrentHash)
+				w.WriteHeader(http.StatusAccepted)
+			},
+		})
+		require.NoError(t, err)
+
+		recMovie := doPostForm(t, hHooks, "/zamazka/analysis/apply", url.Values{
+			"type":        {"kino"},
+			"hash":        {"m-hook"},
+			"main_file":   {"m.mkv"},
+			"target_name": {"Movie.mkv"},
+		})
+		require.Equal(t, http.StatusAccepted, recMovie.Code)
+		require.True(t, movieHookCalled)
+
+		recSeries := doPostForm(t, hHooks, "/zamazka/analysis/apply", url.Values{
+			"type":              {"serial"},
+			"hash":              {"s-hook"},
+			"change_ep_0":       {"1"},
+			"change_src_0":      {"s.mkv"},
+			"change_dst_path_0": {"Show - S01E01.mkv"},
+		})
+		require.Equal(t, http.StatusAccepted, recSeries.Code)
+		require.True(t, seriesHookCalled)
+
+		// 501 preserved when both hooks and ApplyProcessing are nil.
+		h501, err := NewHandler("/zamazka", Dependencies{
+			Overview:  sampleWelcomeInfo(),
+			Downloads: &stubDownloadsService{},
+		})
+		require.NoError(t, err)
+
+		recMovie501 := doPostForm(t, h501, "/zamazka/analysis/apply", url.Values{
+			"type":        {"kino"},
+			"hash":        {"m-501"},
+			"main_file":   {"m.mkv"},
+			"target_name": {"Movie.mkv"},
+		})
+		require.Equal(t, http.StatusNotImplemented, recMovie501.Code)
+
+		recSeries501 := doPostForm(t, h501, "/zamazka/analysis/apply", url.Values{
+			"type":              {"serial"},
+			"hash":              {"s-501"},
+			"change_ep_0":       {"1"},
+			"change_src_0":      {"s.mkv"},
+			"change_dst_path_0": {"Show - S01E01.mkv"},
+		})
+		require.Equal(t, http.StatusNotImplemented, recSeries501.Code)
+	})
+}
+
+func TestMovieAndSeriesApply_ErrorsAndDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	movieSnap := domain.BuildInputSnapshot("m-err-1", []domain.InputSnapshotFile{
+		{Path: "movie.mkv", Size: 1000, Kind: "video"},
+	}, "movie-v1", "cfg-1")
+	movieSnapJSON, err := json.Marshal(movieSnap)
+	require.NoError(t, err)
+
+	seriesSnap := domain.BuildInputSnapshot("s-err-1", []domain.InputSnapshotFile{
+		{Path: "ep01.mkv", Size: 1000, Kind: "video"},
+	}, "series-v1", "cfg-1")
+	seriesSnapJSON, err := json.Marshal(seriesSnap)
+	require.NoError(t, err)
+
+	postMovie := func(h http.Handler) *httptest.ResponseRecorder {
+		return doPostForm(t, h, "/zamazka/analysis/apply", url.Values{
+			"type":          {"kino"},
+			"hash":          {"m-err-1"},
+			"main_file":     {"movie.mkv"},
+			"target_name":   {"Movie (2024).mkv"},
+			"snapshot_json": {string(movieSnapJSON)},
+			"dry_run":       {"0"},
+		})
+	}
+	postSeries := func(h http.Handler) *httptest.ResponseRecorder {
+		return doPostForm(t, h, "/zamazka/analysis/apply", url.Values{
+			"type":              {"serial"},
+			"hash":              {"s-err-1"},
+			"change_ep_0":       {"1"},
+			"change_src_0":      {"ep01.mkv"},
+			"change_dst_path_0": {"Show - S01E01.mkv"},
+			"change_dst_name_0": {"Show - S01E01.mkv"},
+			"snapshot_json":     {string(seriesSnapJSON)},
+			"dry_run":           {"0"},
+		})
+	}
+
+	t.Run("snapshot mismatch renders 409 with repeat analysis button under base_path for movie and series", func(t *testing.T) {
+		t.Parallel()
+
+		h, hErr := NewHandler("/zamazka", Dependencies{
+			Overview:  sampleWelcomeInfo(),
+			Downloads: &stubDownloadsService{},
+			ApplyProcessing: &stubApplyProcessingService{
+				applyMovieFn: func(_ context.Context, _ *domain.MovieApplyRequest) (domain.ApplyResult, error) {
+					return domain.ApplyResult{}, domain.ErrApplySnapshotMismatch
+				},
+				applySeriesFn: func(_ context.Context, _ *domain.SeriesApplyRequest) (domain.ApplyResult, error) {
+					return domain.ApplyResult{}, domain.ErrApplySnapshotMismatch
+				},
+			},
+		})
+		require.NoError(t, hErr)
+
+		for _, tc := range []struct {
+			rec         *httptest.ResponseRecorder
+			analysisURL string
+		}{
+			{rec: postMovie(h), analysisURL: "/zamazka/analysis?type=kino&hash=m-err-1"},
+			{rec: postSeries(h), analysisURL: "/zamazka/analysis?type=serial&hash=s-err-1"},
+		} {
+			require.Equal(t, http.StatusConflict, tc.rec.Code)
+			doc, docErr := goquery.NewDocumentFromReader(tc.rec.Body)
+			require.NoError(t, docErr)
+			alert := doc.Find(`[role="alert"]`)
+			require.Contains(t, alert.Text(), "Файлы изменились")
+			retryLink := alert.Find(fmt.Sprintf(`a[href=%q]`, tc.analysisURL))
+			require.Equal(t, 1, retryLink.Length())
+			require.Contains(t, retryLink.Text(), "Повторить анализ")
+			require.Equal(t, 0, doc.Find(`[data-state="completed"]`).Length())
+		}
+	})
+
+	t.Run("partial failure renders failed step, executed steps, and remaining steps with 500 or 503", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name       string
+			cause      error
+			wantStatus int
+		}{
+			{
+				name:       "generic failure returns 500",
+				cause:      errors.New("permission denied"),
+				wantStatus: http.StatusInternalServerError,
+			},
+			{
+				name:       "qBittorrent unavailable mid-apply returns 503",
+				cause:      fmt.Errorf("wrapped: %w", domain.ErrApplyQBittorrentUnavailable),
+				wantStatus: http.StatusServiceUnavailable,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				partialErr := &domain.ApplyPartialError{
+					ContentType:     domain.CategorySerial,
+					TorrentHash:     "s-err-1",
+					FailedStage:     domain.ApplyStageSetCategory,
+					FailedStepLabel: "set category sonarr",
+					ExecutedSteps: []domain.ApplyExecutedStep{
+						{
+							Kind:       domain.ApplyStepKindRename,
+							Label:      "rename E01: ep01.mkv -> Show - S01E01.mkv",
+							SourcePath: "ep01.mkv",
+							TargetPath: "Show - S01E01.mkv",
+						},
+					},
+					RemainingSteps: []domain.ApplyExecutedStep{
+						{
+							Kind:       domain.ApplyStepKindCategory,
+							Label:      "set category sonarr",
+							SourcePath: "sonarr-raw",
+							TargetPath: "sonarr",
+						},
+					},
+					Cause: tc.cause,
+				}
+
+				h, hErr := NewHandler("/zamazka", Dependencies{
+					Overview:  sampleWelcomeInfo(),
+					Downloads: &stubDownloadsService{},
+					ApplyProcessing: &stubApplyProcessingService{
+						applySeriesFn: func(_ context.Context, _ *domain.SeriesApplyRequest) (domain.ApplyResult, error) {
+							return domain.ApplyResult{}, partialErr
+						},
+					},
+				})
+				require.NoError(t, hErr)
+
+				rec := postSeries(h)
+				require.Equal(t, tc.wantStatus, rec.Code)
+
+				doc, docErr := goquery.NewDocumentFromReader(rec.Body)
+				require.NoError(t, docErr)
+				require.Equal(t, 0, doc.Find(`[data-state="completed"]`).Length())
+
+				alertText := doc.Find(`[role="alert"]`).Text()
+				require.Contains(t, alertText, "Выполнено частично")
+				require.Contains(t, alertText, "set category sonarr")
+
+				executedText := doc.Find(`[data-section="executed-steps"]`).Text()
+				require.Contains(t, executedText, "Что уже сделано")
+				require.Contains(t, executedText, "ep01.mkv")
+				require.Contains(t, executedText, "Show - S01E01.mkv")
+
+				remainingText := doc.Find(`[data-section="remaining-steps"]`).Text()
+				require.Contains(t, remainingText, "Не выполнено")
+				require.Contains(t, remainingText, "sonarr")
+			})
+		}
+	})
+
+	t.Run("history save failure after external success renders 500 with distinct diagnostic and executed steps", func(t *testing.T) {
+		t.Parallel()
+
+		histErr := &domain.ApplyPartialError{
+			ContentType:       domain.CategoryKino,
+			TorrentHash:       "m-err-1",
+			FailedStage:       domain.ApplyStageSaveHistory,
+			FailedStepLabel:   "save kino history",
+			ExternalSucceeded: true,
+			ExecutedSteps: []domain.ApplyExecutedStep{
+				{
+					Kind:       domain.ApplyStepKindRename,
+					Label:      "rename: movie.mkv -> Movie (2024).mkv",
+					SourcePath: "movie.mkv",
+					TargetPath: "Movie (2024).mkv",
+				},
+				{
+					Kind:       domain.ApplyStepKindCategory,
+					Label:      "set category radarr",
+					SourcePath: "radarr-raw",
+					TargetPath: "radarr",
+				},
+			},
+			Cause: fmt.Errorf("%w: database locked", domain.ErrApplyHistorySaveFailed),
+		}
+
+		h, hErr := NewHandler("/zamazka", Dependencies{
+			Overview:  sampleWelcomeInfo(),
+			Downloads: &stubDownloadsService{},
+			ApplyProcessing: &stubApplyProcessingService{
+				applyMovieFn: func(_ context.Context, _ *domain.MovieApplyRequest) (domain.ApplyResult, error) {
+					return domain.ApplyResult{}, histErr
+				},
+			},
+		})
+		require.NoError(t, hErr)
+
+		rec := postMovie(h)
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+
+		doc, docErr := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, docErr)
+		require.Equal(t, 0, doc.Find(`[data-state="completed"]`).Length())
+
+		alertText := doc.Find(`[role="alert"]`).Text()
+		require.Contains(t, alertText, "Ошибка сохранения истории")
+		require.Contains(t, alertText, "qBittorrent")
+		require.Contains(t, alertText, "историю")
+
+		executedText := doc.Find(`[data-section="executed-steps"]`).Text()
+		require.Contains(t, executedText, "Что уже сделано")
+		require.Contains(t, executedText, "Movie (2024).mkv")
+		require.Contains(t, executedText, "radarr")
+	})
+
+	t.Run("precheck error mappings cover 404, 503, 422 and 400 invalid snapshot_json", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name       string
+			err        error
+			wantStatus int
+			wantSubstr string
+		}{
+			{
+				name:       "404 ErrApplyDownloadNotFound",
+				err:        domain.ErrApplyDownloadNotFound,
+				wantStatus: http.StatusNotFound,
+				wantSubstr: "не найдена",
+			},
+			{
+				name:       "503 ErrApplyQBittorrentUnavailable",
+				err:        domain.ErrApplyQBittorrentUnavailable,
+				wantStatus: http.StatusServiceUnavailable,
+				wantSubstr: "qBittorrent",
+			},
+			{
+				name:       "422 ErrApplyTargetCategoryNotSet",
+				err:        domain.ErrApplyTargetCategoryNotSet,
+				wantStatus: http.StatusUnprocessableEntity,
+				wantSubstr: "целевой категории",
+			},
+			{
+				name:       "422 ErrApplyInvalidSnapshot",
+				err:        domain.ErrApplyInvalidSnapshot,
+				wantStatus: http.StatusUnprocessableEntity,
+				wantSubstr: "Снимок",
+			},
+			{
+				name:       "422 ErrApplyInvalidPlan",
+				err:        domain.ErrApplyInvalidPlan,
+				wantStatus: http.StatusUnprocessableEntity,
+				wantSubstr: "план",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				h, hErr := NewHandler("/zamazka", Dependencies{
+					Overview:  sampleWelcomeInfo(),
+					Downloads: &stubDownloadsService{},
+					ApplyProcessing: &stubApplyProcessingService{
+						applyMovieFn: func(_ context.Context, _ *domain.MovieApplyRequest) (domain.ApplyResult, error) {
+							return domain.ApplyResult{}, tc.err
+						},
+						applySeriesFn: func(_ context.Context, _ *domain.SeriesApplyRequest) (domain.ApplyResult, error) {
+							return domain.ApplyResult{}, tc.err
+						},
+					},
+				})
+				require.NoError(t, hErr)
+
+				for _, check := range []struct {
+					rec         *httptest.ResponseRecorder
+					analysisURL string
+				}{
+					{rec: postMovie(h), analysisURL: "/zamazka/analysis?type=kino&hash=m-err-1"},
+					{rec: postSeries(h), analysisURL: "/zamazka/analysis?type=serial&hash=s-err-1"},
+				} {
+					require.Equal(t, tc.wantStatus, check.rec.Code)
+					doc, docErr := goquery.NewDocumentFromReader(check.rec.Body)
+					require.NoError(t, docErr)
+					require.Contains(t, doc.Find(`[role="alert"]`).Text(), tc.wantSubstr)
+					if tc.wantStatus == http.StatusNotFound {
+						require.Equal(t, 0, doc.Find(fmt.Sprintf(`a[href=%q]`, check.analysisURL)).Length())
+					} else {
+						require.GreaterOrEqual(t, doc.Find(fmt.Sprintf(`a[href=%q]`, check.analysisURL)).Length(), 1)
+					}
+				}
+			})
+		}
+
+		// 400 Bad Request for malformed snapshot_json, invalid mode, or missing required fields without calling ApplyProcessing.
+		var serviceCalled bool
+		hBad, hErr := NewHandler("/zamazka", Dependencies{
+			Overview:  sampleWelcomeInfo(),
+			Downloads: &stubDownloadsService{},
+			ApplyProcessing: &stubApplyProcessingService{
+				applyMovieFn: func(_ context.Context, _ *domain.MovieApplyRequest) (domain.ApplyResult, error) {
+					serviceCalled = true
+					return domain.ApplyResult{}, nil
+				},
+				applySeriesFn: func(_ context.Context, _ *domain.SeriesApplyRequest) (domain.ApplyResult, error) {
+					serviceCalled = true
+					return domain.ApplyResult{}, nil
+				},
+			},
+		})
+		require.NoError(t, hErr)
+
+		for _, badForm := range []url.Values{
+			{
+				"type":          {"kino"},
+				"hash":          {"m-bad"},
+				"main_file":     {"movie.mkv"},
+				"target_name":   {"Movie.mkv"},
+				"snapshot_json": {"{not-json"},
+			},
+			{
+				"type":        {"kino"},
+				"hash":        {"m-bad"},
+				"main_file":   {"movie.mkv"},
+				"target_name": {"Movie.mkv"},
+				"mode":        {"bogus"},
+			},
+			{
+				"type":        {"kino"},
+				"hash":        {"m-bad"},
+				"target_name": {"Movie.mkv"},
+			},
+			{
+				"type":              {"serial"},
+				"hash":              {"s-bad"},
+				"change_ep_0":       {"1"},
+				"change_src_0":      {"ep01.mkv"},
+				"change_dst_path_0": {"Show - S01E01.mkv"},
+				"snapshot_json":     {"{not-json"},
+			},
+			{
+				"type":              {"serial"},
+				"hash":              {"s-bad"},
+				"change_ep_0":       {"1"},
+				"change_src_0":      {"ep01.mkv"},
+				"change_dst_path_0": {"Show - S01E01.mkv"},
+				"mode":              {"bogus"},
+			},
+			{
+				"type": {"serial"},
+				"hash": {"s-bad"},
+			},
+		} {
+			rec := doPostForm(t, hBad, "/zamazka/analysis/apply", badForm)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.False(t, serviceCalled)
+		}
+
+		// Empty type routes to ApplyMovie when ApplyProcessing is wired.
+		var emptyTypeCalled bool
+		hEmptyType, emptyErr := NewHandler("/zamazka", Dependencies{
+			Overview:  sampleWelcomeInfo(),
+			Downloads: &stubDownloadsService{},
+			ApplyProcessing: &stubApplyProcessingService{
+				applyMovieFn: func(_ context.Context, req *domain.MovieApplyRequest) (domain.ApplyResult, error) {
+					emptyTypeCalled = true
+					return domain.ApplyResult{
+						ContentType: domain.CategoryKino,
+						TorrentHash: req.Plan.TorrentHash,
+						State:       domain.ApplyStateCompleted,
+					}, nil
+				},
+			},
+		})
+		require.NoError(t, emptyErr)
+		recEmpty := doPostForm(t, hEmptyType, "/zamazka/analysis/apply", url.Values{
+			"hash":          {"m-empty-type"},
+			"main_file":     {"movie.mkv"},
+			"target_name":   {"Movie (2024).mkv"},
+			"snapshot_json": {string(movieSnapJSON)},
+		})
+		require.Equal(t, http.StatusOK, recEmpty.Code)
+		require.True(t, emptyTypeCalled)
+	})
+}

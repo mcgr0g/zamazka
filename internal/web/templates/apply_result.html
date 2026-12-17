@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.PageHeading}} — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .break-name { overflow-wrap: anywhere; }
+    .op-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.55rem 0;
+      border-bottom: 1px solid var(--bulma-border-weak, #ececec);
+    }
+    .op-row:last-child { border-bottom: 0; }
+    .op-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      align-items: center;
+    }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Назад</a>
+        <h1 class="title is-4 mb-0">{{.PageHeading}}</h1>
+      </header>
+
+      {{- if .ErrorMessage}}
+      <section class="notification {{.ErrorBannerClass}} mb-4" data-state="error"{{if .ErrorKind}} data-error-kind="{{.ErrorKind}}"{{end}} role="alert">
+        <p class="has-text-weight-semibold">{{.ErrorHeading}}</p>
+        <p class="is-size-7 mt-1 break-name">{{.ErrorMessage}}</p>
+        {{- if .FailedStepLabel}}
+        <p class="is-size-7 mt-2 break-name"><strong>Шаг сбоя:</strong> <code>{{.FailedStepLabel}}</code></p>
+        {{- end}}
+        <div class="buttons mt-3">
+          {{- if .AnalysisURL}}
+          <a class="button {{if .HighlightAnalysis}}is-warning{{else}}is-light{{end}}" href="{{.AnalysisURL}}">{{.AnalysisActionLabel}}</a>
+          {{- end}}
+          <a class="button is-primary is-light" href="{{.DownloadsURL}}">Вернуться к загрузкам</a>
+        </div>
+      </section>
+
+      {{- if .ExecutedSteps}}
+      <section class="box mb-4" data-section="executed-steps">
+        <h2 class="title is-5 mb-3">Что уже сделано ({{len .ExecutedSteps}})</h2>
+        <div>
+          {{- range .ExecutedSteps}}
+          <div class="op-row">
+            <div class="break-name is-size-7" style="flex: 1 1 14rem;">
+              {{- if and .SourcePath .TargetPath}}
+              <div><code class="break-name">{{.SourcePath}}</code> → <code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .TargetPath}}
+              <div><code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .Label}}
+              <div><code class="break-name">{{.Label}}</code></div>
+              {{- end}}
+              {{- if and .Label (or .SourcePath .TargetPath)}}
+              <p class="has-text-grey mt-1">{{.Label}}</p>
+              {{- end}}
+            </div>
+            {{- if .KindLabel}}
+            <div class="op-tags">
+              <span class="tag is-success is-light">{{.KindLabel}}</span>
+            </div>
+            {{- end}}
+          </div>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
+
+      {{- if .RemainingSteps}}
+      <section class="box mb-4" data-section="remaining-steps">
+        <h2 class="title is-5 mb-3">Не выполнено ({{len .RemainingSteps}})</h2>
+        <div>
+          {{- range .RemainingSteps}}
+          <div class="op-row">
+            <div class="break-name is-size-7" style="flex: 1 1 14rem;">
+              {{- if and .SourcePath .TargetPath}}
+              <div><code class="break-name">{{.SourcePath}}</code> → <code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .TargetPath}}
+              <div><code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .Label}}
+              <div><code class="break-name">{{.Label}}</code></div>
+              {{- end}}
+              {{- if and .Label (or .SourcePath .TargetPath)}}
+              <p class="has-text-grey mt-1">{{.Label}}</p>
+              {{- end}}
+            </div>
+            {{- if .KindLabel}}
+            <div class="op-tags">
+              <span class="tag is-warning is-light">{{.KindLabel}}</span>
+            </div>
+            {{- end}}
+          </div>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
+      {{- else}}
+
+      {{- if .IsDryRun}}
+      <section class="notification is-info is-light mb-4" data-state="dry_run" role="status">
+        <p class="has-text-weight-semibold">Пробный запуск (DryRun)</p>
+        {{- if or .Title .Subtitle}}
+        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.Title}}{{if and .Title .Subtitle}} · {{end}}{{.Subtitle}}</p>
+        {{- end}}
+        <p class="is-size-7 mt-1">Изменения в qBittorrent, на диске и в истории не выполнялись. Проверьте планируемые операции и при необходимости подтвердите применение.</p>
+      </section>
+      {{- else}}
+      <section class="notification is-success is-light mb-4" data-state="completed" role="status">
+        <p class="has-text-weight-semibold">Готово</p>
+        {{- if or .Title .Subtitle}}
+        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.Title}}{{if and .Title .Subtitle}} · {{end}}{{.Subtitle}}</p>
+        {{- end}}
+        <p class="is-size-7 mt-1">Применение плана успешно завершено, запись сохранена в истории.</p>
+      </section>
+      {{- end}}
+
+      {{- if .Warnings}}
+      <section class="notification is-warning is-light mb-4" role="status">
+        <p class="is-size-7 has-text-weight-semibold mb-1">Предупреждения</p>
+        <ul class="is-size-7">
+          {{- range .Warnings}}
+          <li class="break-name">• {{.}}</li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      <section class="box mb-4">
+        <h2 class="title is-5 mb-3">Сводка применения</h2>
+        <p class="is-size-7 mb-2">
+          <strong>Тип контента:</strong> {{.ContentTypeLabel}}
+        </p>
+        {{- if .SourcePath}}
+        <p class="is-size-7 mb-2">
+          <strong>Исходный каталог:</strong> <code class="break-name">{{.SourcePath}}</code>
+        </p>
+        {{- end}}
+        {{- if .TargetPath}}
+        <p class="is-size-7 mb-2">
+          <strong>Целевой каталог:</strong> <code class="break-name">{{.TargetPath}}</code>
+        </p>
+        {{- end}}
+        {{- if .FromCategory}}
+        <p class="is-size-7 mb-2">
+          <strong>Исходная категория:</strong> <code>{{.FromCategory}}</code>
+        </p>
+        {{- end}}
+        {{- if .TargetCategory}}
+        <p class="is-size-7 mb-0">
+          <strong>Целевая категория:</strong> <code>{{.TargetCategory}}</code>
+        </p>
+        {{- end}}
+      </section>
+
+      <section class="box mb-4">
+        <h2 class="title is-5 mb-3">{{if .IsDryRun}}Планируемые операции{{else}}Выполненные операции{{end}} ({{len .Operations}})</h2>
+        {{- if not .Operations}}
+        <p class="is-size-7 has-text-grey">Операции отсутствуют.</p>
+        {{- else}}
+        <div>
+          {{- range .Operations}}
+          <div class="op-row">
+            <div class="break-name is-size-7" style="flex: 1 1 14rem;">
+              {{- if and .SourcePath .TargetPath}}
+              <div><code class="break-name">{{.SourcePath}}</code> → <code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .TargetPath}}
+              <div><code class="break-name">{{.TargetPath}}</code></div>
+              {{- else if .SourcePath}}
+              <div><code class="break-name">{{.SourcePath}}</code></div>
+              {{- end}}
+            </div>
+            <div class="op-tags">
+              {{- if .EpisodeCode}}
+              <span class="tag is-info is-light">{{.EpisodeCode}}</span>
+              {{- end}}
+              <span class="tag is-light">{{.KindLabel}}</span>
+            </div>
+          </div>
+          {{- end}}
+        </div>
+        {{- end}}
+      </section>
+
+      {{- if .IsDryRun}}
+      <section class="box mb-4">
+        <form method="post" action="{{.ApplyActionURL}}">
+          {{- range .HiddenFields}}
+          <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+          {{- end}}
+          <button type="submit" name="dry_run" value="0" class="button is-primary is-fullwidth">Применить</button>
+          <p class="is-size-7 has-text-grey mt-2">Выполнит подтверждённый план с теми же параметрами и проверкой актуальности файлов.</p>
+        </form>
+      </section>
+      {{- end}}
+
+      <section class="mb-5">
+        <div class="buttons">
+          <a class="button is-light is-fullwidth" href="{{.DownloadsURL}}">Вернуться к загрузкам</a>
+          {{- if and .IsDryRun .AnalysisURL}}
+          <a class="button is-light is-fullwidth" href="{{.AnalysisURL}}">Изменить параметры анализа</a>
+          {{- end}}
+        </div>
+      </section>
+
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>

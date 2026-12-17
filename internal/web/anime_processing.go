@@ -15,34 +15,12 @@ import (
 //go:embed templates/anime_result.html
 var animeResultTemplateSource string
 
-const (
-	labelRepeatAnalysis = "Повторить анализ"
-	labelBackToAnalysis = "Вернуться к анализу"
-
-	errorKindSnapshotMismatch  = "snapshot_mismatch"
-	errorKindPlanCorrupted     = "plan_corrupted"
-	errorKindPartialFailure    = "partial_failure"
-	errorKindHistorySaveFailed = "history_save_failed"
-)
-
-type animeResultHiddenField struct {
-	Name  string
-	Value string
-}
-
 type animeResultOpView struct {
 	KindLabel  string
 	MetaLabel  string
 	SourcePath string
 	TargetPath string
 	ReuseReady bool
-}
-
-type animeResultStepView struct {
-	KindLabel  string
-	Label      string
-	SourcePath string
-	TargetPath string
 }
 
 type animeResultViewData struct {
@@ -58,8 +36,8 @@ type animeResultViewData struct {
 	ErrorBannerClass    string
 	ErrorKind           string
 	FailedStepLabel     string
-	ExecutedSteps       []animeResultStepView
-	RemainingSteps      []animeResultStepView
+	ExecutedSteps       []applyResultStepView
+	RemainingSteps      []applyResultStepView
 	TorrentHash         string
 	Title               string
 	SeasonCode          string
@@ -78,29 +56,7 @@ type animeResultViewData struct {
 	BuildEpisodesCount  int
 	Warnings            []string
 	Operations          []animeResultOpView
-	HiddenFields        []animeResultHiddenField
-}
-
-type animeErrorViewSpec struct {
-	status      int
-	heading     string
-	message     string
-	bannerClass string
-	errorKind   string
-	actionLabel string
-	failedStep  string
-	executed    []animeResultStepView
-	remaining   []animeResultStepView
-}
-
-type animeSentinelErrorMapping struct {
-	target      error
-	status      int
-	heading     string
-	message     string
-	bannerClass string
-	errorKind   string
-	actionLabel string
+	HiddenFields        []resultHiddenField
 }
 
 func (h *appHandler) executeAnimeApply(
@@ -280,12 +236,12 @@ func (h *appHandler) buildAnimeResultViewData(
 	isStarted := !isDryRun && res.State == domain.AnimeProcessStateStarted
 	isCompleted := !isDryRun && !isStarted
 
-	var hiddenFields []animeResultHiddenField
+	var hiddenFields []resultHiddenField
 	if isDryRun {
 		hiddenFields = buildAnimeDryRunHiddenFields(analysisReq)
 		if plan != nil {
 			if rawPlan := marshalAnimePlanJSON(plan, h.logger); rawPlan != "" {
-				hiddenFields = append(hiddenFields, animeResultHiddenField{
+				hiddenFields = append(hiddenFields, resultHiddenField{
 					Name:  "plan_json",
 					Value: rawPlan,
 				})
@@ -370,7 +326,7 @@ func animeOpKindLabel(kind string) string {
 	case "extra":
 		return "Бонус (extra)"
 	case domain.ApplyStepKindIgnore:
-		return "Файл .ignore"
+		return stepKindLabelIgnore
 	case "font":
 		return "Шрифт"
 	default:
@@ -378,7 +334,7 @@ func animeOpKindLabel(kind string) string {
 	}
 }
 
-func buildAnimeDryRunHiddenFields(req *domain.AnimeAnalysisRequest) []animeResultHiddenField {
+func buildAnimeDryRunHiddenFields(req *domain.AnimeAnalysisRequest) []resultHiddenField {
 	if req == nil {
 		return nil
 	}
@@ -388,7 +344,7 @@ func buildAnimeDryRunHiddenFields(req *domain.AnimeAnalysisRequest) []animeResul
 		manualVal = "1"
 	}
 
-	fields := []animeResultHiddenField{
+	fields := []resultHiddenField{
 		{Name: "manual", Value: manualVal},
 		{Name: "pattern", Value: req.Pattern},
 		{Name: "title", Value: req.Title},
@@ -399,17 +355,17 @@ func buildAnimeDryRunHiddenFields(req *domain.AnimeAnalysisRequest) []animeResul
 	fields = appendAnimeGroupHiddenFields(fields, "sub_group", req.SubtitleGroups)
 
 	for i, sel := range req.EpisodeSelections {
-		fields = append(fields, animeResultHiddenField{
+		fields = append(fields, resultHiddenField{
 			Name:  fmt.Sprintf("ep_num_%d", i),
 			Value: strconv.Itoa(sel.EpisodeNumber),
 		})
 		for j, v := range sel.Videos {
 			fields = append(fields,
-				animeResultHiddenField{
+				resultHiddenField{
 					Name:  fmt.Sprintf("ep_%d_path_%d", i, j),
 					Value: v.Path,
 				},
-				animeResultHiddenField{
+				resultHiddenField{
 					Name:  fmt.Sprintf("ep_%d_role_%d", i, j),
 					Value: string(v.Role),
 				},
@@ -421,54 +377,42 @@ func buildAnimeDryRunHiddenFields(req *domain.AnimeAnalysisRequest) []animeResul
 }
 
 func appendAnimeGroupHiddenFields(
-	fields []animeResultHiddenField,
+	fields []resultHiddenField,
 	prefix string,
 	groups []domain.AnimeGroupPreference,
-) []animeResultHiddenField {
+) []resultHiddenField {
 	for i, g := range groups {
 		enabledVal := "0"
 		if g.Enabled {
 			enabledVal = "1"
 		}
 		fields = append(fields,
-			animeResultHiddenField{Name: fmt.Sprintf("%s_name_%d", prefix, i), Value: g.Name},
-			animeResultHiddenField{Name: fmt.Sprintf("%s_enabled_%d", prefix, i), Value: enabledVal},
-			animeResultHiddenField{Name: fmt.Sprintf("%s_order_%d", prefix, i), Value: strconv.Itoa(g.Order)},
+			resultHiddenField{Name: fmt.Sprintf("%s_name_%d", prefix, i), Value: g.Name},
+			resultHiddenField{Name: fmt.Sprintf("%s_enabled_%d", prefix, i), Value: enabledVal},
+			resultHiddenField{Name: fmt.Sprintf("%s_order_%d", prefix, i), Value: strconv.Itoa(g.Order)},
 		)
 	}
 	return fields
 }
 
-func isDownloadNotFoundError(err error) bool {
-	return errors.Is(err, domain.ErrAnimeProcDownloadNotFound) || errors.Is(err, domain.ErrApplyDownloadNotFound)
-}
-
-func isQBittorrentUnavailableError(err error) bool {
-	return errors.Is(err, domain.ErrApplyQBittorrentUnavailable) || errors.Is(err, domain.ErrAnimeProcQBittorrentUnavailable)
-}
-
-func animeProcessErrorResponse(err error) animeErrorViewSpec {
+func animeProcessErrorResponse(err error) applyErrorViewSpec {
 	var partialErr *domain.ApplyPartialError
 	if errors.As(err, &partialErr) {
-		return applyPartialErrorViewSpec(partialErr, err)
+		return applyPartialErrorViewSpec(
+			partialErr,
+			err,
+			"Внешние изменения в qBittorrent и на файловой системе выполнены успешно, но сохранить запись в историю не удалось. Полная сохранность результата не подтверждена — проверьте базу данных и состояние загрузки без повторного переименования.",
+		)
 	}
 
-	mappings := animeSentinelErrorMappings()
-	for i := range mappings {
-		m := &mappings[i]
-		if errors.Is(err, m.target) {
-			return animeErrorViewSpec{
-				status:      m.status,
-				heading:     m.heading,
-				message:     m.message,
-				bannerClass: m.bannerClass,
-				errorKind:   m.errorKind,
-				actionLabel: m.actionLabel,
-			}
-		}
+	if spec, ok := matchSentinelErrorSpec(err, animeSentinelErrorMappings()); ok {
+		return spec
+	}
+	if spec, ok := matchSentinelErrorSpec(err, commonApplySentinelMappings()); ok {
+		return spec
 	}
 
-	return animeErrorViewSpec{
+	return applyErrorViewSpec{
 		status:      http.StatusInternalServerError,
 		heading:     "Ошибка обработки аниме",
 		message:     "Не удалось выполнить обработку аниме-загрузки. Подробности сохранены в журнале.",
@@ -477,105 +421,10 @@ func animeProcessErrorResponse(err error) animeErrorViewSpec {
 	}
 }
 
-func applyPartialErrorViewSpec(partialErr *domain.ApplyPartialError, err error) animeErrorViewSpec {
-	failedStep := strings.TrimSpace(partialErr.FailedStepLabel)
-	if failedStep == "" {
-		failedStep = applyFailureStageLabel(partialErr.FailedStage)
-	}
-
-	executed := toAnimeResultStepViews(partialErr.ExecutedSteps)
-	remaining := toAnimeResultStepViews(partialErr.RemainingSteps)
-
-	if partialErr.ExternalSucceeded || errors.Is(err, domain.ErrApplyHistorySaveFailed) {
-		return animeErrorViewSpec{
-			status:      http.StatusInternalServerError,
-			heading:     "Ошибка сохранения истории",
-			message:     "Внешние изменения в qBittorrent и на файловой системе выполнены успешно, но сохранить запись в историю не удалось. Полная сохранность результата не подтверждена — проверьте базу данных и состояние загрузки без повторного переименования.",
-			bannerClass: dangerBannerClass,
-			errorKind:   errorKindHistorySaveFailed,
-			actionLabel: labelBackToAnalysis,
-			failedStep:  failedStep,
-			executed:    executed,
-			remaining:   remaining,
-		}
-	}
-
-	status := http.StatusInternalServerError
-	message := "Применение остановлено из-за ошибки, оставшиеся шаги прерваны, а успешное завершение в историю не записано."
-	if isQBittorrentUnavailableError(partialErr.Cause) || isQBittorrentUnavailableError(err) {
-		status = http.StatusServiceUnavailable
-		message = "Во время выполнения шагов qBittorrent стал недоступен. Оставшиеся шаги прерваны, а успешное завершение в историю не записано."
-	}
-
-	return animeErrorViewSpec{
-		status:      status,
-		heading:     "Выполнено частично",
-		message:     message,
-		bannerClass: dangerBannerClass,
-		errorKind:   errorKindPartialFailure,
-		actionLabel: labelBackToAnalysis,
-		failedStep:  failedStep,
-		executed:    executed,
-		remaining:   remaining,
-	}
-}
-
-func animeSentinelErrorMappings() []animeSentinelErrorMapping {
+func animeSentinelErrorMappings() []applySentinelErrorMapping {
 	const headingNotStarted = "Обработка не запущена"
 
-	return []animeSentinelErrorMapping{
-		{
-			target:      domain.ErrApplySnapshotMismatch,
-			status:      http.StatusConflict,
-			heading:     "Файлы изменились",
-			message:     "Состав или размеры файлов загрузки изменились с момента анализа. Повторите анализ загрузки перед применением.",
-			bannerClass: warningTagClass,
-			errorKind:   errorKindSnapshotMismatch,
-			actionLabel: labelRepeatAnalysis,
-		},
-		{
-			target:      domain.ErrApplyPlanCorrupted,
-			status:      http.StatusUnprocessableEntity,
-			heading:     "Сохранённый план повреждён",
-			message:     "Контрольная сумма сохранённого плана обогащения не совпадает с данными в истории. Повторите анализ загрузки перед запуском.",
-			bannerClass: dangerBannerClass,
-			errorKind:   errorKindPlanCorrupted,
-			actionLabel: labelRepeatAnalysis,
-		},
-		{
-			target:      domain.ErrApplyInvalidSnapshot,
-			status:      http.StatusUnprocessableEntity,
-			heading:     "Снимок анализа недействителен",
-			message:     "Снимок входных файлов из подтверждённого плана отсутствует или повреждён. Повторите анализ загрузки.",
-			bannerClass: dangerBannerClass,
-			actionLabel: labelRepeatAnalysis,
-		},
-		{
-			target:      domain.ErrApplyInvalidPlan,
-			status:      http.StatusUnprocessableEntity,
-			heading:     "План применения недействителен",
-			message:     "Подтверждённый план обогащения неполон или некорректен. Повторите анализ загрузки.",
-			bannerClass: dangerBannerClass,
-			actionLabel: labelRepeatAnalysis,
-		},
-		{
-			target:      domain.ErrApplyHistorySaveFailed,
-			status:      http.StatusInternalServerError,
-			heading:     "Ошибка сохранения истории",
-			message:     "Внешние изменения в qBittorrent и на файловой системе выполнены, но сохранить запись в историю не удалось. Проверьте базу данных и состояние загрузки.",
-			bannerClass: dangerBannerClass,
-			errorKind:   errorKindHistorySaveFailed,
-			actionLabel: labelBackToAnalysis,
-		},
-		{
-			target:      domain.ErrApplyPartialExecution,
-			status:      http.StatusInternalServerError,
-			heading:     "Выполнено частично",
-			message:     "Применение остановлено из-за ошибки при выполнении шагов. Проверьте состояние загрузки перед повтором.",
-			bannerClass: dangerBannerClass,
-			errorKind:   errorKindPartialFailure,
-			actionLabel: labelBackToAnalysis,
-		},
+	return []applySentinelErrorMapping{
 		{
 			target:      domain.ErrApplyQBittorrentUnavailable,
 			status:      http.StatusServiceUnavailable,
@@ -621,14 +470,6 @@ func animeSentinelErrorMappings() []animeSentinelErrorMapping {
 			status:      http.StatusUnprocessableEntity,
 			heading:     headingNotStarted,
 			message:     "В qBittorrent не указан исходный каталог загрузки. Проверьте настройки загрузки в qBittorrent и повторите попытку.",
-			bannerClass: dangerBannerClass,
-			actionLabel: labelBackToAnalysis,
-		},
-		{
-			target:      domain.ErrApplyTargetCategoryNotSet,
-			status:      http.StatusUnprocessableEntity,
-			heading:     headingNotStarted,
-			message:     "В qBittorrent не задан путь сохранения целевой категории после обогащения. Укажите каталог категории в настройках qBittorrent и повторите попытку.",
 			bannerClass: dangerBannerClass,
 			actionLabel: labelBackToAnalysis,
 		},
@@ -688,52 +529,5 @@ func animeSentinelErrorMappings() []animeSentinelErrorMapping {
 			bannerClass: dangerBannerClass,
 			actionLabel: labelBackToAnalysis,
 		},
-	}
-}
-
-func toAnimeResultStepViews(steps []domain.ApplyExecutedStep) []animeResultStepView {
-	if len(steps) == 0 {
-		return nil
-	}
-	out := make([]animeResultStepView, 0, len(steps))
-	for i := range steps {
-		s := &steps[i]
-		out = append(out, animeResultStepView{
-			KindLabel:  applyStepKindLabel(s.Kind),
-			Label:      s.Label,
-			SourcePath: s.SourcePath,
-			TargetPath: s.TargetPath,
-		})
-	}
-	return out
-}
-
-func applyStepKindLabel(kind string) string {
-	switch kind {
-	case domain.ApplyStepKindRename:
-		return "Переименование"
-	case domain.ApplyStepKindCategory:
-		return "Категория"
-	case domain.ApplyStepKindIgnore:
-		return "Файл .ignore"
-	default:
-		return kind
-	}
-}
-
-func applyFailureStageLabel(stage domain.ApplyFailureStage) string {
-	switch stage {
-	case domain.ApplyStageRename:
-		return "Переименование файлов"
-	case domain.ApplyStageSetCategory:
-		return "Смена категории"
-	case domain.ApplyStageWaitMove:
-		return "Ожидание переноса файлов"
-	case domain.ApplyStageWriteIgnore:
-		return "Запись файлов .ignore"
-	case domain.ApplyStageSaveHistory:
-		return "Сохранение записи в историю"
-	default:
-		return string(stage)
 	}
 }

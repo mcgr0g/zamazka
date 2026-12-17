@@ -157,7 +157,19 @@ func (h *appHandler) handleSeriesApplyPost(w http.ResponseWriter, r *http.Reques
 	hash := strings.TrimSpace(r.PostForm.Get("hash"))
 	changes, ok := parseSeriesRenameChangesFromPost(r)
 	if !ok || hash == "" || len(changes) == 0 {
-		h.renderSeriesAnalysisBadRequest(w, r, "Для подтверждения плана не хватает данных переименования сериала.")
+		h.renderSeriesApplyBadRequest(w, r, hash, "Для подтверждения плана не хватает данных переименования сериала.")
+		return
+	}
+
+	mode, modeOK := parseProcessMode(r.PostForm.Get("mode"))
+	if !modeOK {
+		h.renderSeriesApplyBadRequest(w, r, hash, "Указан некорректный режим обработки плана. Повторите анализ загрузки.")
+		return
+	}
+
+	snap, snapErr := parseInputSnapshotJSON(r.PostForm.Get("snapshot_json"))
+	if snapErr != nil {
+		h.renderSeriesApplyBadRequest(w, r, hash, "Некорректный снимок входных файлов в форме подтверждения. Повторите анализ загрузки.")
 		return
 	}
 
@@ -171,13 +183,17 @@ func (h *appHandler) handleSeriesApplyPost(w http.ResponseWriter, r *http.Reques
 	plan := domain.SeriesRenamePlan{
 		TorrentHash:     hash,
 		Title:           strings.TrimSpace(r.PostForm.Get("title")),
+		Season:          strings.TrimSpace(r.PostForm.Get("season")),
 		SeasonCode:      strings.TrimSpace(r.PostForm.Get("season_code")),
+		Mode:            mode,
 		MatchedPattern:  strings.TrimSpace(r.PostForm.Get("matched_pattern")),
+		DetectedParts:   r.PostForm["detected_parts"],
 		FirstTargetName: strings.TrimSpace(r.PostForm.Get("first_target_name")),
 		LastTargetName:  strings.TrimSpace(r.PostForm.Get("last_target_name")),
 		RangeSummary:    strings.TrimSpace(r.PostForm.Get("range_summary")),
 		PartialAssembly: strings.TrimSpace(r.PostForm.Get("partial_assembly")) == "1",
 		MissingEpisodes: missingEpisodes,
+		Snapshot:        snap,
 		Changes:         changes,
 		SkippedFiles:    r.PostForm["skipped"],
 	}
@@ -186,6 +202,10 @@ func (h *appHandler) handleSeriesApplyPost(w http.ResponseWriter, r *http.Reques
 
 	if h.seriesApplyHandler != nil {
 		h.seriesApplyHandler(w, r, plan, dryRun)
+		return
+	}
+	if h.applyProcessing != nil {
+		h.executeSeriesApply(w, r, &plan, dryRun)
 		return
 	}
 
@@ -208,6 +228,14 @@ func (h *appHandler) handleSeriesApplyPost(w http.ResponseWriter, r *http.Reques
 		DetailValue:   plan.RangeSummary,
 	}
 	h.renderTemplate(w, r, http.StatusNotImplemented, h.pages.handoffUnavailable, data, "handoff_unavailable")
+}
+
+func (h *appHandler) renderSeriesApplyBadRequest(w http.ResponseWriter, r *http.Request, hash, message string) {
+	if h.applyProcessing != nil && h.seriesApplyHandler == nil {
+		h.renderApplyBadRequest(w, r, domain.CategorySerial, hash, message)
+		return
+	}
+	h.renderSeriesAnalysisBadRequest(w, r, message)
 }
 
 func (h *appHandler) renderSeriesValidationError(w http.ResponseWriter, r *http.Request, req *domain.SeriesAnalysisRequest, validationMsg string) {
