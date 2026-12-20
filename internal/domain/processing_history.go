@@ -192,6 +192,11 @@ type FileIdentity struct {
 // HasNodeIdentity сообщает, что платформа предоставила устройство и inode.
 func (f FileIdentity) HasNodeIdentity() bool { return f.DeviceID != 0 || f.Inode != 0 }
 
+// IsZero сообщает, что идентичность объекта не фиксировалась.
+func (f FileIdentity) IsZero() bool {
+	return f.DeviceID == 0 && f.Inode == 0 && f.Size == 0 && f.ModTimeUnixNano == 0
+}
+
 // Matches сравнивает зафиксированную и наблюдаемую идентичность объекта.
 // При доступной с одной стороны паре device/inode она обязательна с обеих.
 func (f FileIdentity) Matches(other FileIdentity) bool {
@@ -220,6 +225,7 @@ type HistoryScope struct {
 	MediaRoot   string        `json:"media_root,omitempty"`
 	Paths       []HistoryPath `json:"paths"`
 	PrivateDirs []string      `json:"private_dirs,omitempty"`
+	SharedPaths []string      `json:"shared_paths,omitempty"`
 }
 
 // HistoryPathState классифицирует результат проверки отдельного пути.
