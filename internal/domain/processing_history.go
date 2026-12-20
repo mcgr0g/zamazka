@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -383,6 +384,23 @@ type RemuxResetResult struct {
 	ID      RemuxFinalizationID `json:"id"`
 	Outcome RemuxResetOutcome   `json:"outcome"`
 }
+
+// HistoryCleanupError объединяет проблемные пути и причину частичного сбоя очистки.
+type HistoryCleanupError struct {
+	ProblemPaths []string `json:"problem_paths,omitempty"`
+	Err          error
+}
+
+// Error возвращает описание частичного сбоя очистки с проблемными путями.
+func (e *HistoryCleanupError) Error() string {
+	if len(e.ProblemPaths) == 0 {
+		return fmt.Sprintf("history cleanup failed: %v", e.Err)
+	}
+	return fmt.Sprintf("history cleanup failed for %s: %v", strings.Join(e.ProblemPaths, ", "), e.Err)
+}
+
+// Unwrap возвращает исходную причину сбоя для errors.Is и errors.As.
+func (e *HistoryCleanupError) Unwrap() error { return e.Err }
 
 // Sentinel-ошибки истории. Объявлены в домене, чтобы Web UI мог их различать
 // через errors.Is без импорта прикладного или инфраструктурного пакета.
