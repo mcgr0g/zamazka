@@ -418,11 +418,16 @@ func (r *Repository) DeleteRemuxEpisodes(ctx context.Context, hash string) error
 }
 
 const upsertExternalArtifactQuery = `INSERT INTO external_files (
-	content_type, torrent_hash, artifact_kind, file_path, source_path
-) VALUES (?, ?, ?, ?, ?)
+	content_type, torrent_hash, artifact_kind, file_path, source_path,
+	device_id, inode, file_size, mtime_unix_nano
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(content_type, torrent_hash, file_path) DO UPDATE SET
 	artifact_kind = excluded.artifact_kind,
-	source_path = excluded.source_path`
+	source_path = excluded.source_path,
+	device_id = excluded.device_id,
+	inode = excluded.inode,
+	file_size = excluded.file_size,
+	mtime_unix_nano = excluded.mtime_unix_nano`
 
 func validateContentType(contentType domain.DownloadCategory) error {
 	switch contentType {
@@ -442,6 +447,8 @@ func (r *Repository) UpsertExternalArtifact(ctx context.Context, artifact domain
 	}
 	if _, err := r.store.ExecContext(ctx, upsertExternalArtifactQuery,
 		string(artifact.ContentType), artifact.TorrentHash, string(artifact.Kind), artifact.FilePath, artifact.SourcePath,
+		nullUint64(artifact.Identity.DeviceID), nullUint64(artifact.Identity.Inode),
+		artifact.Identity.Size, artifact.Identity.ModTimeUnixNano,
 	); err != nil {
 		return fmt.Errorf("failed to upsert external artifact: %w", err)
 	}
@@ -472,6 +479,8 @@ func (r *Repository) ReplaceExternalArtifacts(ctx context.Context, contentType d
 	for _, artifact := range artifacts {
 		if _, execErr := tx.ExecContext(ctx, upsertExternalArtifactQuery,
 			string(contentType), hash, string(artifact.Kind), artifact.FilePath, artifact.SourcePath,
+			nullUint64(artifact.Identity.DeviceID), nullUint64(artifact.Identity.Inode),
+			artifact.Identity.Size, artifact.Identity.ModTimeUnixNano,
 		); execErr != nil {
 			return fmt.Errorf("failed to insert external artifact %q: %w", artifact.FilePath, execErr)
 		}
@@ -483,14 +492,16 @@ func (r *Repository) ReplaceExternalArtifacts(ctx context.Context, contentType d
 	return nil
 }
 
-// RecoverStaleAnimeProcessing переводит зависшие на старте задачи переупаковки из processing в failed с сохранением чекпоинтов.
+// RecoverStaleAnimeProcessing переводит зависшие на старте задачи переупаковки из processing в failed
+// с сохранением чекпоинтов. Подготовленная финализация не считается прерванной сборкой.
 func (r *Repository) RecoverStaleAnimeProcessing(ctx context.Context) (int64, error) {
 	query := `UPDATE anime
 		SET processing_status = ?,
 		    processing_error = CASE WHEN processing_error = '' THEN ? ELSE processing_error END,
 		    applied = 0,
 		    updated_at = CURRENT_TIMESTAMP
-		WHERE processing_status = ?`
+		WHERE processing_status = ?
+		  AND (remux_finalization_json IS NULL OR remux_finalization_json = '')`
 	res, err := r.store.ExecContext(ctx, query,
 		string(domain.StatusFailed),
 		"processing interrupted before completion",
@@ -521,7 +532,9 @@ func (r *Repository) ListAnimeStatesByHashes(ctx context.Context, hashes []strin
 	}
 
 	query := fmt.Sprintf(
-		`SELECT torrent_hash, processing_status, processing_error, applied FROM anime WHERE torrent_hash IN (%s)`,
+		`SELECT torrent_hash, processing_status, processing_error, applied,
+		        remux_finalization_json IS NOT NULL AND remux_finalization_json <> ''
+		 FROM anime WHERE torrent_hash IN (%s)`,
 		strings.Join(placeholders, ", "),
 	)
 
@@ -534,7 +547,7 @@ func (r *Repository) ListAnimeStatesByHashes(ctx context.Context, hashes []strin
 	for rows.Next() {
 		var st domain.AnimeHistoryState
 		var status string
-		if err := rows.Scan(&st.TorrentHash, &status, &st.ProcessingError, &st.Applied); err != nil {
+		if err := rows.Scan(&st.TorrentHash, &status, &st.ProcessingError, &st.Applied, &st.HasPreparedFinalization); err != nil {
 			return nil, fmt.Errorf("failed to scan anime state: %w", err)
 		}
 		st.ProcessingStatus = domain.AnimeProcessingStatus(status)

@@ -13,6 +13,10 @@ CREATE TABLE kino (
     save_path TEXT NOT NULL,
     plan_json TEXT NOT NULL DEFAULT '',
     plan_digest TEXT NOT NULL DEFAULT '',
+    completed_at DATETIME NULL,
+    history_revision TEXT NOT NULL DEFAULT '',
+    history_summary_json TEXT NOT NULL DEFAULT '',
+    history_result_json TEXT NOT NULL DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -21,6 +25,8 @@ CREATE INDEX idx_kino_applied_title ON kino(applied, title);
 CREATE INDEX idx_kino_torrent_hash ON kino(torrent_hash);
 CREATE INDEX idx_kino_orphaned ON kino(orphaned) WHERE orphaned = 1; -- сушим индекс потеряшек
 CREATE INDEX idx_kino_orphaned_path ON kino(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог для переиспользования старой стратегии
+CREATE INDEX idx_kino_history_completed ON kino(completed_at DESC, id DESC)
+    WHERE applied = 1 AND completed_at IS NOT NULL AND history_revision <> '';
 
 CREATE TABLE serial (
     id TEXT PRIMARY KEY,                -- UUID v7 (генерируется при первой записи)
@@ -36,6 +42,10 @@ CREATE TABLE serial (
     save_path TEXT NOT NULL,
     plan_json TEXT NOT NULL DEFAULT '',
     plan_digest TEXT NOT NULL DEFAULT '',
+    completed_at DATETIME NULL,
+    history_revision TEXT NOT NULL DEFAULT '',
+    history_summary_json TEXT NOT NULL DEFAULT '',
+    history_result_json TEXT NOT NULL DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -44,6 +54,8 @@ CREATE INDEX idx_serial_applied_title ON serial(applied, title);
 CREATE INDEX idx_serial_torrent_hash ON serial(torrent_hash);
 CREATE INDEX idx_serial_orphaned ON serial(orphaned) WHERE orphaned = 1; -- ужимаем индекс потеряшек
 CREATE INDEX idx_serial_orphaned_path ON serial(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог
+CREATE INDEX idx_serial_history_completed ON serial(completed_at DESC, id DESC)
+    WHERE applied = 1 AND completed_at IS NOT NULL AND history_revision <> '';
 
 CREATE TABLE anime (
     id TEXT PRIMARY KEY,
@@ -65,12 +77,20 @@ CREATE TABLE anime (
     custom_pattern TEXT NOT NULL DEFAULT '',
     plan_json TEXT NOT NULL DEFAULT '',
     plan_digest TEXT NOT NULL DEFAULT '',
+    completed_at DATETIME NULL,
+    history_revision TEXT NOT NULL DEFAULT '',
+    history_summary_json TEXT NOT NULL DEFAULT '',
+    history_result_json TEXT NOT NULL DEFAULT '',
+    remux_finalization_json TEXT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX idx_anime_hash ON anime(torrent_hash);
 CREATE INDEX idx_anime_orphaned_path ON anime(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог для переиспользования старой стратегии
+CREATE INDEX idx_anime_history_completed ON anime(strategy, completed_at DESC, id DESC)
+    WHERE applied = 1 AND processing_status = 'completed' AND completed_at IS NOT NULL
+      AND history_revision <> '' AND remux_finalization_json IS NULL;
 
 CREATE TABLE anime_remux_episodes (
     torrent_hash TEXT NOT NULL,
@@ -96,6 +116,10 @@ CREATE TABLE external_files (
     artifact_kind TEXT NOT NULL CHECK(artifact_kind IN ('remux_episode', 'remux_poster', 'remux_extra', 'ignore_file', 'poster_file', 'nfo_file')),
     file_path TEXT NOT NULL,
     source_path TEXT NOT NULL DEFAULT '',
+    device_id INTEGER NULL,
+    inode INTEGER NULL,
+    file_size INTEGER NOT NULL DEFAULT 0,
+    mtime_unix_nano INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(content_type, torrent_hash, file_path)
 );

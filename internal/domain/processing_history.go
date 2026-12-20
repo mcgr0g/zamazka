@@ -177,7 +177,7 @@ type HistoryFactFile struct {
 	Kind       ExternalArtifactKind `json:"kind"`
 	Path       string               `json:"path"`
 	SourcePath string               `json:"source_path,omitempty"`
-	Size       int64                `json:"size,omitempty"`
+	Identity   FileIdentity         `json:"identity"`
 }
 
 // FileIdentity фиксирует наблюдаемые признаки объекта файловой системы.
@@ -321,6 +321,13 @@ type HistoryConfirmation struct {
 	Action   HistoryAction   `json:"action"`
 	Revision HistoryRevision `json:"revision"`
 	Summary  HistorySummary  `json:"summary"`
+}
+
+// CompletedEnrichment объединяет опубликованный факт с текущим реестром внешних файлов.
+type CompletedEnrichment struct {
+	Summary   HistorySummary
+	Fact      EnrichmentFact
+	Artifacts []ExternalArtifact
 }
 
 // RemuxFinalizationID идентифицирует подготовленную попытку финализации переупаковки.
