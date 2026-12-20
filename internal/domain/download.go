@@ -8,8 +8,9 @@ type DownloadSelection struct {
 
 // AnimeHistoryState содержит минимальный снимок состояния фоновой переупаковки аниме из истории.
 type AnimeHistoryState struct {
-	TorrentHash      string
-	ProcessingStatus AnimeProcessingStatus
-	ProcessingError  string
-	Applied          bool
+	TorrentHash             string
+	ProcessingStatus        AnimeProcessingStatus
+	ProcessingError         string
+	Applied                 bool
+	HasPreparedFinalization bool
 }
