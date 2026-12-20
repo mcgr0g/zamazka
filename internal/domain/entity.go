@@ -83,4 +83,5 @@ type ExternalArtifact struct {
 	Kind        ExternalArtifactKind
 	FilePath    string
 	SourcePath  string
+	Identity    FileIdentity
 }

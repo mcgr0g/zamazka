@@ -57,4 +57,5 @@ type ApplyResult struct {
 	TargetCategory string
 	Operations     []ApplyOperation
 	Warnings       []string
+	HistoryID      string // UUID опубликованного результата истории
 }

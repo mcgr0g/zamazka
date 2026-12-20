@@ -42,4 +42,5 @@ type AnimeProcessResult struct {
 	BuildEpisodesCount  int
 	Operations          []AnimePlannedFileOp
 	Warnings            []string
+	HistoryID           string // UUID опубликованного результата истории
 }
