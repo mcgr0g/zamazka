@@ -346,3 +346,20 @@ func TestSetCategoryAndRenameFileFormBodyAndAuthError(t *testing.T) {
 		require.Contains(t, err.Error(), "409")
 	})
 }
+
+func TestGetDownloadsDecodesContentPath(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		require.Equal(t, "/api/v2/torrents/info", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[{"hash":"h1","name":"Movie","category":"ani-raw","save_path":"/dl/movie","content_path":"/dl/movie/Movie.mkv","tags":"zamazano"}]`)
+	}))
+	defer server.Close()
+
+	client := newTestClient(t, server.URL)
+	downloads, err := client.GetDownloads(t.Context(), "")
+	require.NoError(t, err)
+	require.Len(t, downloads, 1)
+	require.Equal(t, "/dl/movie/Movie.mkv", downloads[0].ContentPath)
+	require.Equal(t, "/dl/movie", downloads[0].SavePath)
+}

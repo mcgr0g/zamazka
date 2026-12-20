@@ -2,16 +2,17 @@ package types
 
 // Download представляет одну загрузку (торрент) в qBittorrent
 type Download struct {
-	Hash     string  `json:"hash"`
-	Name     string  `json:"name"`
-	Category string  `json:"category"`
-	SavePath string  `json:"save_path"`
-	Size     int64   `json:"size"`
-	NumFiles int     `json:"num_files"`
-	State    string  `json:"state"`
-	Progress float64 `json:"progress"`
-	AutoTMM  bool    `json:"auto_tmm"`
-	Tags     string  `json:"tags"`
+	Hash        string  `json:"hash"`
+	Name        string  `json:"name"`
+	Category    string  `json:"category"`
+	SavePath    string  `json:"save_path"`
+	ContentPath string  `json:"content_path"`
+	Size        int64   `json:"size"`
+	NumFiles    int     `json:"num_files"`
+	State       string  `json:"state"`
+	Progress    float64 `json:"progress"`
+	AutoTMM     bool    `json:"auto_tmm"`
+	Tags        string  `json:"tags"`
 }
 
 // Category представляет настроенную категорию загрузок в qBittorrent.

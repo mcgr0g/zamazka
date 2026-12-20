@@ -402,6 +402,17 @@ func (e *HistoryCleanupError) Error() string {
 // Unwrap возвращает исходную причину сбоя для errors.Is и errors.As.
 func (e *HistoryCleanupError) Unwrap() error { return e.Err }
 
+// HistoryTorrentView описывает наблюдаемое состояние загрузки qBittorrent для истории.
+type HistoryTorrentView struct {
+	Hash        string
+	Name        string
+	Category    string
+	SavePath    string
+	ContentPath string
+	Tags        []string
+	Present     bool
+}
+
 // Sentinel-ошибки истории. Объявлены в домене, чтобы Web UI мог их различать
 // через errors.Is без импорта прикладного или инфраструктурного пакета.
 var (
@@ -413,6 +424,7 @@ var (
 	ErrHistoryScopeConflict            = errors.New("history cleanup scope conflict")
 	ErrHistoryScopeOutsideRoot         = errors.New("history cleanup path outside root")
 	ErrHistoryTorrentUnavailable       = errors.New("qbittorrent unavailable")
+	ErrHistoryTorrentAbsent            = errors.New("qbittorrent torrent absent")
 	ErrHistoryTorrentRejected          = errors.New("qbittorrent rejected operation")
 	ErrHistoryTorrentOutcomeUnknown    = errors.New("qbittorrent outcome unknown")
 	ErrHistoryTagRemoveFailed          = errors.New("qbittorrent tag removal failed")
