@@ -30,6 +30,12 @@ type TorrentClient interface {
 type HistoryStore interface {
 	GetAnimeByHash(ctx context.Context, hash string) (*domain.Anime, error)
 	SaveAnime(ctx context.Context, anime *domain.Anime) error
+	SaveCompletedFlatRename(
+		ctx context.Context,
+		row *domain.Anime,
+		fact *domain.EnrichmentFact,
+		artifacts []domain.ExternalArtifact,
+	) (domain.HistoryKey, error)
 	UpdateAnimeProcessingStatus(ctx context.Context, hash, status, errText string, applied bool) error
 	GetIncompleteRemux(ctx context.Context, hash string) (*domain.AnimeRemuxCheckpoint, error)
 	UpsertRemuxEpisode(ctx context.Context, hash string, rec domain.AnimeCompletedEpisodeRecord) error
@@ -37,6 +43,11 @@ type HistoryStore interface {
 	UpsertExternalArtifact(ctx context.Context, artifact domain.ExternalArtifact) error
 	ReplaceExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string, artifacts []domain.ExternalArtifact) error
 	RecoverStaleAnimeProcessing(ctx context.Context) (int64, error)
+}
+
+// ScopeCapturer фиксирует идентичность созданных приложением внешних файлов.
+type ScopeCapturer interface {
+	Capture(ctx context.Context, scope *domain.HistoryScope) (domain.HistoryPathEvidenceSet, error)
 }
 
 // RemuxEpisodeInput задаёт параметры сборки одного эпизода через внешнюю утилиту переупаковки.

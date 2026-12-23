@@ -113,38 +113,60 @@ type fakeHistoryStore struct {
 	animeRecord *domain.Anime
 	animeErr    error
 
-	saveKinoErr   error
-	saveSerialErr error
-	savedKinos    []*domain.Kino
-	savedSerials  []*domain.Serial
+	saveKinoErr      error
+	saveSerialErr    error
+	savedKinos       []*domain.Kino
+	savedSerials     []*domain.Serial
+	savedKinoFacts   []*domain.EnrichmentFact
+	savedSerialFacts []*domain.EnrichmentFact
+	returnedKinoID   string
+	returnedSerialID string
 
 	saveKinoCalls   int
 	saveSerialCalls int
 	getAnimeCalls   int
 }
 
-func (f *fakeHistoryStore) SaveKino(_ context.Context, kino *domain.Kino) error {
+func (f *fakeHistoryStore) SaveCompletedKino(_ context.Context, kino *domain.Kino, fact *domain.EnrichmentFact) (domain.HistoryKey, error) {
 	f.saveKinoCalls++
 	if f.saveKinoErr != nil {
-		return f.saveKinoErr
+		return domain.HistoryKey{}, f.saveKinoErr
 	}
+	id := ""
 	if kino != nil {
 		cp := *kino
 		f.savedKinos = append(f.savedKinos, &cp)
+		id = kino.ID
 	}
-	return nil
+	if fact != nil {
+		fcp := *fact
+		f.savedKinoFacts = append(f.savedKinoFacts, &fcp)
+	}
+	if f.returnedKinoID != "" {
+		id = f.returnedKinoID
+	}
+	return domain.HistoryKey{ContentType: domain.CategoryKino, ID: id}, nil
 }
 
-func (f *fakeHistoryStore) SaveSerial(_ context.Context, serial *domain.Serial) error {
+func (f *fakeHistoryStore) SaveCompletedSerial(_ context.Context, serial *domain.Serial, fact *domain.EnrichmentFact) (domain.HistoryKey, error) {
 	f.saveSerialCalls++
 	if f.saveSerialErr != nil {
-		return f.saveSerialErr
+		return domain.HistoryKey{}, f.saveSerialErr
 	}
+	id := ""
 	if serial != nil {
 		cp := *serial
 		f.savedSerials = append(f.savedSerials, &cp)
+		id = serial.ID
 	}
-	return nil
+	if fact != nil {
+		fcp := *fact
+		f.savedSerialFacts = append(f.savedSerialFacts, &fcp)
+	}
+	if f.returnedSerialID != "" {
+		id = f.returnedSerialID
+	}
+	return domain.HistoryKey{ContentType: domain.CategorySerial, ID: id}, nil
 }
 
 func (f *fakeHistoryStore) GetAnimeByHash(_ context.Context, _ string) (*domain.Anime, error) {
@@ -938,6 +960,7 @@ func TestApplyMovie_SyncSuccessAndStrictPlan(t *testing.T) {
 	require.Len(t, hs.savedKinos, 1)
 	saved := hs.savedKinos[0]
 	require.NotEmpty(t, saved.ID)
+	require.Equal(t, saved.ID, res.HistoryID)
 	require.Equal(t, hash, saved.TorrentHash)
 	require.Equal(t, "Blade Runner", saved.Title)
 	require.Equal(t, "1982", saved.Year)
@@ -949,6 +972,25 @@ func TestApplyMovie_SyncSuccessAndStrictPlan(t *testing.T) {
 	require.Equal(t, "/downloads/movie-pending", saved.SavePath)
 	require.Equal(t, string(wantPlanBytes), saved.PlanJSON)
 	require.Equal(t, wantDigest, saved.PlanDigest)
+
+	require.Len(t, hs.savedKinoFacts, 1)
+	fact := hs.savedKinoFacts[0]
+	require.Equal(t, domain.HistoryReportVersion, fact.ReportVersion)
+	require.False(t, fact.Revision.Empty())
+	require.False(t, fact.CompletedAt.IsZero())
+	require.Equal(t, "movie-enriched", fact.Category)
+	require.Equal(t, "/downloads/movie-pending", fact.SourcePath)
+	require.Equal(t, "/downloads/movie-pending", fact.TargetPath)
+	require.Equal(t, "Blade Runner", fact.Summary.Title)
+	require.Equal(t, "1982", fact.Summary.Subtitle)
+	require.Equal(t, "movie-enriched", fact.Summary.Category)
+	require.Equal(t, "/downloads/movie-pending", fact.Summary.BasePath)
+	require.Equal(t, []domain.HistoryRename{
+		{SourceName: "Movie/Main.mkv", TargetName: "Movie/Blade Runner (1982).mkv"},
+		{SourceName: "Movie/AlreadyGood.mkv", TargetName: "Movie/AlreadyGood.mkv"},
+	}, fact.Renames)
+	require.Len(t, fact.Steps, 2)
+	require.Empty(t, fact.Files)
 
 	require.Contains(t, logBuf.String(), `"msg":"apply processing completed"`)
 }
@@ -1029,6 +1071,7 @@ func TestApplySeries_SyncSuccessAndAutoTMM(t *testing.T) {
 	require.Len(t, hs.savedSerials, 1)
 	saved := hs.savedSerials[0]
 	require.NotEmpty(t, saved.ID)
+	require.Equal(t, saved.ID, res.HistoryID)
 	require.Equal(t, hash, saved.TorrentHash)
 	require.Equal(t, "Andor", saved.Title)
 	require.Equal(t, "Andor", saved.DetectedBase)
@@ -1039,6 +1082,25 @@ func TestApplySeries_SyncSuccessAndAutoTMM(t *testing.T) {
 	require.Equal(t, "/dl/series-enriched", saved.SavePath)
 	require.Equal(t, string(wantPlanBytes), saved.PlanJSON)
 	require.Equal(t, wantDigest, saved.PlanDigest)
+
+	require.Len(t, hs.savedSerialFacts, 1)
+	fact := hs.savedSerialFacts[0]
+	require.Equal(t, domain.HistoryReportVersion, fact.ReportVersion)
+	require.False(t, fact.Revision.Empty())
+	require.False(t, fact.CompletedAt.IsZero())
+	require.Equal(t, "series-enriched", fact.Category)
+	require.Equal(t, "/dl/series-pending", fact.SourcePath)
+	require.Equal(t, "/dl/series-enriched", fact.TargetPath)
+	require.Equal(t, "Andor", fact.Summary.Title)
+	require.Equal(t, "S01", fact.Summary.Subtitle)
+	require.Equal(t, "series-enriched", fact.Summary.Category)
+	require.Equal(t, "/dl/series-enriched", fact.Summary.BasePath)
+	require.Equal(t, 3, fact.Summary.EpisodeCount)
+	require.Equal(t, "Andor - S01E01.mkv", fact.Summary.FirstTargetName)
+	require.Equal(t, "Show - S01E03.mkv", fact.Summary.LastTargetName)
+	require.Len(t, fact.Renames, 3)
+	require.Len(t, fact.Steps, 3)
+	require.Empty(t, fact.Files)
 }
 
 func TestApplyMovieAndSeries_DryRun(t *testing.T) {
@@ -1319,10 +1381,13 @@ func TestApplySync_PartialFailuresAndHistorySaveError(t *testing.T) {
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{MovieEnrichedCategory: "movie-enriched"}, logger)
 
-		_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+		res, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
 		require.ErrorIs(t, err, domain.ErrApplyHistorySaveFailed)
 		require.ErrorIs(t, err, dbErr)
 		require.NotErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.Empty(t, res.State)
+		require.Empty(t, res.HistoryID)
+		require.Empty(t, hs.savedKinos)
 
 		var partial *domain.ApplyPartialError
 		require.ErrorAs(t, err, &partial)

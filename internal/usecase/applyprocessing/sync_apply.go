@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -32,7 +33,12 @@ type syncApplySpec struct {
 	dryRun          bool
 	snapshot        *domain.InputSnapshot
 	renames         []syncRenameItem
-	saveHistory     func(ctx context.Context, actualSavePath, resolvedTitle string) error
+	saveHistory     func(
+		ctx context.Context,
+		sourceSavePath, actualSavePath, resolvedTitle string,
+		executedSteps []domain.ApplyExecutedStep,
+		fact *domain.EnrichmentFact,
+	) (domain.HistoryKey, error)
 }
 
 func (s *Service) applySync(ctx context.Context, spec *syncApplySpec) (domain.ApplyResult, error) {
@@ -118,7 +124,9 @@ func (s *Service) executeSyncApply(ctx context.Context, spec *syncApplySpec, dl 
 	}
 
 	resolvedTitle := firstNonEmpty(spec.title, strings.TrimSpace(dl.Name), spec.hash)
-	if err := spec.saveHistory(ctx, actualSavePath, resolvedTitle); err != nil {
+	fact := buildSyncFact(spec, sourceSavePath, actualSavePath, resolvedTitle, executedSteps)
+	historyKey, err := spec.saveHistory(ctx, sourceSavePath, actualSavePath, resolvedTitle, executedSteps, fact)
+	if err != nil {
 		return domain.ApplyResult{}, &domain.ApplyPartialError{
 			ContentType:       spec.contentType,
 			TorrentHash:       spec.hash,
@@ -142,6 +150,7 @@ func (s *Service) executeSyncApply(ctx context.Context, spec *syncApplySpec, dl 
 		FromCategory:   fromCategory,
 		TargetCategory: spec.targetCategory,
 		Operations:     buildSyncOperations(spec.renames, fromCategory, spec.targetCategory),
+		HistoryID:      historyKey.ID,
 	}, nil
 }
 
@@ -248,10 +257,59 @@ func (s *Service) waitForTorrentMove(ctx context.Context, hash, sourceSavePath, 
 	}
 }
 
-func (s *Service) saveKinoHistory(ctx context.Context, plan *domain.MovieRenamePlan, actualSavePath, resolvedTitle string) error {
+func buildSyncFact(
+	spec *syncApplySpec,
+	sourceSavePath, actualSavePath, resolvedTitle string,
+	executedSteps []domain.ApplyExecutedStep,
+) *domain.EnrichmentFact {
+	steps := make([]string, 0, len(executedSteps))
+	for i := range executedSteps {
+		if executedSteps[i].Label != "" {
+			steps = append(steps, executedSteps[i].Label)
+		}
+	}
+	renames := make([]domain.HistoryRename, 0, len(spec.renames))
+	for i := range spec.renames {
+		renames = append(renames, domain.HistoryRename{
+			SourceName: spec.renames[i].sourcePath,
+			TargetName: spec.renames[i].targetPath,
+		})
+	}
+	summary := domain.HistorySummaryData{
+		Title:    resolvedTitle,
+		Subtitle: spec.subtitle,
+		Category: spec.targetCategory,
+		BasePath: actualSavePath,
+	}
+	if spec.contentType == domain.CategorySerial {
+		summary.EpisodeCount = len(spec.renames)
+	}
+	if len(spec.renames) > 0 {
+		summary.FirstTargetName = path.Base(strings.ReplaceAll(spec.renames[0].targetPath, "\\", "/"))
+		summary.LastTargetName = path.Base(strings.ReplaceAll(spec.renames[len(spec.renames)-1].targetPath, "\\", "/"))
+	}
+	return &domain.EnrichmentFact{
+		ReportVersion: domain.HistoryReportVersion,
+		Revision:      domain.HistoryRevision(domain.NewUUIDv7()),
+		CompletedAt:   time.Now().UTC(),
+		Category:      spec.targetCategory,
+		Steps:         steps,
+		SourcePath:    sourceSavePath,
+		TargetPath:    actualSavePath,
+		Summary:       summary,
+		Renames:       renames,
+	}
+}
+
+func (s *Service) saveKinoHistory(
+	ctx context.Context,
+	plan *domain.MovieRenamePlan,
+	actualSavePath, resolvedTitle string,
+	fact *domain.EnrichmentFact,
+) (domain.HistoryKey, error) {
 	planBytes, err := json.Marshal(plan)
 	if err != nil {
-		return fmt.Errorf("marshal movie rename plan: %w", err)
+		return domain.HistoryKey{}, fmt.Errorf("marshal movie rename plan: %w", err)
 	}
 
 	record := &domain.Kino{
@@ -268,16 +326,22 @@ func (s *Service) saveKinoHistory(ctx context.Context, plan *domain.MovieRenameP
 		PlanJSON:      string(planBytes),
 		PlanDigest:    domain.ComputePlanDigest(planBytes),
 	}
-	if err := s.history.SaveKino(ctx, record); err != nil {
-		return fmt.Errorf("save kino history: %w", err)
+	key, err := s.history.SaveCompletedKino(ctx, record, fact)
+	if err != nil {
+		return domain.HistoryKey{}, fmt.Errorf("save kino history: %w", err)
 	}
-	return nil
+	return key, nil
 }
 
-func (s *Service) saveSerialHistory(ctx context.Context, plan *domain.SeriesRenamePlan, actualSavePath, resolvedTitle string) error {
+func (s *Service) saveSerialHistory(
+	ctx context.Context,
+	plan *domain.SeriesRenamePlan,
+	actualSavePath, resolvedTitle string,
+	fact *domain.EnrichmentFact,
+) (domain.HistoryKey, error) {
 	planBytes, err := json.Marshal(plan)
 	if err != nil {
-		return fmt.Errorf("marshal series rename plan: %w", err)
+		return domain.HistoryKey{}, fmt.Errorf("marshal series rename plan: %w", err)
 	}
 
 	record := &domain.Serial{
@@ -293,10 +357,11 @@ func (s *Service) saveSerialHistory(ctx context.Context, plan *domain.SeriesRena
 		PlanJSON:      string(planBytes),
 		PlanDigest:    domain.ComputePlanDigest(planBytes),
 	}
-	if err := s.history.SaveSerial(ctx, record); err != nil {
-		return fmt.Errorf("save serial history: %w", err)
+	key, err := s.history.SaveCompletedSerial(ctx, record, fact)
+	if err != nil {
+		return domain.HistoryKey{}, fmt.Errorf("save serial history: %w", err)
 	}
-	return nil
+	return key, nil
 }
 
 func (s *Service) logApplyBlueprint(ctx context.Context, res *domain.ApplyResult) {

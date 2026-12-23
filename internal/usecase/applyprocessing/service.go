@@ -89,8 +89,13 @@ func (s *Service) ApplyMovie(ctx context.Context, req *domain.MovieApplyRequest)
 		dryRun:          req.DryRun,
 		snapshot:        &req.Plan.Snapshot,
 		renames:         renames,
-		saveHistory: func(saveCtx context.Context, actualSavePath, resolvedTitle string) error {
-			return s.saveKinoHistory(saveCtx, &req.Plan, actualSavePath, resolvedTitle)
+		saveHistory: func(
+			saveCtx context.Context,
+			_, actualSavePath, resolvedTitle string,
+			_ []domain.ApplyExecutedStep,
+			fact *domain.EnrichmentFact,
+		) (domain.HistoryKey, error) {
+			return s.saveKinoHistory(saveCtx, &req.Plan, actualSavePath, resolvedTitle, fact)
 		},
 	})
 }
@@ -131,8 +136,13 @@ func (s *Service) ApplySeries(ctx context.Context, req *domain.SeriesApplyReques
 		dryRun:          req.DryRun,
 		snapshot:        &req.Plan.Snapshot,
 		renames:         renames,
-		saveHistory: func(saveCtx context.Context, actualSavePath, resolvedTitle string) error {
-			return s.saveSerialHistory(saveCtx, &req.Plan, actualSavePath, resolvedTitle)
+		saveHistory: func(
+			saveCtx context.Context,
+			_, actualSavePath, resolvedTitle string,
+			_ []domain.ApplyExecutedStep,
+			fact *domain.EnrichmentFact,
+		) (domain.HistoryKey, error) {
+			return s.saveSerialHistory(saveCtx, &req.Plan, actualSavePath, resolvedTitle, fact)
 		},
 	})
 }

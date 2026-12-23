@@ -72,11 +72,13 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 		return domain.AnimeProcessResult{}, err
 	}
 
-	if err := s.saveFlatRenameHistory(ctx, hash, finalSavePath, &req.Plan, ignorePaths, executedSteps); err != nil {
+	historyKey, err := s.saveFlatRenameHistory(ctx, hash, dl.SavePath, finalSavePath, targetDisplayPath, &req.Plan, ops, ignorePaths, executedSteps)
+	if err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
 
 	result.State = domain.AnimeProcessStateCompleted
+	result.HistoryID = historyKey.ID
 	return result, nil
 }
 
@@ -292,14 +294,15 @@ func (s *Service) waitForTorrentMove(ctx context.Context, hash, sourceSavePath, 
 
 func (s *Service) saveFlatRenameHistory(
 	ctx context.Context,
-	hash, finalSavePath string,
+	hash, sourceSavePath, finalSavePath, targetDisplayPath string,
 	plan *domain.AnimeEnrichmentPlan,
+	ops []domain.AnimePlannedFileOp,
 	ignorePaths []string,
 	executedSteps []domain.ApplyExecutedStep,
-) error {
+) (domain.HistoryKey, error) {
 	planBytes, err := json.Marshal(plan)
 	if err != nil {
-		return newFlatHistoryPartialError(hash, "save anime history", executedSteps, fmt.Errorf("marshal anime enrichment plan: %w", err))
+		return domain.HistoryKey{}, newFlatHistoryPartialError(hash, "save anime history", executedSteps, fmt.Errorf("marshal anime enrichment plan: %w", err))
 	}
 
 	detectedParts := make([]string, 0, len(plan.Episodes))
@@ -329,28 +332,177 @@ func (s *Service) saveFlatRenameHistory(
 		PlanDigest:       domain.ComputePlanDigest(planBytes),
 	}
 
-	if err := s.history.SaveAnime(ctx, record); err != nil {
-		return newFlatHistoryPartialError(hash, "save anime history", executedSteps, fmt.Errorf("save flat rename history: %w", err))
-	}
-	if err := s.history.DeleteRemuxEpisodes(ctx, hash); err != nil {
-		return newFlatHistoryPartialError(hash, "clear stale remux episodes", executedSteps, fmt.Errorf("clear stale remux episodes: %w", err))
+	artifacts, factFiles, scopes, err := s.captureFlatArtifacts(ctx, hash, finalSavePath, targetDisplayPath, ignorePaths)
+	if err != nil {
+		return domain.HistoryKey{}, newFlatHistoryPartialError(hash, "capture external artifacts", executedSteps, err)
 	}
 
-	artifacts := make([]domain.ExternalArtifact, 0, len(ignorePaths))
+	fact := buildFlatRenameFact(filepath.Clean(sourceSavePath), targetDisplayPath, s.opts.EnrichedCategory, plan, ops, factFiles, scopes, executedSteps)
+	historyKey, err := s.history.SaveCompletedFlatRename(ctx, record, fact, artifacts)
+	if err != nil {
+		return domain.HistoryKey{}, newFlatHistoryPartialError(hash, "save flat rename history", executedSteps, fmt.Errorf("save flat rename history: %w", err))
+	}
+
+	s.log.InfoContext(ctx, "flat rename completed", "hash", hash, "target_path", finalSavePath, "operations", len(plan.Episodes))
+	return historyKey, nil
+}
+
+func (s *Service) captureFlatArtifacts(
+	ctx context.Context,
+	hash, finalSavePath, targetDisplayPath string,
+	ignorePaths []string,
+) (artifacts []domain.ExternalArtifact, factFiles []domain.HistoryFactFile, scopes []domain.HistoryScope, err error) {
+	if len(ignorePaths) == 0 {
+		return nil, nil, nil, nil
+	}
+	if s.capturer == nil {
+		return nil, nil, nil, errors.New("scope capturer is required to record flat rename artifacts")
+	}
+
+	cleanRoot := filepath.Clean(finalSavePath)
+	scope := domain.HistoryScope{
+		Root:        cleanRoot,
+		PrivateDirs: collectFlatPrivateDirs(cleanRoot, targetDisplayPath, ignorePaths),
+		Paths:       make([]domain.HistoryPath, 0, len(ignorePaths)),
+	}
 	for _, ignorePath := range ignorePaths {
+		scope.Paths = append(scope.Paths, domain.HistoryPath{
+			Path: ignorePath,
+			Kind: domain.ArtifactIgnoreFile,
+		})
+	}
+
+	evidence, capErr := s.capturer.Capture(ctx, &scope)
+	if capErr != nil {
+		return nil, nil, nil, fmt.Errorf("capture flat rename artifacts: %w", capErr)
+	}
+	identities := make(map[string]domain.FileIdentity, len(evidence.Items))
+	for i := range evidence.Items {
+		item := &evidence.Items[i]
+		if item.State != domain.HistoryPathPresent {
+			return nil, nil, nil, fmt.Errorf("capture flat rename artifact %q: unexpected state %s", item.Path, item.State)
+		}
+		identities[item.Path] = item.Identity
+	}
+
+	artifacts = make([]domain.ExternalArtifact, 0, len(scope.Paths))
+	factFiles = make([]domain.HistoryFactFile, 0, len(scope.Paths))
+	for i := range scope.Paths {
+		p := &scope.Paths[i]
+		identity, ok := identities[p.Path]
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("capture flat rename artifact %q: missing evidence", p.Path)
+		}
 		artifacts = append(artifacts, domain.ExternalArtifact{
 			ContentType: domain.CategoryAnime,
 			TorrentHash: hash,
 			Kind:        domain.ArtifactIgnoreFile,
-			FilePath:    ignorePath,
+			FilePath:    p.Path,
+			Identity:    identity,
+		})
+		factFiles = append(factFiles, domain.HistoryFactFile{
+			Kind:     domain.ArtifactIgnoreFile,
+			Path:     p.Path,
+			Identity: identity,
 		})
 	}
-	if err := s.history.ReplaceExternalArtifacts(ctx, domain.CategoryAnime, hash, artifacts); err != nil {
-		return newFlatHistoryPartialError(hash, "replace external artifacts", executedSteps, fmt.Errorf("replace external artifacts: %w", err))
+	// Пути очистки читаются из external_files; не дублируем их в fact.Scopes.
+	scope.Paths = nil
+	return artifacts, factFiles, []domain.HistoryScope{scope}, nil
+}
+
+// collectFlatPrivateDirs собирает уникальные частные каталоги строго внутри cleanRoot:
+// родительские каталоги .ignore и targetDisplayPath (при непустом commonRoot).
+func collectFlatPrivateDirs(cleanRoot, targetDisplayPath string, ignorePaths []string) []string {
+	seen := make(map[string]struct{})
+	var dirs []string
+	add := func(dir string) {
+		clean := filepath.Clean(dir)
+		if clean == "" || clean == cleanRoot {
+			return
+		}
+		rel, err := filepath.Rel(cleanRoot, clean)
+		if err != nil || rel == "." || rel == parentDirSegment || filepath.IsAbs(rel) || strings.HasPrefix(rel, parentDirSegment+string(filepath.Separator)) {
+			return
+		}
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		dirs = append(dirs, clean)
+	}
+	for _, ignorePath := range ignorePaths {
+		add(filepath.Dir(ignorePath))
+	}
+	add(targetDisplayPath)
+	sort.Strings(dirs)
+	return dirs
+}
+
+func buildFlatRenameFact(
+	sourceSavePath, targetDisplayPath, category string,
+	plan *domain.AnimeEnrichmentPlan,
+	ops []domain.AnimePlannedFileOp,
+	factFiles []domain.HistoryFactFile,
+	scopes []domain.HistoryScope,
+	executedSteps []domain.ApplyExecutedStep,
+) *domain.EnrichmentFact {
+	steps := make([]string, 0, len(executedSteps))
+	for i := range executedSteps {
+		if executedSteps[i].Label != "" {
+			steps = append(steps, executedSteps[i].Label)
+		}
 	}
 
-	s.log.InfoContext(ctx, "flat rename completed", "hash", hash, "target_path", finalSavePath, "operations", len(plan.Episodes))
-	return nil
+	renames := make([]domain.HistoryRename, 0, len(ops))
+	var firstEp, lastEp string
+	var hasPoster, hasExtra bool
+	for i := range ops {
+		op := &ops[i]
+		switch op.Kind {
+		case opKindIgnore:
+			continue
+		case opKindEpisode:
+			name := path.Base(strings.ReplaceAll(op.TargetPath, "\\", "/"))
+			if firstEp == "" {
+				firstEp = name
+			}
+			lastEp = name
+		case opKindPoster:
+			hasPoster = true
+		case opKindExtra:
+			hasExtra = true
+		}
+		renames = append(renames, domain.HistoryRename{
+			SourceName: op.SourcePath,
+			TargetName: op.TargetPath,
+		})
+	}
+
+	return &domain.EnrichmentFact{
+		ReportVersion: domain.HistoryReportVersion,
+		Revision:      domain.HistoryRevision(domain.NewUUIDv7()),
+		CompletedAt:   time.Now().UTC(),
+		Category:      category,
+		Steps:         steps,
+		SourcePath:    sourceSavePath,
+		TargetPath:    targetDisplayPath,
+		Summary: domain.HistorySummaryData{
+			Title:           plan.Title,
+			Subtitle:        plan.SeasonCode,
+			Strategy:        domain.StrategyFlatRename,
+			Category:        category,
+			BasePath:        targetDisplayPath,
+			EpisodeCount:    len(plan.Episodes),
+			FirstTargetName: firstEp,
+			LastTargetName:  lastEp,
+			HasPoster:       hasPoster,
+			HasExtra:        hasExtra,
+		},
+		Renames: renames,
+		Files:   factFiles,
+		Scopes:  scopes,
+	}
 }
 
 func buildFlatRenameOperations(plan *domain.AnimeEnrichmentPlan, finalSavePath string) (commonRoot string, ops []domain.AnimePlannedFileOp, ignorePaths []string, err error) {

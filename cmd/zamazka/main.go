@@ -14,6 +14,7 @@ import (
 
 	"zamazka/internal/infra/config"
 	"zamazka/internal/infra/db"
+	"zamazka/internal/infra/historyfs"
 	"zamazka/internal/infra/qbittorrent"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/infra/remuxer"
@@ -207,6 +208,7 @@ func run(ctx context.Context) error {
 		logger.New("animeprocessing"),
 	)
 	// Wait runs before store.Close() (LIFO defer order) so active remux tasks finish writing status.
+	animeProcessingSvc.SetScopeCapturer(historyfs.New())
 	defer waitAnimeProcessing(animeProcessingSvc, animeProcessingShutdownTimeout, appLogger)
 
 	if _, recErr := animeProcessingSvc.RecoverStaleProcessing(ctx); recErr != nil {

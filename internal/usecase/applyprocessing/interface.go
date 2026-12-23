@@ -34,8 +34,8 @@ type TorrentClient interface {
 
 // HistoryStore определяет минимальный потребительский интерфейс хранилища истории обогащений.
 type HistoryStore interface {
-	SaveKino(ctx context.Context, kino *domain.Kino) error
-	SaveSerial(ctx context.Context, serial *domain.Serial) error
+	SaveCompletedKino(ctx context.Context, row *domain.Kino, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
+	SaveCompletedSerial(ctx context.Context, row *domain.Serial, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
 	GetAnimeByHash(ctx context.Context, hash string) (*domain.Anime, error)
 }
 

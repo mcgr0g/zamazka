@@ -31,6 +31,7 @@ type Service struct {
 	remuxer          RemuxRunner
 	checker          RemuxArtifactChecker
 	disk             DiskSpaceChecker
+	capturer         ScopeCapturer
 	opts             Options
 	log              *slog.Logger
 	moveWaitTimeout  time.Duration
@@ -81,6 +82,11 @@ func NewService(
 		movePollInterval: defaultMovePollInterval,
 		active:           make(map[string]context.CancelFunc),
 	}
+}
+
+// SetScopeCapturer подключает адаптер фиксации идентичности созданных внешних файлов.
+func (s *Service) SetScopeCapturer(capturer ScopeCapturer) {
+	s.capturer = capturer
 }
 
 // Wait ожидает завершения всех активных фоновых задач переупаковки.
