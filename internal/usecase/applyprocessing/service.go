@@ -196,19 +196,48 @@ func (s *Service) ApplyAnime(ctx context.Context, req *domain.AnimeApplyRequest)
 	if req.DryRun {
 		s.logAnimeBlueprint(ctx, hash, &res)
 	} else {
-		s.logApplyCompleted(ctx, domain.CategoryAnime, hash, false, len(res.Operations))
+		s.logApplyCompleted(ctx, domain.CategoryAnime, hash, len(res.Operations))
 	}
 
 	return res, nil
 }
 
 // RetryAnimeRemux проверяет целостность сохранённого плана и актуальность файлов до запуска повтора переупаковки.
+// При наличии подготовленной стадии финализации запрос направляется напрямую в финализатор без проверки InputSnapshot;
+// при типизированном исходе сброса выполняется штатная проверка PlanDigest и InputSnapshot перед пересборкой.
 func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error) {
 	trimmedHash := strings.TrimSpace(hash)
 	if trimmedHash == "" {
 		err := fmt.Errorf("%w: torrent hash is required", domain.ErrApplyInvalidPlan)
 		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, err)
 		return domain.AnimeProcessResult{}, err
+	}
+	if s.history == nil {
+		err := errors.New("history store is required")
+		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, err)
+		return domain.AnimeProcessResult{}, err
+	}
+
+	staged, stageErr := s.history.GetRemuxFinalization(ctx, trimmedHash)
+	if stageErr != nil {
+		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, stageErr)
+		return domain.AnimeProcessResult{}, fmt.Errorf("check remux finalization: %w", stageErr)
+	}
+	if staged != nil {
+		if s.anime == nil {
+			procErr := errors.New("anime processor is required")
+			s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, procErr)
+			return domain.AnimeProcessResult{}, procErr
+		}
+		res, err := s.anime.RetryAnimeRemux(ctx, trimmedHash)
+		if err != nil {
+			s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, err)
+			return domain.AnimeProcessResult{}, err
+		}
+		if res.State != domain.AnimeProcessStateRemuxStageReset {
+			s.logApplyCompleted(ctx, domain.CategoryAnime, trimmedHash, len(res.Operations))
+			return res, nil
+		}
 	}
 
 	plan, err := s.loadAndVerifyRetryPlan(ctx, trimmedHash)
@@ -234,7 +263,7 @@ func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.Anim
 		return domain.AnimeProcessResult{}, err
 	}
 
-	s.logApplyCompleted(ctx, domain.CategoryAnime, trimmedHash, false, len(res.Operations))
+	s.logApplyCompleted(ctx, domain.CategoryAnime, trimmedHash, len(res.Operations))
 	return res, nil
 }
 
@@ -376,11 +405,11 @@ func (s *Service) logAnimeBlueprint(ctx context.Context, hash string, res *domai
 	)
 }
 
-func (s *Service) logApplyCompleted(ctx context.Context, contentType domain.DownloadCategory, hash string, dryRun bool, opsCount int) {
+func (s *Service) logApplyCompleted(ctx context.Context, contentType domain.DownloadCategory, hash string, opsCount int) {
 	s.log.InfoContext(ctx, logMsgApplyCompleted,
 		"content_type", contentType,
 		"hash", hash,
-		"dry_run", dryRun,
+		"dry_run", false,
 		"operations_count", opsCount,
 	)
 }

@@ -1,0 +1,137 @@
+package applyprocessing_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"zamazka/internal/domain"
+	"zamazka/internal/usecase/applyprocessing"
+)
+
+type sequenceAnimeProcessor struct {
+	results []domain.AnimeProcessResult
+	errs    []error
+	calls   int
+}
+
+//nolint:gocritic // hugeParam: контракт AnimeProcessor принимает AnimeProcessRequest по значению
+func (*sequenceAnimeProcessor) ProcessAnime(_ context.Context, _ domain.AnimeProcessRequest) (domain.AnimeProcessResult, error) {
+	return domain.AnimeProcessResult{}, nil
+}
+
+func (s *sequenceAnimeProcessor) RetryAnimeRemux(_ context.Context, _ string) (domain.AnimeProcessResult, error) {
+	idx := s.calls
+	s.calls++
+	var res domain.AnimeProcessResult
+	var err error
+	if idx < len(s.results) {
+		res = s.results[idx]
+	}
+	if idx < len(s.errs) {
+		err = s.errs[idx]
+	}
+	return res, err
+}
+
+func TestRetryAnimeRemux_StagedFinalizationGateway(t *testing.T) {
+	ctx := context.Background()
+	const hash = "h-staged-gw"
+	snap := newTestSnapshot(hash)
+	validPlan := newTestAnimePlan(hash, &snap, domain.StrategyRemux)
+	validPlanBytes, err := json.Marshal(validPlan)
+	require.NoError(t, err)
+	validDigest := domain.ComputePlanDigest(validPlanBytes)
+
+	t.Run("routes directly to finalizer without checking PlanDigest or InputSnapshot when stage exists", func(t *testing.T) {
+		tc := &fakeTorrentClient{downloadErr: domain.ErrApplyQBittorrentUnavailable}
+		hs := &fakeHistoryStore{
+			stagedRemux: &domain.RemuxCompletion{ID: "stage-1", TorrentHash: hash, Tag: "zamazano"},
+			animeRecord: &domain.Anime{TorrentHash: hash, Strategy: string(domain.StrategyRemux), PlanJSON: "{bad", PlanDigest: "bad"},
+		}
+		want := domain.AnimeProcessResult{
+			TorrentHash: hash,
+			Strategy:    domain.StrategyRemux,
+			State:       domain.AnimeProcessStateCompleted,
+			HistoryID:   "hist-1",
+		}
+		ap := &fakeAnimeProcessor{retryResult: want}
+		svc := applyprocessing.NewService(tc, hs, ap, applyprocessing.Options{}, nil)
+
+		res, retryErr := svc.RetryAnimeRemux(ctx, hash)
+		require.NoError(t, retryErr)
+		require.Equal(t, want, res)
+		require.Equal(t, 1, hs.getStageCalls)
+		require.Zero(t, hs.getAnimeCalls)
+		require.Zero(t, tc.getDownloadCalls)
+		require.Zero(t, tc.getFilesCalls)
+		require.Equal(t, 1, ap.retryCalls)
+	})
+
+	t.Run("verifies PlanDigest and InputSnapshot after typed reset before calling rebuild", func(t *testing.T) {
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, SavePath: "/downloads"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+		}
+		hs := &fakeHistoryStore{
+			stagedRemux: &domain.RemuxCompletion{ID: "stage-2", TorrentHash: hash, Tag: "zamazano"},
+			animeRecord: &domain.Anime{
+				TorrentHash: hash,
+				Strategy:    string(domain.StrategyRemux),
+				PlanJSON:    string(validPlanBytes),
+				PlanDigest:  validDigest,
+			},
+		}
+		wantStarted := domain.AnimeProcessResult{
+			TorrentHash: hash,
+			Strategy:    domain.StrategyRemux,
+			State:       domain.AnimeProcessStateStarted,
+		}
+		ap := &sequenceAnimeProcessor{
+			results: []domain.AnimeProcessResult{
+				{TorrentHash: hash, Strategy: domain.StrategyRemux, State: domain.AnimeProcessStateRemuxStageReset},
+				wantStarted,
+			},
+		}
+		svc := applyprocessing.NewService(tc, hs, ap, applyprocessing.Options{}, nil)
+
+		res, retryErr := svc.RetryAnimeRemux(ctx, hash)
+		require.NoError(t, retryErr)
+		require.Equal(t, wantStarted, res)
+		require.Equal(t, 2, ap.calls)
+		require.Equal(t, 1, hs.getAnimeCalls)
+		require.Equal(t, 1, tc.getDownloadCalls)
+		require.Equal(t, 1, tc.getFilesCalls)
+	})
+
+	t.Run("rejects rebuild after typed reset when snapshot mismatch occurs", func(t *testing.T) {
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, SavePath: "/downloads"},
+			files:    []applyprocessing.TorrentFile{{Name: "Show/Ep01.mkv", Size: 999}},
+		}
+		hs := &fakeHistoryStore{
+			stagedRemux: &domain.RemuxCompletion{ID: "stage-3", TorrentHash: hash, Tag: "zamazano"},
+			animeRecord: &domain.Anime{
+				TorrentHash: hash,
+				Strategy:    string(domain.StrategyRemux),
+				PlanJSON:    string(validPlanBytes),
+				PlanDigest:  validDigest,
+			},
+		}
+		ap := &sequenceAnimeProcessor{
+			results: []domain.AnimeProcessResult{
+				{TorrentHash: hash, Strategy: domain.StrategyRemux, State: domain.AnimeProcessStateRemuxStageReset},
+			},
+		}
+		svc := applyprocessing.NewService(tc, hs, ap, applyprocessing.Options{}, nil)
+
+		_, retryErr := svc.RetryAnimeRemux(ctx, hash)
+		require.ErrorIs(t, retryErr, domain.ErrApplySnapshotMismatch)
+		require.Equal(t, 1, ap.calls)
+	})
+}

@@ -60,7 +60,7 @@ func (s *Service) applySync(ctx context.Context, spec *syncApplySpec) (domain.Ap
 		return domain.ApplyResult{}, err
 	}
 
-	s.logApplyCompleted(ctx, spec.contentType, spec.hash, false, len(res.Operations))
+	s.logApplyCompleted(ctx, spec.contentType, spec.hash, len(res.Operations))
 	return res, nil
 }
 

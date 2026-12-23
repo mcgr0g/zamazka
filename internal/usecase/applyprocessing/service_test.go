@@ -125,6 +125,10 @@ type fakeHistoryStore struct {
 	saveKinoCalls   int
 	saveSerialCalls int
 	getAnimeCalls   int
+	getStageCalls   int
+
+	stagedRemux    *domain.RemuxCompletion
+	stagedRemuxErr error
 }
 
 func (f *fakeHistoryStore) SaveCompletedKino(_ context.Context, kino *domain.Kino, fact *domain.EnrichmentFact) (domain.HistoryKey, error) {
@@ -175,6 +179,14 @@ func (f *fakeHistoryStore) GetAnimeByHash(_ context.Context, _ string) (*domain.
 		return nil, f.animeErr
 	}
 	return f.animeRecord, nil
+}
+
+func (f *fakeHistoryStore) GetRemuxFinalization(_ context.Context, _ string) (*domain.RemuxCompletion, error) {
+	f.getStageCalls++
+	if f.stagedRemuxErr != nil {
+		return nil, f.stagedRemuxErr
+	}
+	return f.stagedRemux, nil
 }
 
 type fakeAnimeProcessor struct {

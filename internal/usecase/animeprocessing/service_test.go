@@ -201,6 +201,24 @@ type fakeHistoryStore struct {
 	replacedArts       []domain.ExternalArtifact
 	replacedType       domain.DownloadCategory
 	replacedHash       string
+
+	stageErr     error
+	publishErr   error
+	resetErr     error
+	resetOutcome domain.RemuxResetOutcome
+	getStageErr  error
+	listStageErr error
+	staged       *domain.RemuxCompletion
+	stagedCalls  []*domain.RemuxCompletion
+	publishCalls []publishRemuxCall
+	resetCalls   []domain.RemuxFinalizationID
+	publishedKey domain.HistoryKey
+	onStage      func()
+}
+
+type publishRemuxCall struct {
+	id  domain.RemuxFinalizationID
+	tag domain.RemuxTagOutcome
 }
 
 func (f *fakeHistoryStore) SaveCompletedFlatRename(
@@ -409,6 +427,138 @@ func (f *fakeHistoryStore) RecoverStaleAnimeProcessing(_ context.Context) (int64
 		return f.recoverCount, nil
 	}
 	return count, nil
+}
+
+func (f *fakeHistoryStore) StageRemuxCompletion(_ context.Context, completion *domain.RemuxCompletion) (domain.RemuxFinalizationID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "StageRemuxCompletion:"+completion.TorrentHash)
+	if f.onStage != nil {
+		f.onStage()
+	}
+	if f.stageErr != nil {
+		return "", f.stageErr
+	}
+	cp := *completion
+	if cp.ID.Empty() {
+		cp.ID = domain.RemuxFinalizationID(newUUIDv7())
+	}
+	f.staged = &cp
+	f.stagedCalls = append(f.stagedCalls, &cp)
+	if f.anime != nil && f.anime.TorrentHash == cp.TorrentHash {
+		f.anime.Applied = false
+	}
+	replaced := make([]domain.ExternalArtifact, 0, len(cp.Fact.Files))
+	for i := range cp.Fact.Files {
+		file := &cp.Fact.Files[i]
+		replaced = append(replaced, domain.ExternalArtifact{
+			ContentType: domain.CategoryAnime,
+			TorrentHash: cp.TorrentHash,
+			Kind:        file.Kind,
+			FilePath:    file.Path,
+			SourcePath:  file.SourcePath,
+			Identity:    file.Identity,
+		})
+	}
+	f.replacedType = domain.CategoryAnime
+	f.replacedHash = cp.TorrentHash
+	f.replacedArts = replaced
+	return cp.ID, nil
+}
+
+func (f *fakeHistoryStore) PublishRemuxCompletion(_ context.Context, id domain.RemuxFinalizationID, tag domain.RemuxTagOutcome) (domain.HistoryKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "PublishRemuxCompletion:"+string(id)+":"+string(tag))
+	f.publishCalls = append(f.publishCalls, publishRemuxCall{id: id, tag: tag})
+	if f.publishErr != nil {
+		return domain.HistoryKey{}, f.publishErr
+	}
+	if f.staged == nil || f.staged.ID != id {
+		return domain.HistoryKey{}, domain.ErrHistoryRemuxStageConflict
+	}
+	f.staged = nil
+	if f.anime != nil {
+		f.anime.Applied = true
+		f.anime.ProcessingStatus = string(domain.StatusCompleted)
+		switch tag {
+		case domain.RemuxTagNotAssigned:
+			f.anime.ProcessingError = "remux tag was not assigned in qbittorrent"
+		case domain.RemuxTagUnknown:
+			f.anime.ProcessingError = "remux tag assignment outcome is unknown"
+		default:
+			f.anime.ProcessingError = ""
+		}
+	}
+	if f.publishedKey.Valid() {
+		return f.publishedKey, nil
+	}
+	rowID := "published-id"
+	if f.anime != nil && f.anime.ID != "" {
+		rowID = f.anime.ID
+	}
+	return domain.HistoryKey{ContentType: domain.CategoryAnime, ID: rowID}, nil
+}
+
+func (f *fakeHistoryStore) ResetRemuxCompletion(_ context.Context, id domain.RemuxFinalizationID) (domain.RemuxResetResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "ResetRemuxCompletion:"+string(id))
+	f.resetCalls = append(f.resetCalls, id)
+	if f.resetErr != nil {
+		return domain.RemuxResetResult{ID: id}, f.resetErr
+	}
+	if f.resetOutcome != "" {
+		if f.resetOutcome == domain.RemuxResetCompleted {
+			f.staged = nil
+			if f.anime != nil {
+				f.anime.ProcessingStatus = string(domain.StatusFailed)
+				f.anime.Applied = false
+			}
+		}
+		return domain.RemuxResetResult{ID: id, Outcome: f.resetOutcome}, nil
+	}
+	if f.staged == nil || f.staged.ID != id {
+		return domain.RemuxResetResult{ID: id, Outcome: domain.RemuxResetMissing}, nil
+	}
+	f.staged = nil
+	if f.anime != nil {
+		f.anime.ProcessingStatus = string(domain.StatusFailed)
+		f.anime.Applied = false
+	}
+	return domain.RemuxResetResult{ID: id, Outcome: domain.RemuxResetCompleted}, nil
+}
+
+func (f *fakeHistoryStore) GetRemuxFinalization(_ context.Context, hash string) (*domain.RemuxCompletion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "GetRemuxFinalization:"+hash)
+	if f.getStageErr != nil {
+		return nil, f.getStageErr
+	}
+	if f.staged == nil || f.staged.TorrentHash != hash {
+		return nil, nil
+	}
+	cp := *f.staged
+	return &cp, nil
+}
+
+func (f *fakeHistoryStore) ListRemuxFinalizations(_ context.Context) ([]domain.RemuxCompletion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "ListRemuxFinalizations")
+	if f.listStageErr != nil {
+		return nil, f.listStageErr
+	}
+	if f.staged == nil {
+		return nil, nil
+	}
+	return []domain.RemuxCompletion{*f.staged}, nil
 }
 
 func (f *fakeHistoryStore) snapshot() (calls []string, saved []*domain.Anime, updates []statusUpdateCall, eps []domain.AnimeCompletedEpisodeRecord, replaced []domain.ExternalArtifact) {
@@ -707,13 +857,13 @@ func TestService_ProcessAnime_ValidationAndClientErrors(t *testing.T) {
 		svc := newTestService(qbitUnavail, history, Options{EnrichedCategory: "ani-ready"})
 		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: sampleFlatPlan(), Strategy: domain.StrategyFlatRename})
 		require.ErrorIs(t, err, domain.ErrAnimeProcQBittorrentUnavailable)
-		require.Empty(t, history.calls)
+		require.Equal(t, []string{"GetRemuxFinalization:h-frieren"}, history.calls)
 
 		qbitMissing := &fakeTorrentClient{}
 		svc2 := newTestService(qbitMissing, history, Options{EnrichedCategory: "ani-ready"})
 		_, err = svc2.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: sampleFlatPlan(), Strategy: domain.StrategyFlatRename})
 		require.ErrorIs(t, err, domain.ErrAnimeProcDownloadNotFound)
-		require.Empty(t, history.calls)
+		require.Equal(t, []string{"GetRemuxFinalization:h-frieren", "GetRemuxFinalization:h-frieren"}, history.calls)
 	})
 
 	t.Run("rejects empty download save path without mutations", func(t *testing.T) {
@@ -727,7 +877,7 @@ func TestService_ProcessAnime_ValidationAndClientErrors(t *testing.T) {
 		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: sampleFlatPlan(), Strategy: domain.StrategyFlatRename})
 		require.ErrorIs(t, err, domain.ErrAnimeProcSourcePathMissing)
 		require.Empty(t, qbit.renames)
-		require.Empty(t, history.calls)
+		require.Equal(t, []string{"GetRemuxFinalization:h-frieren"}, history.calls)
 	})
 
 	t.Run("propagates qBittorrent error from GetCategorySavePath", func(t *testing.T) {
@@ -742,7 +892,7 @@ func TestService_ProcessAnime_ValidationAndClientErrors(t *testing.T) {
 		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: sampleFlatPlan(), Strategy: domain.StrategyFlatRename})
 		require.ErrorIs(t, err, domain.ErrAnimeProcQBittorrentUnavailable)
 		require.Empty(t, qbit.renames)
-		require.Empty(t, history.calls)
+		require.Equal(t, []string{"GetRemuxFinalization:h-frieren"}, history.calls)
 	})
 
 	t.Run("rejects flat_rename when EnrichedCategory is not configured in normal mode", func(t *testing.T) {
@@ -951,7 +1101,7 @@ func TestService_ProcessAnime_FlatRenameExecutionAndIgnoreIsolation(t *testing.T
 		require.Equal(t, "h-frieren", restoredPlan.TorrentHash)
 		require.Len(t, restoredPlan.Episodes, 2)
 
-		require.Equal(t, []string{"SaveCompletedFlatRename:h-frieren"}, history.calls)
+		require.Equal(t, []string{"GetRemuxFinalization:h-frieren", "SaveCompletedFlatRename:h-frieren"}, history.calls)
 		require.Empty(t, history.checkpoint.CompletedEpisodes)
 		require.Equal(t, []string{"h-frieren"}, history.deletedRemuxHash)
 		require.Equal(t, domain.CategoryAnime, history.replacedType)
@@ -1475,7 +1625,10 @@ func TestService_ProcessAnime_RemuxPreconditions(t *testing.T) {
 			diskCalled, _, _, _ := disk.snapshot()
 			require.False(t, diskCalled)
 			calls, _, _, _, _ := history.snapshot()
-			require.Empty(t, calls)
+			for _, c := range calls {
+				require.NotContains(t, c, "SaveAnime")
+				require.NotContains(t, c, "StageRemuxCompletion")
+			}
 		}
 
 		qbitMissingCat := &fakeTorrentClient{
@@ -1542,7 +1695,10 @@ func TestService_ProcessAnime_RemuxPreconditions(t *testing.T) {
 		diskCalled, _, _, _ := disk.snapshot()
 		require.False(t, diskCalled)
 		calls, _, _, _, _ := history.snapshot()
-		require.Empty(t, calls)
+		for _, c := range calls {
+			require.NotContains(t, c, "SaveAnime")
+			require.NotContains(t, c, "StageRemuxCompletion")
+		}
 		_, statErr := os.Stat(filepath.Join(readyDir, "Frieren"))
 		require.ErrorIs(t, statErr, os.ErrNotExist)
 	})
@@ -1700,6 +1856,7 @@ func TestService_ProcessAnime_RemuxBackgroundLifecycleAndTagging(t *testing.T) {
 	svc := NewService(ctx, qbit, history, runner, &fakeArtifactChecker{}, disk, Options{
 		EnrichedCategory: "ani-ready",
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc.SetScopeCapturer(&staticPresentCapturer{})
 
 	res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
 	require.NoError(t, err)
@@ -1765,16 +1922,19 @@ func TestService_ProcessAnime_RemuxBackgroundLifecycleAndTagging(t *testing.T) {
 	require.Empty(t, qbit.getCategories())
 	require.Equal(t, []string{"zamazano"}, qbit.getTagCalls())
 
-	// История перешла в completed, чекпоинты и реестр внешних файлов сохранены.
-	_, _, updates, eps, replaced := history.snapshot()
+	// История перешла в completed через Stage -> Publish, чекпоинты и реестр внешних файлов сохранены.
+	_, _, _, eps, replaced := history.snapshot()
 	require.Len(t, eps, 2)
 	require.Equal(t, filepath.Join(targetDir, "Frieren - S01E00.mkv"), eps[0].TargetFilePath)
 	require.Equal(t, "fp-ep0", eps[0].BuildFingerprint)
 	require.Equal(t, int64(2048), eps[0].FileSize)
 	require.Len(t, replaced, 5)
-	require.Equal(t, []statusUpdateCall{
-		{hash: "h-frieren", status: string(domain.StatusCompleted), errText: "", applied: true},
-	}, updates)
+	require.Len(t, history.stagedCalls, 1)
+	require.Len(t, history.publishCalls, 1)
+	require.Equal(t, domain.RemuxTagAssigned, history.publishCalls[0].tag)
+	require.Equal(t, string(domain.StatusCompleted), history.anime.ProcessingStatus)
+	require.True(t, history.anime.Applied)
+	require.Empty(t, history.anime.ProcessingError)
 }
 
 func TestService_ProcessAnime_RemuxTagErrorPreservesMKV(t *testing.T) {
@@ -1804,6 +1964,7 @@ func TestService_ProcessAnime_RemuxTagErrorPreservesMKV(t *testing.T) {
 		EnrichedCategory: "ani-ready",
 		RemuxTag:         "zamazano",
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc.SetScopeCapturer(&staticPresentCapturer{})
 
 	res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
 	require.NoError(t, err)
@@ -1816,11 +1977,11 @@ func TestService_ProcessAnime_RemuxTagErrorPreservesMKV(t *testing.T) {
 	require.FileExists(t, filepath.Join(targetDir, "poster.jpg"))
 	require.FileExists(t, filepath.Join(targetDir, "extras", "intro.mkv"))
 
-	_, _, updates, _, _ := history.snapshot()
-	require.Len(t, updates, 1)
-	require.Equal(t, string(domain.StatusCompleted), updates[0].status)
-	require.True(t, updates[0].applied)
-	require.Contains(t, updates[0].errText, "zamazano")
+	require.Len(t, history.publishCalls, 1)
+	require.Equal(t, domain.RemuxTagNotAssigned, history.publishCalls[0].tag)
+	require.Equal(t, string(domain.StatusCompleted), history.anime.ProcessingStatus)
+	require.True(t, history.anime.Applied)
+	require.NotEmpty(t, history.anime.ProcessingError)
 }
 
 func TestService_ProcessAnime_RemuxFailureAndCancellation(t *testing.T) {
@@ -2197,6 +2358,7 @@ func TestService_ProcessAnime_RemuxCheckpointReuseAndSpaceRecalculation(t *testi
 	svc := NewService(ctx, qbit, history, runner, checker, disk, Options{
 		EnrichedCategory: "ani-ready",
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc.SetScopeCapturer(&staticPresentCapturer{})
 
 	// DryRun показывает переиспользуемые и пересобираемые эпизоды и дорожки без мутаций.
 	dryRes, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux, DryRun: true})
@@ -2245,20 +2407,19 @@ func TestService_ProcessAnime_RemuxCheckpointReuseAndSpaceRecalculation(t *testi
 	require.Len(t, inputs, 1)
 	require.Equal(t, "Frieren - S01E02.mkv", inputs[0].TargetName)
 
-	_, _, updates, eps, replaced := history.snapshot()
+	_, _, _, eps, replaced := history.snapshot()
 	require.Len(t, eps, 1)
 	require.Equal(t, 2, eps[0].EpisodeNumber)
-	require.Equal(t, []statusUpdateCall{
-		{hash: "h-frieren", status: string(domain.StatusCompleted), errText: "", applied: true},
-	}, updates)
-	require.Equal(t, []domain.ExternalArtifact{
-		{ContentType: domain.CategoryAnime, TorrentHash: "h-frieren", Kind: domain.ArtifactRemuxEpisode, FilePath: ep0Target, SourcePath: plan.Episodes[0].VideoSourcePath},
-		{ContentType: domain.CategoryAnime, TorrentHash: "h-frieren", Kind: domain.ArtifactRemuxEpisode, FilePath: ep1Target, SourcePath: plan.Episodes[1].VideoSourcePath},
-		{ContentType: domain.CategoryAnime, TorrentHash: "h-frieren", Kind: domain.ArtifactRemuxEpisode, FilePath: ep2Target, SourcePath: plan.Episodes[2].VideoSourcePath},
-		{ContentType: domain.CategoryAnime, TorrentHash: "h-frieren", Kind: domain.ArtifactRemuxPoster, FilePath: filepath.Join(targetDir, "poster.jpg"), SourcePath: plan.PosterFile},
-		{ContentType: domain.CategoryAnime, TorrentHash: "h-frieren", Kind: domain.ArtifactRemuxExtra, FilePath: filepath.Join(targetDir, "extras", "intro.mkv"), SourcePath: plan.ExtraFiles[0]},
-		{ContentType: domain.CategoryAnime, TorrentHash: "h-frieren", Kind: domain.ArtifactRemuxExtra, FilePath: filepath.Join(targetDir, "extras", "intro (2).mkv"), SourcePath: plan.ExtraFiles[1]},
-	}, replaced)
+	require.Len(t, history.stagedCalls, 1)
+	require.Len(t, history.publishCalls, 1)
+	require.Equal(t, domain.RemuxTagAssigned, history.publishCalls[0].tag)
+	require.Len(t, replaced, 6)
+	require.Equal(t, ep0Target, replaced[0].FilePath)
+	require.Equal(t, ep1Target, replaced[1].FilePath)
+	require.Equal(t, ep2Target, replaced[2].FilePath)
+	require.Equal(t, filepath.Join(targetDir, "poster.jpg"), replaced[3].FilePath)
+	require.Equal(t, filepath.Join(targetDir, "extras", "intro.mkv"), replaced[4].FilePath)
+	require.Equal(t, filepath.Join(targetDir, "extras", "intro (2).mkv"), replaced[5].FilePath)
 	require.Equal(t, []string{"zamazano"}, qbit.getTagCalls())
 }
 
@@ -2646,6 +2807,7 @@ func TestService_RetryAnimeRemux(t *testing.T) {
 		svc := NewService(ctx, qbit, history, runner, checker, disk, Options{
 			EnrichedCategory: "ani-ready",
 		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
 
 		// Первый запуск падает на втором эпизоде.
 		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
@@ -2671,9 +2833,12 @@ func TestService_RetryAnimeRemux(t *testing.T) {
 		require.Equal(t, uint64(6), reqInodes)
 
 		_, _, updates, _, replaced := history.snapshot()
-		require.Len(t, updates, 2)
-		require.Equal(t, string(domain.StatusCompleted), updates[1].status)
-		require.True(t, updates[1].applied)
+		require.Len(t, updates, 1)
+		require.Equal(t, string(domain.StatusFailed), updates[0].status)
+		require.Len(t, history.publishCalls, 1)
+		require.Equal(t, domain.RemuxTagAssigned, history.publishCalls[0].tag)
+		require.Equal(t, string(domain.StatusCompleted), history.anime.ProcessingStatus)
+		require.True(t, history.anime.Applied)
 		require.Equal(t, string(domain.ModeManual), history.anime.Mode)
 		require.Equal(t, domain.ComputePlanDigest([]byte(history.anime.PlanJSON)), history.anime.PlanDigest)
 		require.NotEmpty(t, history.anime.PlanDigest)

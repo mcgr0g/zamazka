@@ -43,6 +43,25 @@ type HistoryStore interface {
 	UpsertExternalArtifact(ctx context.Context, artifact domain.ExternalArtifact) error
 	ReplaceExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string, artifacts []domain.ExternalArtifact) error
 	RecoverStaleAnimeProcessing(ctx context.Context) (int64, error)
+	StageRemuxCompletion(ctx context.Context, completion *domain.RemuxCompletion) (domain.RemuxFinalizationID, error)
+	PublishRemuxCompletion(ctx context.Context, id domain.RemuxFinalizationID, tag domain.RemuxTagOutcome) (domain.HistoryKey, error)
+	ResetRemuxCompletion(ctx context.Context, id domain.RemuxFinalizationID) (domain.RemuxResetResult, error)
+	GetRemuxFinalization(ctx context.Context, hash string) (*domain.RemuxCompletion, error)
+	ListRemuxFinalizations(ctx context.Context) ([]domain.RemuxCompletion, error)
+}
+
+// RemuxStageCheckOutcome классифицирует результат проверки подготовленных артефактов переупаковки.
+type RemuxStageCheckOutcome string
+
+const (
+	RemuxStageCheckOK                 RemuxStageCheckOutcome = "ok"
+	RemuxStageCheckMissingOrCorrupted RemuxStageCheckOutcome = "missing_or_corrupted"
+	RemuxStageCheckTransientError     RemuxStageCheckOutcome = "transient_error"
+)
+
+// RemuxStageChecker проверяет подготовленные артефакты переупаковки перед публикацией.
+type RemuxStageChecker interface {
+	CheckStagedArtifacts(ctx context.Context, completion *domain.RemuxCompletion) (RemuxStageCheckOutcome, string, error)
 }
 
 // ScopeCapturer фиксирует идентичность созданных приложением внешних файлов.

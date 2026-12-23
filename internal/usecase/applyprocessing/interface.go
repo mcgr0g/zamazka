@@ -37,6 +37,7 @@ type HistoryStore interface {
 	SaveCompletedKino(ctx context.Context, row *domain.Kino, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
 	SaveCompletedSerial(ctx context.Context, row *domain.Serial, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
 	GetAnimeByHash(ctx context.Context, hash string) (*domain.Anime, error)
+	GetRemuxFinalization(ctx context.Context, hash string) (*domain.RemuxCompletion, error)
 }
 
 // AnimeProcessor определяет минимальный потребительский интерфейс делегирования сценариев обработки аниме.

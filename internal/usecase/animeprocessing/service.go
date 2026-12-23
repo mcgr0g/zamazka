@@ -32,6 +32,7 @@ type Service struct {
 	checker          RemuxArtifactChecker
 	disk             DiskSpaceChecker
 	capturer         ScopeCapturer
+	stageChecker     RemuxStageChecker
 	opts             Options
 	log              *slog.Logger
 	moveWaitTimeout  time.Duration
@@ -89,22 +90,125 @@ func (s *Service) SetScopeCapturer(capturer ScopeCapturer) {
 	s.capturer = capturer
 }
 
+// SetRemuxStageChecker подключает проверку подготовленных артефактов переупаковки перед публикацией.
+func (s *Service) SetRemuxStageChecker(checker RemuxStageChecker) {
+	s.stageChecker = checker
+}
+
+// RecoverRemuxFinalizations пытается завершить только подготовленные стадии переупаковки
+// без запуска и проверки наличия mkvmerge.
+func (s *Service) RecoverRemuxFinalizations(ctx context.Context) (int, error) {
+	if s.history == nil {
+		return 0, errors.New("history store is required")
+	}
+	if s.stageChecker == nil {
+		return 0, errors.New("remux stage checker is required to recover staged completions")
+	}
+	stages, err := s.history.ListRemuxFinalizations(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list remux finalizations: %w", err)
+	}
+
+	completed := 0
+	for i := range stages {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return completed, ctxErr
+		}
+		stage := &stages[i]
+		if stage.TorrentHash == "" || stage.ID.Empty() {
+			continue
+		}
+		_, cancel, ok := s.tryAcquireActive(stage.TorrentHash)
+		if !ok {
+			continue
+		}
+		done := s.recoverSingleRemuxStage(ctx, stage)
+		cancel()
+		s.releaseActive(stage.TorrentHash)
+		if done {
+			completed++
+		}
+	}
+	return completed, nil
+}
+
+func (s *Service) recoverSingleRemuxStage(ctx context.Context, stage *domain.RemuxCompletion) bool {
+	current, err := s.history.GetRemuxFinalization(ctx, stage.TorrentHash)
+	if err != nil {
+		s.recordRecoveryFailure(ctx, stage.TorrentHash, fmt.Sprintf("read staged remux finalization: %v", err))
+		s.log.WarnContext(ctx, "failed to re-read remux finalization under lock",
+			"hash", stage.TorrentHash, "stage_id", stage.ID, "error", err)
+		return false
+	}
+	if current == nil || current.ID != stage.ID {
+		return false
+	}
+
+	outcome, reason, checkErr := s.stageChecker.CheckStagedArtifacts(ctx, current)
+	if checkErr != nil || outcome != RemuxStageCheckOK {
+		msg := formatRecoveryCheckReason(outcome, reason, checkErr)
+		s.recordRecoveryFailure(ctx, current.TorrentHash, msg)
+		s.log.WarnContext(ctx, "skipped remux finalization recovery",
+			"hash", current.TorrentHash, "stage_id", current.ID, "outcome", outcome, "reason", reason, "error", checkErr)
+		return false
+	}
+	if _, _, err := s.finalizeRemuxCompletion(ctx, current); err != nil {
+		s.recordRecoveryFailure(ctx, current.TorrentHash, err.Error())
+		s.log.WarnContext(ctx, "failed to recover remux finalization",
+			"hash", current.TorrentHash, "stage_id", current.ID, "error", err)
+		return false
+	}
+	return true
+}
+
+func formatRecoveryCheckReason(outcome RemuxStageCheckOutcome, reason string, checkErr error) string {
+	switch {
+	case reason != "" && checkErr != nil:
+		return fmt.Sprintf("remux finalization check failed (%s): %s: %v", outcome, reason, checkErr)
+	case reason != "":
+		return fmt.Sprintf("remux finalization check failed (%s): %s", outcome, reason)
+	case checkErr != nil:
+		return fmt.Sprintf("remux finalization check failed: %v", checkErr)
+	default:
+		return fmt.Sprintf("remux finalization check failed: %s", outcome)
+	}
+}
+
+func (s *Service) recordRecoveryFailure(ctx context.Context, hash, reason string) {
+	statusCtx, statusCancel := context.WithTimeout(context.WithoutCancel(ctx), statusUpdateTimeout)
+	defer statusCancel()
+	if err := s.history.UpdateAnimeProcessingStatus(statusCtx, hash, string(domain.StatusProcessing), reason, false); err != nil {
+		s.log.WarnContext(statusCtx, "failed to persist remux recovery reason", "hash", hash, "error", err)
+	}
+}
+
 // Wait ожидает завершения всех активных фоновых задач переупаковки.
 func (s *Service) Wait() {
 	s.wg.Wait()
 }
 
-// RetryAnimeRemux запускает повторную переупаковку по сохранённому плану обогащения из истории.
+// RetryAnimeRemux запускает повторную переупаковку по сохранённому плану обогащения из истории
+// или завершает/сбрасывает уже подготовленную стадию финализации без проверки mkvmerge.
 func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error) {
 	trimmedHash := strings.TrimSpace(hash)
 	if trimmedHash == "" {
 		return domain.AnimeProcessResult{}, errors.New("torrent hash is required")
 	}
+	if s.history == nil {
+		return domain.AnimeProcessResult{}, errors.New("history store is required")
+	}
+	staged, err := s.history.GetRemuxFinalization(ctx, trimmedHash)
+	if err != nil {
+		return domain.AnimeProcessResult{}, fmt.Errorf("load remux finalization: %w", err)
+	}
+	if staged != nil {
+		return s.retryStagedRemux(ctx, trimmedHash, staged)
+	}
 	if s.isActive(trimmedHash) {
 		return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
 	}
-	if err := s.validateRemuxDependencies(); err != nil {
-		return domain.AnimeProcessResult{}, err
+	if depErr := s.validateRemuxDependencies(); depErr != nil {
+		return domain.AnimeProcessResult{}, depErr
 	}
 
 	plan, err := s.loadRetryRemuxPlan(ctx, trimmedHash)
@@ -217,6 +321,11 @@ func (s *Service) ProcessAnime(ctx context.Context, req domain.AnimeProcessReque
 	}
 
 	hash := strings.TrimSpace(req.Plan.TorrentHash)
+	if !req.DryRun {
+		if stageErr := s.ensureNoPreparedRemuxStage(ctx, hash); stageErr != nil {
+			return domain.AnimeProcessResult{}, stageErr
+		}
+	}
 	dl, err := s.torrents.GetDownload(ctx, hash)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err

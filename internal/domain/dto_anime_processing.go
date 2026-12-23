@@ -4,9 +4,10 @@ package domain
 type AnimeProcessState string
 
 const (
-	AnimeProcessStateDryRun    AnimeProcessState = "dry_run"
-	AnimeProcessStateCompleted AnimeProcessState = "completed"
-	AnimeProcessStateStarted   AnimeProcessState = "started"
+	AnimeProcessStateDryRun          AnimeProcessState = "dry_run"
+	AnimeProcessStateCompleted       AnimeProcessState = "completed"
+	AnimeProcessStateStarted         AnimeProcessState = "started"
+	AnimeProcessStateRemuxStageReset AnimeProcessState = "remux_stage_reset"
 )
 
 // AnimePlannedFileOp описывает планируемую или выполненную операцию над файлом при обработке аниме.
