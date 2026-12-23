@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.PageTitle}} — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .break-name { overflow-wrap: anywhere; }
+    .step-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.5rem 0;
+      border-bottom: 1px solid var(--bulma-border-weak, #ececec);
+    }
+    .step-row:last-child { border-bottom: 0; }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Назад</a>
+        <h1 class="title is-4 mb-0">{{.PageHeading}}</h1>
+      </header>
+
+      {{- if .IsOutcome}}
+      <section class="notification {{.OutcomeBannerClass}} mb-4" role="status">
+        <p class="has-text-weight-semibold">{{.OutcomeHeading}}</p>
+        {{- if .OutcomeMessage}}
+        <p class="is-size-7 mt-1 break-name">{{.OutcomeMessage}}</p>
+        {{- end}}
+        {{- if .HistoryRemoved}}
+        <p class="is-size-7 mt-2">Запись удалена из истории.</p>
+        {{- else}}
+        <p class="is-size-7 mt-2"><strong>Состояние:</strong> запись в истории сохранена.</p>
+        {{- end}}
+      </section>
+
+      {{- if .Warnings}}
+      <section class="notification is-warning is-light mb-4" role="status">
+        <p class="is-size-7 has-text-weight-semibold mb-1">Предупреждения</p>
+        <ul class="is-size-7">
+          {{- range .Warnings}}
+          <li class="break-name">• {{.}}</li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      {{- if .ProblemPaths}}
+      <section class="box mb-4" data-section="problem-paths">
+        <h2 class="title is-6 mb-2">Проблемные пути</h2>
+        <ul class="is-size-7">
+          {{- range .ProblemPaths}}
+          <li class="mb-1"><code class="break-name">{{.}}</code></li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      {{- if .Steps}}
+      <section class="box mb-4" data-section="steps">
+        <h2 class="title is-6 mb-2">Выполненные и проверенные шаги</h2>
+        <div>
+          {{- range .Steps}}
+          <div class="step-row">
+            <div class="is-size-7 break-name" style="flex: 1 1 14rem;">
+              <strong>{{.KindLabel}}</strong>
+              {{- if .Target}}
+              <div><code class="break-name">{{.Target}}</code></div>
+              {{- end}}
+            </div>
+            <span class="tag is-light {{.OutcomeClass}}">{{.OutcomeLabel}}</span>
+          </div>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
+
+      <div class="buttons">
+        {{- if and (not .HistoryRemoved) .RetryConfirmURL}}
+        <a class="button is-warning is-fullwidth" href="{{.RetryConfirmURL}}">Открыть подтверждение повторно</a>
+        {{- end}}
+        <a class="button is-primary is-light is-fullwidth" href="{{.ListURL}}">К списку истории</a>
+      </div>
+      {{- else}}
+
+      {{- if .ErrorMessage}}
+      <section class="notification {{.ErrorBannerClass}} mb-4" role="alert">
+        <p>{{.ErrorMessage}}</p>
+      </section>
+      {{- end}}
+
+      {{- if .HasSummary}}
+      <section class="box mb-4">
+        <p class="is-size-7 has-text-grey mb-1">{{.ContentTypeLabel}}</p>
+        <h2 class="title is-5 mb-1 break-name">{{.Title}}</h2>
+        {{- if .Subtitle}}
+        <p class="is-size-7 has-text-grey break-name">{{.Subtitle}}</p>
+        {{- end}}
+      </section>
+      {{- end}}
+
+      {{- if .CanConfirm}}
+      <section class="box">
+        <p class="mb-4 break-name">{{.ConsequenceText}}</p>
+        <form method="post" action="{{.ActionURL}}">
+          <input type="hidden" name="revision" value="{{.Revision}}">
+          <div class="field mb-4">
+            <label class="checkbox is-size-7">
+              <input type="checkbox" name="confirm" value="1" required>
+              Подтверждаю выполнение действия
+            </label>
+          </div>
+          <div class="buttons">
+            <button type="submit" class="button {{.ConfirmButtonClass}} is-fullwidth">{{.ConfirmButtonLabel}}</button>
+            <a class="button is-light is-fullwidth" href="{{.CancelURL}}">Отмена</a>
+          </div>
+        </form>
+      </section>
+      {{- else}}
+      <div class="mt-4">
+        <a class="button is-light is-fullwidth" href="{{.CancelURL}}">Вернуться к карточке</a>
+      </div>
+      {{- end}}
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>

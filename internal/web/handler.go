@@ -70,6 +70,15 @@ type ApplyProcessingService interface {
 	RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error)
 }
 
+// HistoryService — минимальный потребительский интерфейс прикладного сервиса истории обогащений.
+type HistoryService interface {
+	List(ctx context.Context, kind domain.DownloadCategory) ([]domain.HistorySummary, error)
+	Detail(ctx context.Context, key domain.HistoryKey) (domain.HistorySummary, error)
+	Report(ctx context.Context, key domain.HistoryKey) (*domain.HistoryReport, error)
+	Confirmation(ctx context.Context, key domain.HistoryKey, action domain.HistoryAction) (domain.HistoryConfirmation, error)
+	Execute(ctx context.Context, command domain.HistoryCommand) (domain.HistoryOutcome, error)
+}
+
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview           environment.Info
@@ -79,6 +88,7 @@ type Dependencies struct {
 	AnimeAnalysis      AnimeAnalysisService
 	AnimeProcessing    AnimeProcessingService
 	ApplyProcessing    ApplyProcessingService
+	History            HistoryService
 	AnalysisHandler    AnalysisHandler
 	MovieApplyHandler  MovieApplyHandler
 	SeriesApplyHandler SeriesApplyHandler
@@ -97,6 +107,9 @@ type pageTemplates struct {
 	animeAnalysis      *template.Template
 	animeResult        *template.Template
 	applyResult        *template.Template
+	historyList        *template.Template
+	historyDetail      *template.Template
+	historyConfirm     *template.Template
 }
 
 type appHandler struct {
@@ -108,6 +121,7 @@ type appHandler struct {
 	animeAnalysis      AnimeAnalysisService
 	animeProcessing    AnimeProcessingService
 	applyProcessing    ApplyProcessingService
+	history            HistoryService
 	analysisHandler    AnalysisHandler
 	movieApplyHandler  MovieApplyHandler
 	seriesApplyHandler SeriesApplyHandler
@@ -166,6 +180,18 @@ func loadPageTemplates() (*pageTemplates, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse apply_result template: %w", err)
 	}
+	historyListTmpl, err := template.New("history_list.html").Parse(historyListTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse history_list template: %w", err)
+	}
+	historyDetailTmpl, err := template.New("history_detail.html").Parse(historyDetailTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse history_detail template: %w", err)
+	}
+	historyConfirmTmpl, err := template.New("history_confirm.html").Parse(historyConfirmTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse history_confirm template: %w", err)
+	}
 	return &pageTemplates{
 		welcome:            welcomeTmpl,
 		downloads:          dlTmpl,
@@ -176,6 +202,9 @@ func loadPageTemplates() (*pageTemplates, error) {
 		animeAnalysis:      animeTmpl,
 		animeResult:        animeResultTmpl,
 		applyResult:        applyResultTmpl,
+		historyList:        historyListTmpl,
+		historyDetail:      historyDetailTmpl,
+		historyConfirm:     historyConfirmTmpl,
 	}, nil
 }
 
@@ -204,6 +233,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		animeAnalysis:      deps.AnimeAnalysis,
 		animeProcessing:    deps.AnimeProcessing,
 		applyProcessing:    deps.ApplyProcessing,
+		history:            deps.History,
 		analysisHandler:    deps.AnalysisHandler,
 		movieApplyHandler:  deps.MovieApplyHandler,
 		seriesApplyHandler: deps.SeriesApplyHandler,
@@ -273,10 +303,38 @@ func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("HEAD "+snapshotPath, h.handleAnalysisSnapshotGet)
 		mux.HandleFunc("POST "+applyPath, h.handleAnalysisApplyPost)
 	}
+
+	if h.history != nil {
+		csrf := http.NewCrossOriginProtection()
+		historyListPath := h.prefix + "/history"
+		historyDetailPath := h.prefix + "/history/{type}/{id}"
+		historyReportPath := h.prefix + "/history/{type}/{id}/report"
+		historyConfirmPath := h.prefix + "/history/{type}/{id}/confirm/{action}"
+
+		mux.HandleFunc("GET "+historyListPath, h.handleHistoryList)
+		mux.HandleFunc("HEAD "+historyListPath, h.handleHistoryList)
+		mux.HandleFunc("GET "+historyDetailPath, h.handleHistoryDetail)
+		mux.HandleFunc("HEAD "+historyDetailPath, h.handleHistoryDetail)
+		mux.HandleFunc("GET "+historyReportPath, h.handleHistoryReport)
+		mux.HandleFunc("HEAD "+historyReportPath, h.handleHistoryReport)
+		mux.HandleFunc("GET "+historyConfirmPath, h.handleHistoryConfirmGet)
+		mux.HandleFunc("HEAD "+historyConfirmPath, h.handleHistoryConfirmGet)
+		mux.Handle("POST "+historyConfirmPath, csrf.Handler(http.HandlerFunc(h.handleHistoryConfirmPost)))
+	}
 }
 
 func (h *appHandler) handleOverview(w http.ResponseWriter, r *http.Request) {
-	data := buildWelcomeViewData(h.prefix, &h.overview, h.downloads != nil)
+	showNav := h.downloads != nil || h.history != nil
+	data := buildWelcomeViewData(h.prefix, &h.overview, showNav)
+	data.ShowDownloadsNav = h.downloads != nil
+	data.ShowHistoryNav = h.history != nil
+	data.NavCols = 1
+	if data.ShowDownloadsNav {
+		data.NavCols++
+	}
+	if data.ShowHistoryNav {
+		data.NavCols++
+	}
 	h.renderTemplate(w, r, http.StatusOK, h.pages.welcome, data, "welcome")
 }
 

@@ -27,6 +27,7 @@ type animeResultViewData struct {
 	StylesheetURL       string
 	BackURL             string
 	DownloadsURL        string
+	HistoryURL          string
 	AnalysisURL         string
 	AnalysisActionLabel string
 	HighlightAnalysis   bool
@@ -235,6 +236,10 @@ func (h *appHandler) buildAnimeResultViewData(
 	isDryRun := res.DryRun || res.State == domain.AnimeProcessStateDryRun
 	isStarted := !isDryRun && res.State == domain.AnimeProcessStateStarted
 	isCompleted := !isDryRun && !isStarted
+	var historyURL string
+	if isCompleted && strings.TrimSpace(res.HistoryID) != "" {
+		historyURL = h.historyDetailURL(domain.HistoryKey{ContentType: domain.CategoryAnime, ID: strings.TrimSpace(res.HistoryID)})
+	}
 
 	var hiddenFields []resultHiddenField
 	if isDryRun {
@@ -253,6 +258,7 @@ func (h *appHandler) buildAnimeResultViewData(
 		StylesheetURL:       h.prefix + staticBulmaSuffix,
 		BackURL:             backURL,
 		DownloadsURL:        downloadsURL,
+		HistoryURL:          historyURL,
 		AnalysisURL:         analysisURL,
 		ApplyActionURL:      h.prefix + "/analysis/apply",
 		TorrentHash:         res.TorrentHash,

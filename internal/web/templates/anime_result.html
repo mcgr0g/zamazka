@@ -236,6 +236,9 @@
 
       <section class="mb-5">
         <div class="buttons">
+          {{- if .HistoryURL}}
+          <a class="button is-info is-light is-fullwidth" href="{{.HistoryURL}}">Открыть в истории</a>
+          {{- end}}
           <a class="button is-light is-fullwidth" href="{{.DownloadsURL}}">Вернуться к загрузкам</a>
           {{- if and .IsDryRun .AnalysisURL}}
           <a class="button is-light is-fullwidth" href="{{.AnalysisURL}}">Изменить параметры анализа</a>

@@ -25,8 +25,12 @@ type welcomeCategoryRow struct {
 type welcomeViewData struct {
 	StylesheetURL             string
 	ShowNavigation            bool
+	ShowDownloadsNav          bool
+	ShowHistoryNav            bool
+	NavCols                   int
 	OverviewURL               string
 	DownloadsURL              string
+	HistoryURL                string
 	Version                   string
 	QBittorrentAddress        string
 	TLSIgnoreLabel            string
@@ -55,8 +59,11 @@ func buildWelcomeViewData(basePrefix string, info *environment.Info, showNavigat
 	data := welcomeViewData{
 		StylesheetURL:         prefix + staticBulmaSuffix,
 		ShowNavigation:        showNavigation,
+		ShowDownloadsNav:      showNavigation,
+		NavCols:               2,
 		OverviewURL:           prefix + "/",
 		DownloadsURL:          prefix + "/downloads",
+		HistoryURL:            prefix + "/history",
 		Version:               nonEmptyOr(info.Version, emptyValueLabel),
 		QBittorrentAddress:    nonEmptyOr(info.QBittorrentAddress, environment.UnavailableAddressText),
 		TLSIgnoreLabel:        "Нет",
@@ -85,7 +92,7 @@ func buildWelcomeViewData(basePrefix string, info *environment.Info, showNavigat
 		RedownloadStrategy:        formatRedownloadStrategy(info.RedownloadStrategy),
 		ExternalLookupEnabled:     info.ExternalLookupEnabled,
 		ExternalLookupLabel:       "Выключен",
-		ExternalLookupTagClass:    "is-light",
+		ExternalLookupTagClass:    lightTagClass,
 		HasExternalLookupProvider: info.ExternalLookupEnabled && info.ExternalLookupProvider != "",
 		ExternalLookupProvider:    info.ExternalLookupProvider,
 		ExternalLookupEndpoint:    nonEmptyOr(info.ExternalLookupEndpoint, environment.UnavailableAddressText),
@@ -98,23 +105,23 @@ func buildWelcomeViewData(basePrefix string, info *environment.Info, showNavigat
 
 	if info.QBittorrentTLSIgnore {
 		data.TLSIgnoreLabel = "Да"
-		data.TLSIgnoreTagClass = "is-warning is-light"
+		data.TLSIgnoreTagClass = warningTagClass
 	}
 
 	switch info.ConnectionStatus {
 	case environment.ConnectionConnected:
 		data.ConnectionLabel = "подтверждён при запуске"
-		data.ConnectionBannerClass = "is-success is-light"
+		data.ConnectionBannerClass = successBannerClass
 		data.ConnectionNote = "Показан исход единственной попытки входа при старте; текущая доступность qBittorrent не проверяется при открытии обзора."
 	case environment.ConnectionFailed:
 		data.ConnectionLabel = "не выполнен"
-		data.ConnectionBannerClass = "is-danger is-light"
+		data.ConnectionBannerClass = dangerBannerClass
 		data.HasConnectionFailure = true
 		data.ConnectionFailure = nonEmptyOr(info.ConnectionFailure, "Причина не указана")
 		data.ConnectionNote = "Действующие настройки доступны для проверки несмотря на ошибку подключения."
 	default:
 		data.ConnectionLabel = "исход неизвестен"
-		data.ConnectionBannerClass = "is-light"
+		data.ConnectionBannerClass = lightTagClass
 		data.ConnectionNote = "Результат начального входа отсутствует; наличие настроек не означает установленного подключения."
 	}
 
@@ -124,7 +131,7 @@ func buildWelcomeViewData(basePrefix string, info *environment.Info, showNavigat
 func formatAnimeStrategy(strategy domain.AnimeStrategy) string {
 	switch strategy {
 	case domain.StrategyFlatRename:
-		return "flat-rename"
+		return labelFlatRename
 	case domain.StrategyRemux:
 		return "переупаковка (remux)"
 	default:

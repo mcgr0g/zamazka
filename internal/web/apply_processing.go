@@ -53,6 +53,7 @@ type applyResultViewData struct {
 	PageHeading         string
 	BackURL             string
 	DownloadsURL        string
+	HistoryURL          string
 	AnalysisURL         string
 	AnalysisActionLabel string
 	HighlightAnalysis   bool
@@ -159,6 +160,10 @@ func (h *appHandler) renderApplyResult(
 	}
 
 	isDryRun := res.DryRun || res.State == domain.ApplyStateDryRun
+	var historyURL string
+	if !isDryRun && strings.TrimSpace(res.HistoryID) != "" {
+		historyURL = h.historyDetailURL(domain.HistoryKey{ContentType: contentType, ID: strings.TrimSpace(res.HistoryID)})
+	}
 	ops := make([]applyResultOpView, 0, len(res.Operations))
 	for i := range res.Operations {
 		op := &res.Operations[i]
@@ -175,6 +180,7 @@ func (h *appHandler) renderApplyResult(
 		PageHeading:      applyPageHeading(contentType),
 		BackURL:          backURL,
 		DownloadsURL:     downloadsURL,
+		HistoryURL:       historyURL,
 		AnalysisURL:      analysisURL,
 		ApplyActionURL:   h.prefix + "/analysis/apply",
 		ContentTypeLabel: applyContentTypeLabel(contentType),

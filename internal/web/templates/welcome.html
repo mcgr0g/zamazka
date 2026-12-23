@@ -20,7 +20,7 @@
     }
     .app-bottom-nav {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat({{.NavCols}}, minmax(0, 1fr));
       gap: 0.5rem;
     }
     .app-bottom-nav a {
@@ -141,7 +141,7 @@
         </table>
       </section>
 
-      {{- if .ShowNavigation}}
+      {{- if .ShowDownloadsNav}}
       <div class="mb-5">
         <a class="button is-primary is-medium is-fullwidth" href="{{.DownloadsURL}}">К загрузкам</a>
       </div>
@@ -154,7 +154,12 @@
     <div class="container is-max-tablet">
       <nav class="app-bottom-nav" aria-label="Основная навигация">
         <a class="button is-link" href="{{.OverviewURL}}" aria-current="page">Обзор</a>
+        {{- if .ShowDownloadsNav}}
         <a class="button is-light" href="{{.DownloadsURL}}">Загрузки</a>
+        {{- end}}
+        {{- if .ShowHistoryNav}}
+        <a class="button is-light" href="{{.HistoryURL}}">История</a>
+        {{- end}}
       </nav>
     </div>
   </div>

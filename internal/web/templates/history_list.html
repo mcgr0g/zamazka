@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>История — {{.ContentTypeLabel}} — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .app-shell-history { padding-bottom: 9.5rem; }
+    .app-bottom-dock {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 30;
+      background: var(--bulma-scheme-main);
+      border-top: 1px solid var(--bulma-border);
+      padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom));
+    }
+    .app-filter-bar {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.4rem;
+      margin-bottom: 0.5rem;
+    }
+    .app-bottom-nav {
+      display: grid;
+      grid-template-columns: repeat({{.NavCols}}, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+    .app-filter-bar a,
+    .app-bottom-nav a {
+      text-align: center;
+      font-weight: 600;
+    }
+    .break-name { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main class="section app-shell-history">
+    <div class="container is-max-tablet">
+      <header class="mb-5">
+        <h1 class="title is-3">История</h1>
+        <p class="subtitle is-6 has-text-grey">{{.ContentTypeLabel}}</p>
+      </header>
+
+      {{- if .ErrorMessage}}
+      <section class="notification is-danger is-light" role="alert">
+        <p>{{.ErrorMessage}}</p>
+      </section>
+      {{- else if .IsAnime}}
+        {{- if and (not .FlatRenameItems) (not .RemuxItems)}}
+        <section class="box has-text-centered py-6">
+          <p class="title is-5 has-text-grey">В этом разделе пока нет записей</p>
+          <p class="is-size-7 has-text-grey">Завершённые обогащения аниме появятся здесь после выполнения.</p>
+        </section>
+        {{- else}}
+        <section class="mb-5" data-group="flat_rename" aria-labelledby="group-flat-rename">
+          <h2 id="group-flat-rename" class="title is-5 mb-3">flat-rename</h2>
+          {{- if not .FlatRenameItems}}
+          <section class="box has-text-centered py-4">
+            <p class="is-size-7 has-text-grey">В группе flat-rename пока нет записей.</p>
+          </section>
+          {{- else}}
+            {{- range .FlatRenameItems}}
+            <article class="box mb-3">
+              <div class="is-flex is-justify-content-space-between is-align-items-flex-start is-flex-wrap-wrap" style="gap: 0.5rem;">
+                <div>
+                  <h3 class="title is-6 mb-1 break-name"><a href="{{.DetailURL}}">{{.Title}}</a></h3>
+                  {{- if .Subtitle}}
+                  <p class="is-size-7 has-text-grey">{{.Subtitle}}</p>
+                  {{- end}}
+                </div>
+                <span class="tag is-info is-light">flat-rename</span>
+              </div>
+              <p class="is-size-7 has-text-grey mt-2">
+                {{- if .CompletedAtLabel}}{{.CompletedAtLabel}}{{end}}
+                {{- if .Category}}{{if .CompletedAtLabel}} · {{end}}Категория: <code>{{.Category}}</code>{{end}}
+                {{- if gt .EpisodeCount 0}}{{if or .CompletedAtLabel .Category}} · {{end}}Эпизодов: {{.EpisodeCount}}{{end}}
+              </p>
+              <div class="mt-3">
+                <a class="button is-light is-small" href="{{.DetailURL}}">Открыть сводку</a>
+              </div>
+            </article>
+            {{- end}}
+          {{- end}}
+        </section>
+
+        <section class="mb-5" data-group="remux" aria-labelledby="group-remux">
+          <h2 id="group-remux" class="title is-5 mb-3">Переупаковка (remux)</h2>
+          {{- if not .RemuxItems}}
+          <section class="box has-text-centered py-4">
+            <p class="is-size-7 has-text-grey">В группе переупаковки пока нет записей.</p>
+          </section>
+          {{- else}}
+            {{- range .RemuxItems}}
+            <article class="box mb-3">
+              <div class="is-flex is-justify-content-space-between is-align-items-flex-start is-flex-wrap-wrap" style="gap: 0.5rem;">
+                <div>
+                  <h3 class="title is-6 mb-1 break-name"><a href="{{.DetailURL}}">{{.Title}}</a></h3>
+                  {{- if .Subtitle}}
+                  <p class="is-size-7 has-text-grey">{{.Subtitle}}</p>
+                  {{- end}}
+                </div>
+                <span class="tag is-primary is-light">remux</span>
+              </div>
+              <p class="is-size-7 has-text-grey mt-2">
+                {{- if .CompletedAtLabel}}{{.CompletedAtLabel}}{{end}}
+                {{- if .RemuxTag}}{{if .CompletedAtLabel}} · {{end}}Тег: <code>{{.RemuxTag}}</code>{{end}}
+                {{- if gt .EpisodeCount 0}}{{if or .CompletedAtLabel .RemuxTag}} · {{end}}Эпизодов: {{.EpisodeCount}}{{end}}
+              </p>
+              <div class="mt-3">
+                <a class="button is-light is-small" href="{{.DetailURL}}">Открыть сводку</a>
+              </div>
+            </article>
+            {{- end}}
+          {{- end}}
+        </section>
+        {{- end}}
+      {{- else if not .Items}}
+      <section class="box has-text-centered py-6">
+        <p class="title is-5 has-text-grey">В этом разделе пока нет записей</p>
+        <p class="is-size-7 has-text-grey">Завершённые обогащения для раздела «{{.ContentTypeLabel}}» появятся здесь после выполнения.</p>
+      </section>
+      {{- else}}
+      <section aria-label="Список истории">
+        {{- range .Items}}
+        <article class="box mb-3">
+          <h2 class="title is-6 mb-1 break-name"><a href="{{.DetailURL}}">{{.Title}}</a></h2>
+          {{- if .Subtitle}}
+          <p class="is-size-7 has-text-grey">{{.Subtitle}}</p>
+          {{- end}}
+          <p class="is-size-7 has-text-grey mt-2">
+            {{- if .CompletedAtLabel}}{{.CompletedAtLabel}}{{end}}
+            {{- if .Category}}{{if .CompletedAtLabel}} · {{end}}Категория: <code>{{.Category}}</code>{{end}}
+            {{- if gt .EpisodeCount 0}}{{if or .CompletedAtLabel .Category}} · {{end}}Эпизодов: {{.EpisodeCount}}{{end}}
+          </p>
+          <div class="mt-3">
+            <a class="button is-light is-small" href="{{.DetailURL}}">Открыть сводку</a>
+          </div>
+        </article>
+        {{- end}}
+      </section>
+      {{- end}}
+    </div>
+  </main>
+
+  <div class="app-bottom-dock">
+    <div class="container is-max-tablet">
+      <nav class="app-filter-bar" aria-label="Тип контента">
+        {{- range .Tabs}}
+        <a class="button is-small {{if .Active}}is-primary{{else}}is-light{{end}}" href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>
+        {{- end}}
+      </nav>
+      <nav class="app-bottom-nav" aria-label="Основная навигация">
+        <a class="button is-light" href="{{.OverviewURL}}">Обзор</a>
+        {{- if .ShowDownloadsNav}}
+        <a class="button is-light" href="{{.DownloadsURL}}">Загрузки</a>
+        {{- end}}
+        <a class="button is-link" href="{{.HistoryURL}}" aria-current="page">История</a>
+      </nav>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.PageTitle}} — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .break-name { overflow-wrap: anywhere; }
+    .action-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Назад</a>
+        <h1 class="title is-4 mb-0">Сводка обогащения</h1>
+      </header>
+
+      {{- if .ErrorMessage}}
+      <section class="notification is-danger is-light" role="alert">
+        <p>{{.ErrorMessage}}</p>
+        <div class="mt-4">
+          <a class="button is-light" href="{{.BackURL}}">Вернуться к истории</a>
+        </div>
+      </section>
+      {{- else}}
+      <section class="box mb-4">
+        <p class="is-size-7 has-text-grey mb-1">{{.ContentTypeLabel}}</p>
+        <h2 class="title is-5 mb-1 break-name">{{.Title}}</h2>
+        {{- if .Subtitle}}
+        <p class="subtitle is-6 has-text-grey mb-3 break-name">{{.Subtitle}}</p>
+        {{- end}}
+
+        <table class="table is-fullwidth is-striped is-narrow mt-3">
+          <tbody>
+            {{- if .CompletedAtLabel}}
+            <tr>
+              <th scope="row">Время обработки</th>
+              <td>{{.CompletedAtLabel}}</td>
+            </tr>
+            {{- end}}
+            {{- if .StrategyLabel}}
+            <tr>
+              <th scope="row">Стратегия</th>
+              <td>{{.StrategyLabel}}</td>
+            </tr>
+            {{- end}}
+            {{- if .Category}}
+            <tr>
+              <th scope="row">{{.CategoryLabel}}</th>
+              <td><code class="break-name">{{.Category}}</code></td>
+            </tr>
+            {{- end}}
+            {{- if .RemuxTag}}
+            <tr>
+              <th scope="row">Служебный тег</th>
+              <td>
+                <code class="break-name">{{.RemuxTag}}</code>
+                {{- if not .TagAssigned}}
+                <span class="tag is-warning is-light ml-2">не назначен</span>
+                {{- end}}
+              </td>
+            </tr>
+            {{- end}}
+            {{- if .BasePath}}
+            <tr>
+              <th scope="row">Базовый каталог</th>
+              <td><code class="break-name">{{.BasePath}}</code></td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+      </section>
+
+      {{- if or (gt .EpisodeCount 0) .FirstTargetName .LastTargetName .HasPoster .HasExtra .HasNFO}}
+      <section class="box mb-4">
+        <h2 class="title is-6 mb-3">Ориентиры результата</h2>
+        {{- if gt .EpisodeCount 0}}
+        <p class="is-size-7 mb-2"><strong>Эпизодов:</strong> {{.EpisodeCount}}</p>
+        {{- end}}
+        {{- if .FirstTargetName}}
+        <p class="is-size-7 mb-2"><strong>Первый файл:</strong> <code class="break-name">{{.FirstTargetName}}</code></p>
+        {{- end}}
+        {{- if and .LastTargetName (ne .LastTargetName .FirstTargetName)}}
+        <p class="is-size-7 mb-2"><strong>Последний файл:</strong> <code class="break-name">{{.LastTargetName}}</code></p>
+        {{- end}}
+        <div class="tags mt-2 mb-0">
+          {{- if .HasPoster}}
+          <span class="tag is-info is-light">Постер</span>
+          {{- end}}
+          {{- if .HasExtra}}
+          <span class="tag is-info is-light">extra</span>
+          {{- end}}
+          {{- if .HasNFO}}
+          <span class="tag is-info is-light">NFO</span>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
+
+      <section class="box mb-4">
+        <h2 class="title is-6 mb-3">Полные детали</h2>
+        <p class="is-size-7 has-text-grey mb-3">Выгрузить JSON-отчёт с перечнем переименований, выполненных действий и путей без учётных данных и секретов.</p>
+        <a class="button is-info is-light is-fullwidth" href="{{.ReportURL}}">Скачать отчёт (JSON)</a>
+      </section>
+
+      <section class="box mb-5">
+        <h2 class="title is-6 mb-3">Действия</h2>
+        <div class="action-stack">
+          <a class="button is-danger is-light is-fullwidth" href="{{.DeleteURL}}">Удалить всё…</a>
+          {{- if .CanDeleteRemuxOnly}}
+          <a class="button is-warning is-light is-fullwidth" href="{{.DeleteRemuxURL}}">Удалить только файлы переупаковки…</a>
+          {{- end}}
+          <a class="button is-light is-fullwidth" href="{{.ForgetURL}}">Забыть…</a>
+        </div>
+      </section>
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>
