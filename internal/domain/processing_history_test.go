@@ -9,6 +9,15 @@ import (
 	"zamazka/internal/domain"
 )
 
+func TestIsRemuxArtifactFiltersOnlyRemuxKinds(t *testing.T) {
+	require.True(t, domain.IsRemuxArtifact(domain.ArtifactRemuxEpisode))
+	require.True(t, domain.IsRemuxArtifact(domain.ArtifactRemuxPoster))
+	require.True(t, domain.IsRemuxArtifact(domain.ArtifactRemuxExtra))
+	require.False(t, domain.IsRemuxArtifact(domain.ArtifactIgnoreFile))
+	require.False(t, domain.IsRemuxArtifact(domain.ArtifactPosterFile))
+	require.False(t, domain.IsRemuxArtifact(domain.ArtifactNFOFile))
+}
+
 func TestHistoryKeyValid(t *testing.T) {
 	t.Parallel()
 

@@ -60,15 +60,6 @@ func stepByTarget(t *testing.T, steps []domain.HistoryStep, target string) domai
 	return domain.HistoryStep{}
 }
 
-func TestIsRemuxArtifactFiltersOnlyRemuxKinds(t *testing.T) {
-	require.True(t, historyfs.IsRemuxArtifact(domain.ArtifactRemuxEpisode))
-	require.True(t, historyfs.IsRemuxArtifact(domain.ArtifactRemuxPoster))
-	require.True(t, historyfs.IsRemuxArtifact(domain.ArtifactRemuxExtra))
-	require.False(t, historyfs.IsRemuxArtifact(domain.ArtifactIgnoreFile))
-	require.False(t, historyfs.IsRemuxArtifact(domain.ArtifactPosterFile))
-	require.False(t, historyfs.IsRemuxArtifact(domain.ArtifactNFOFile))
-}
-
 func TestCaptureRecordsIdentityAndObservesState(t *testing.T) {
 	root := t.TempDir()
 	present := filepath.Join(root, "media", "show.mkv")
@@ -379,7 +370,7 @@ func TestCleanupRemuxOnlyFilterDeletesOnlyRemuxPaths(t *testing.T) {
 	})
 	filtered := &domain.HistoryScope{Root: scope.Root}
 	for i := range scope.Paths {
-		if historyfs.IsRemuxArtifact(scope.Paths[i].Kind) {
+		if domain.IsRemuxArtifact(scope.Paths[i].Kind) {
 			filtered.Paths = append(filtered.Paths, scope.Paths[i])
 		}
 	}

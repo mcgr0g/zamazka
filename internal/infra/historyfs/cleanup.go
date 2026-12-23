@@ -25,16 +25,6 @@ func New() *Cleaner {
 	return &Cleaner{}
 }
 
-// IsRemuxArtifact сообщает, что вид артефакта относится к результатам переупаковки.
-func IsRemuxArtifact(kind domain.ExternalArtifactKind) bool {
-	switch kind {
-	case domain.ArtifactRemuxEpisode, domain.ArtifactRemuxPoster, domain.ArtifactRemuxExtra:
-		return true
-	default:
-		return false
-	}
-}
-
 // Capture фиксирует наблюдаемую идентичность и состояние путей области.
 // Возвращает доменную проекцию всей области, чтобы вызывающий слой не импортировал
 // инфраструктурные типы; поддерживается несколько зарегистрированных путей.

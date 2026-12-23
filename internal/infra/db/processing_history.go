@@ -337,6 +337,9 @@ func listExternalArtifacts(
 
 func normalizeFact(fact *domain.EnrichmentFact) domain.EnrichmentFact {
 	normalized := *fact
+	if normalized.ReportVersion == 0 {
+		normalized.ReportVersion = domain.HistoryReportVersion
+	}
 	if normalized.Revision.Empty() {
 		normalized.Revision = domain.HistoryRevision(domain.NewUUIDv7())
 	}
@@ -896,6 +899,9 @@ func preparePublishedRemuxFact(
 	tag domain.RemuxTagOutcome,
 ) (fact domain.EnrichmentFact, summaryJSON, factJSON, warning string, err error) {
 	fact = stage.Fact
+	if fact.ReportVersion == 0 {
+		fact.ReportVersion = domain.HistoryReportVersion
+	}
 	fact.Revision = domain.HistoryRevision(domain.NewUUIDv7())
 	if fact.CompletedAt.IsZero() {
 		fact.CompletedAt = time.Now().UTC()

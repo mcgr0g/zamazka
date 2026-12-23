@@ -76,6 +76,17 @@ const (
 	ArtifactNFOFile      ExternalArtifactKind = "nfo_file"
 )
 
+// IsRemuxArtifact сообщает, что вид артефакта относится к результатам переупаковки.
+// Единый критерий выборки для прикладного сервиса истории и инфраструктуры очистки.
+func IsRemuxArtifact(kind ExternalArtifactKind) bool {
+	switch kind {
+	case ArtifactRemuxEpisode, ArtifactRemuxPoster, ArtifactRemuxExtra:
+		return true
+	default:
+		return false
+	}
+}
+
 // ExternalArtifact описывает запись реестра внешнего файла диска, связанного с обработкой раздачи.
 type ExternalArtifact struct {
 	ContentType DownloadCategory

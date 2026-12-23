@@ -107,6 +107,7 @@ func TestRepositoryPublishesAndListsCompletedHistory(t *testing.T) {
 
 	entry, err := repo.GetCompleted(ctx, kinoKey)
 	require.NoError(t, err)
+	require.Equal(t, domain.HistoryReportVersion, entry.Fact.ReportVersion)
 	require.Equal(t, "Film", entry.Summary.Title)
 	require.Equal(t, kinoItems[0].Revision, entry.Summary.Revision)
 	require.Len(t, entry.Fact.Renames, 2)
@@ -160,6 +161,7 @@ func TestRepositoryFlatRenamePublicationReplacesArtifacts(t *testing.T) {
 
 	entry, err := repo.GetCompleted(ctx, key)
 	require.NoError(t, err)
+	require.Equal(t, domain.HistoryReportVersion, entry.Fact.ReportVersion)
 	require.Len(t, entry.Artifacts, 1)
 	require.Equal(t, domain.ArtifactIgnoreFile, entry.Artifacts[0].Kind)
 }
@@ -219,6 +221,10 @@ func TestRepositoryRemuxStagePublicationAndReset(t *testing.T) {
 	require.Len(t, items, 1)
 	require.Equal(t, domain.StrategyRemux, items[0].Strategy)
 	require.True(t, items[0].TagAssigned)
+
+	entry, err := repo.GetCompleted(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, domain.HistoryReportVersion, entry.Fact.ReportVersion)
 
 	// Повторная публикация того же ID невозможна.
 	_, err = repo.PublishRemuxCompletion(ctx, stageID, domain.RemuxTagAssigned)

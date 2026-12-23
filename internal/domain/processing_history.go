@@ -260,18 +260,19 @@ type HistoryPathEvidenceSet struct {
 // Внешние файлы хранятся в реестре external_files; здесь фиксируются
 // сводка, отчёт и зарегистрированные частные каталоги очистки.
 type EnrichmentFact struct {
-	Revision    HistoryRevision    `json:"revision"`
-	CompletedAt time.Time          `json:"completed_at"`
-	Category    string             `json:"category,omitempty"`
-	Tag         string             `json:"tag,omitempty"`
-	TagOutcome  RemuxTagOutcome    `json:"tag_outcome,omitempty"`
-	Steps       []string           `json:"steps,omitempty"`
-	SourcePath  string             `json:"source_path,omitempty"`
-	TargetPath  string             `json:"target_path,omitempty"`
-	Summary     HistorySummaryData `json:"summary"`
-	Renames     []HistoryRename    `json:"renames,omitempty"`
-	Files       []HistoryFactFile  `json:"files,omitempty"`
-	Scopes      []HistoryScope     `json:"scopes,omitempty"`
+	ReportVersion int                `json:"report_version"`
+	Revision      HistoryRevision    `json:"revision"`
+	CompletedAt   time.Time          `json:"completed_at"`
+	Category      string             `json:"category,omitempty"`
+	Tag           string             `json:"tag,omitempty"`
+	TagOutcome    RemuxTagOutcome    `json:"tag_outcome,omitempty"`
+	Steps         []string           `json:"steps,omitempty"`
+	SourcePath    string             `json:"source_path,omitempty"`
+	TargetPath    string             `json:"target_path,omitempty"`
+	Summary       HistorySummaryData `json:"summary"`
+	Renames       []HistoryRename    `json:"renames,omitempty"`
+	Files         []HistoryFactFile  `json:"files,omitempty"`
+	Scopes        []HistoryScope     `json:"scopes,omitempty"`
 }
 
 // HistoryReportVersion — текущая версия формата выгружаемого отчёта.
@@ -417,6 +418,7 @@ type HistoryTorrentView struct {
 // через errors.Is без импорта прикладного или инфраструктурного пакета.
 var (
 	ErrHistoryNotFound                 = errors.New("history entry not found")
+	ErrHistoryInvalidRequest           = errors.New("invalid history request")
 	ErrHistoryRevisionConflict         = errors.New("history revision conflict")
 	ErrHistoryActionNotAllowed         = errors.New("history action not allowed")
 	ErrHistoryReportCorrupted          = errors.New("history report corrupted")
