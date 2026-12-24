@@ -247,6 +247,7 @@ type AnimeAnalysisResult struct {
 	Warnings                  []string
 	Conflicts                 []string
 	HasIncompleteRemuxHistory bool
+	HasPreparedFinalization   bool
 	ReusableEpisodesCount     int
 	BuildEpisodesCount        int
 	Plan                      *AnimeEnrichmentPlan

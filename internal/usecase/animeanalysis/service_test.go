@@ -57,6 +57,8 @@ func (f *fakeTorrentReader) GetCategorySavePath(_ context.Context, category stri
 
 type fakeHistoryReader struct {
 	checkpoint *domain.AnimeRemuxCheckpoint
+	staged     *domain.RemuxCompletion
+	stageErr   error
 	err        error
 	calls      []string
 }
@@ -67,6 +69,14 @@ func (f *fakeHistoryReader) GetIncompleteRemux(_ context.Context, hash string) (
 		return nil, f.err
 	}
 	return f.checkpoint, nil
+}
+
+func (f *fakeHistoryReader) GetRemuxFinalization(_ context.Context, hash string) (*domain.RemuxCompletion, error) {
+	f.calls = append(f.calls, "GetRemuxFinalization:"+hash)
+	if f.stageErr != nil {
+		return nil, f.stageErr
+	}
+	return f.staged, nil
 }
 
 type fakeArtifactChecker struct {
@@ -1899,4 +1909,53 @@ func TestAnalyzeAnime_WarnsOnSupersededCompletedMKVs(t *testing.T) {
 	joined := strings.Join(renamedRes.Warnings, "\n")
 	require.Contains(t, joined, "Frieren - S01E01.mkv")
 	require.Contains(t, joined, "Frieren - S01E02.mkv")
+}
+
+func TestAnalyzeAnime_BlocksPlanWhenPreparedFinalizationExists(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	reader := &fakeTorrentReader{
+		download: TorrentDownload{
+			Hash:     "h-staged",
+			Name:     "Frieren TV-1",
+			Category: "ani-raw",
+			Progress: 1,
+		},
+		files: []TorrentFile{
+			{Name: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 5000},
+			{Name: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", Size: 1000},
+		},
+	}
+
+	history := &fakeHistoryReader{
+		staged: &domain.RemuxCompletion{
+			ID:          "stage-1",
+			TorrentHash: "h-staged",
+		},
+	}
+	svc := NewService(reader, history, nil, testAnimeParser(), Options{DefaultStrategy: domain.StrategyRemux}, nil)
+
+	res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-staged"})
+	require.NoError(t, err)
+	require.True(t, res.HasPreparedFinalization)
+	require.Equal(t, domain.AnimeAnalysisStateConflicts, res.State)
+	require.Nil(t, res.Plan)
+	require.Equal(t, 0, res.BuildEpisodesCount)
+	require.Contains(t, res.PlanUnavailableReason, "финализация переупаковки")
+	require.Contains(t, strings.Join(res.Warnings, "\n"), "подтверждение нового плана заблокировано")
+	require.NotEmpty(t, res.AllFiles)
+
+	// Снимок по-прежнему доступен для диагностики без секретов.
+	snap, err := svc.BuildAnimeSnapshot(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-staged"})
+	require.NoError(t, err)
+	require.Equal(t, "h-staged", snap.TorrentHash)
+	require.Contains(t, snap.PlanUnavailableReason, "финализация переупаковки")
+
+	// Если стадия повреждена (ErrHistoryRemuxStageConflict), план также блокируется.
+	corruptSvc := NewService(reader, &fakeHistoryReader{stageErr: domain.ErrHistoryRemuxStageConflict}, nil, testAnimeParser(), Options{}, nil)
+	corruptRes, err := corruptSvc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-staged"})
+	require.NoError(t, err)
+	require.True(t, corruptRes.HasPreparedFinalization)
+	require.Nil(t, corruptRes.Plan)
 }

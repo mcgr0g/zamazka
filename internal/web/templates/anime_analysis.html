@@ -121,6 +121,16 @@
       </section>
       {{- end}}
 
+      {{- if .HasPreparedFinalization}}
+      <section class="notification is-warning is-light mb-4" data-state="prepared-finalization" role="status">
+        <p class="has-text-weight-semibold">Ожидает финализации переупаковки</p>
+        <p class="is-size-7 mt-1">Для этой загрузки уже подготовлена финализация переупаковки — подтверждение нового плана и пробный запуск заблокированы до её завершения или сброса.</p>
+        <div class="buttons mt-3">
+          <a class="button is-warning is-small" href="{{.BackURL}}">Перейти в «Загрузки → Аниме»</a>
+        </div>
+      </section>
+      {{- end}}
+
       <section class="box mb-4">
         <h2 class="title is-5 mb-3">План обогащения</h2>
         {{- if or .PlanTitle .PlanSeasonCode}}

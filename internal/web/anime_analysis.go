@@ -116,6 +116,7 @@ type animeAnalysisViewData struct {
 	AllFiles                   []animeFileView
 	Placeholders               []animePlaceholderView
 	HasIncompleteRemuxHistory  bool
+	HasPreparedFinalization    bool
 	ReusableEpisodesCount      int
 	BuildEpisodesCount         int
 	HasPlan                    bool
@@ -494,6 +495,7 @@ func (h *appHandler) buildAnimeAnalysisViewData(res *domain.AnimeAnalysisResult,
 		AllFiles:                  allFiles,
 		Placeholders:              defaultAnimePlaceholders(),
 		HasIncompleteRemuxHistory: res.HasIncompleteRemuxHistory,
+		HasPreparedFinalization:   res.HasPreparedFinalization,
 		ReusableEpisodesCount:     res.ReusableEpisodesCount,
 		BuildEpisodesCount:        res.BuildEpisodesCount,
 		PlanTitle:                 res.Title,

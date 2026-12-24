@@ -1553,3 +1553,48 @@ func TestAnimeAnalysis_LargePlanMultipartAndFormLimit(t *testing.T) {
 		require.Contains(t, overRec.Body.String(), "16 МиБ", endpoint)
 	}
 }
+
+func TestAnimeAnalysis_PreparedFinalizationBlocksApply(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeAnimeAnalysisService{
+		analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+			return domain.AnimeAnalysisResult{
+				State:                   domain.AnimeAnalysisStateConflicts,
+				TorrentHash:             req.TorrentHash,
+				TorrentName:             "Frieren TV-1",
+				Category:                "ani-raw",
+				Title:                   "Frieren",
+				SeasonCode:              "S01",
+				EditablePattern:         "%* S%s ep.%e%*",
+				HasPreparedFinalization: true,
+				Warnings: []string{
+					"Для этой загрузки уже подготовлена финализация переупаковки — подтверждение нового плана заблокировано.",
+				},
+				Plan:                  nil,
+				PlanUnavailableReason: "Для этой загрузки уже подготовлена финализация переупаковки. Подтверждение нового плана заблокировано — перейдите в «Загрузки → Аниме», чтобы завершить или повторить финализацию.",
+				AllFiles: []domain.AnimeFileEntry{
+					{Path: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 5000, Role: domain.AnimeFileRoleMain, RoleReason: "Основной видеофайл"},
+				},
+			}, nil
+		},
+	}
+
+	h := newAnimeTestHandler(t, svc, nil)
+
+	// Прямой GET /analysis?type=anime&hash=H показывает предупреждение, скрывает форму подтверждения и оставляет ссылку в Загрузки.
+	getReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=anime&hash=h-staged", http.NoBody)
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	require.Equal(t, http.StatusOK, getRec.Code)
+
+	doc, err := goquery.NewDocumentFromReader(getRec.Body)
+	require.NoError(t, err)
+	banner := doc.Find(`[data-state="prepared-finalization"]`)
+	require.Equal(t, 1, banner.Length())
+	require.Contains(t, banner.Text(), "Ожидает финализации переупаковки")
+	require.Equal(t, "/zamazka/downloads?type=anime", banner.Find("a").AttrOr("href", ""))
+	require.Equal(t, 0, doc.Find(`form[action="/zamazka/analysis/apply"]`).Length())
+	require.Contains(t, doc.Text(), "Подтверждение нового плана заблокировано")
+	require.Equal(t, "/zamazka/analysis/snapshot?type=anime&hash=h-staged", doc.Find(`a[href*="/zamazka/analysis/snapshot"]`).AttrOr("href", ""))
+}

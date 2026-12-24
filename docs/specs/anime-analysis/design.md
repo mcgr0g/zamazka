@@ -422,7 +422,7 @@ type Options struct {
 - `analysis_dispatch.go` маршрутизирует `CategoryKino`, `CategorySerial` и `CategoryAnime` в `handleAnalysisPost`, `handleAnalysisSnapshotGet` и `handleAnalysisApplyPost` с лимитом тела формы `16 МиБ` (возвращая `413 Payload Too Large` при превышении) и поддержкой `multipart/form-data` и `application/x-www-form-urlencoded`, сохраняя fallback `type == ""` → `kino` для совместимости с формой фильма.
 - Экран `anime_analysis.html` следует [screen-map.md](../../design/screen-map.md) и макету [anime-analysis.html](../../design/mockups/anime-analysis.html):
   - Вложенная шапка (`‹ Назад` → `/downloads?type=anime`, заголовок `Анализ аниме`, без нижнего меню).
-  - Карточка статуса (`Получится` / `Нестыковки` / `Не распознано`) с именем раздачи, предупреждениями и нестыковками.
+  - Карточка статуса (`Получится` / `Нестыковки` / `Не распознано`) с именем раздачи, предупреждениями и нестыковками, а при `HasPreparedFinalization` — явный предупреждающий баннер «Ожидает финализации переупаковки» с переходом в «Загрузки → Аниме» и блокировкой формирования/подтверждения плана (`HasPlan == false`).
   - Единый блок «План обогащения»: название и сезон, категория, стратегия по умолчанию (`flat_rename` / `remux`), постер и число `extra`, диапазон итоговых имён Jellyfin без префиксов `1-й:`/`Последний:`, сводка переиспользования MKV при сбойной переупаковке, форма подтверждения (`enctype="multipart/form-data"`, при активном `plan_json` — без дублирующих скрытых полей групп/ролей/паттерна), кнопки «Пробный запуск (DryRun)» и «Применить» / «Применить частичную сборку» (когда план сформирован), раскрываемый полный состав эпизодов (с пометкой переиспользования/пересборки), `extra`, шрифтов и файлов.
   - Блок «Аниме-группы озвучки и субтитров» внутри основной формы `POST /analysis`: для каждой группы чекбокс включения, числовое поле приоритета порядка и покрытие (`11 из 11`, отсутствующие серии).
   - Блок «Нестыковки»: спорные эпизоды с выбором роли каждого видео (`Основной`, `В extra`, `Пропустить`), пропуски эпизодов, выпадающие дорожки без видео и нераспознанные медиафайлы.
@@ -579,6 +579,7 @@ type AnimeEnrichmentPlan struct {
 	RangeSummary              string
 	PartialAssembly           bool
 	HasIncompleteRemuxHistory bool
+	HasPreparedFinalization   bool
 	ReusableEpisodesCount     int
 	BuildEpisodesCount        int
 	PosterFile                string
@@ -666,6 +667,7 @@ type AnimeAnalysisResult struct {
 	Warnings                  []string
 	Conflicts                 []string
 	HasIncompleteRemuxHistory bool
+	HasPreparedFinalization   bool
 	ReusableEpisodesCount     int
 	BuildEpisodesCount        int
 	Plan                      *AnimeEnrichmentPlan

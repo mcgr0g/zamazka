@@ -49,6 +49,7 @@ type TorrentReader interface {
 // RemuxHistoryReader задаёт read-only чтение контрольной точки сбойной или незавершённой переупаковки.
 type RemuxHistoryReader interface {
 	GetIncompleteRemux(ctx context.Context, hash string) (*domain.AnimeRemuxCheckpoint, error)
+	GetRemuxFinalization(ctx context.Context, hash string) (*domain.RemuxCompletion, error)
 }
 
 // RemuxArtifactChecker задаёт read-only проверку доступности целевого каталога и целостности готового MKV-файла на диске.
@@ -138,6 +139,7 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 	editablePattern := resolveEditablePattern(&req, &outcome, s.parser.DefaultAnimePattern())
 
 	result := initAnimeResult(&dl, len(files), totalSize, s.opts.DefaultStrategy, &classified, &outcome, editablePattern)
+	s.applyPreparedFinalizationState(ctx, dl.Hash, &result)
 	extraVideoEntries, extraTrackEntries := buildExtraEntries(s.parser, &classified, sizeByPath)
 	fontEntries := buildSimpleEntries(classified.FontFiles, sizeByPath, domain.AnimeFileRoleFont, "Файл шрифта субтитров")
 	nonMediaEntries := buildSimpleEntries(classified.NonMediaFiles, sizeByPath, domain.AnimeFileRoleIgnoredNonMedia, "Немедийный файл (игнорируется)")
@@ -153,6 +155,9 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 
 	if len(classified.VideoFiles) == 0 || len(outcome.MatchedVideos) == 0 {
 		populateUnrecognizedResult(&result, &req, &classified, &outcome, unrecEntries, allParserExtraEntries, posterEntries, fontEntries, nonMediaEntries)
+		if result.HasPreparedFinalization {
+			result.PlanUnavailableReason = preparedFinalizationPlanReason
+		}
 		return result, nil
 	}
 
@@ -249,14 +254,7 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 		hasEpisodeConflict:   hasEpisodeConflict,
 		skippedEpisodesCount: skippedEpisodesCount,
 	})
-	if plan != nil {
-		plan.Snapshot = s.buildInputSnapshot(dl.Hash, result.AllFiles)
-	}
-	result.Plan = plan
-	result.PlanUnavailableReason = unavailableReason
-	if plan != nil {
-		result.BuildEpisodesCount = plan.BuildEpisodesCount
-	}
+	s.assignAnimeResultPlan(dl.Hash, &result, plan, unavailableReason)
 
 	s.applyRemuxReuseStatus(ctx, dl.Hash, &result)
 
@@ -1295,6 +1293,56 @@ func buildSingleEpisodePlan(
 		ReuseReady:       false,
 		BuildFingerprint: fingerprint,
 	}, true
+}
+
+const preparedFinalizationPlanReason = "Для этой загрузки уже подготовлена финализация переупаковки. Подтверждение нового плана заблокировано — перейдите в «Загрузки → Аниме», чтобы завершить или повторить финализацию."
+
+func (s *Service) applyPreparedFinalizationState(ctx context.Context, hash string, result *domain.AnimeAnalysisResult) {
+	hasPrepared, preparedWarn := s.checkPreparedRemuxFinalization(ctx, hash)
+	if hasPrepared {
+		result.HasPreparedFinalization = true
+	}
+	if preparedWarn != "" {
+		result.Warnings = append(result.Warnings, preparedWarn)
+	}
+}
+
+func (s *Service) assignAnimeResultPlan(
+	hash string,
+	result *domain.AnimeAnalysisResult,
+	plan *domain.AnimeEnrichmentPlan,
+	unavailableReason string,
+) {
+	if result.HasPreparedFinalization {
+		result.Plan = nil
+		result.BuildEpisodesCount = 0
+		result.PlanUnavailableReason = preparedFinalizationPlanReason
+		return
+	}
+	if plan != nil {
+		plan.Snapshot = s.buildInputSnapshot(hash, result.AllFiles)
+		result.BuildEpisodesCount = plan.BuildEpisodesCount
+	}
+	result.Plan = plan
+	result.PlanUnavailableReason = unavailableReason
+}
+
+func (s *Service) checkPreparedRemuxFinalization(ctx context.Context, hash string) (hasPrepared bool, warning string) {
+	if s.history == nil {
+		return false, ""
+	}
+	staged, err := s.history.GetRemuxFinalization(ctx, hash)
+	if err != nil {
+		if errors.Is(err, domain.ErrHistoryRemuxStageConflict) {
+			return true, "Для этой загрузки уже подготовлена финализация переупаковки — подтверждение нового плана заблокировано."
+		}
+		s.log.WarnContext(ctx, "failed to check prepared remux finalization", "hash", hash, "error", err)
+		return false, "Не удалось проверить наличие подготовленной финализации переупаковки — подтверждение может быть отклонено при конфликте стадии."
+	}
+	if staged != nil {
+		return true, "Для этой загрузки уже подготовлена финализация переупаковки — подтверждение нового плана заблокировано."
+	}
+	return false, ""
 }
 
 func (s *Service) applyRemuxReuseStatus(ctx context.Context, hash string, result *domain.AnimeAnalysisResult) {
