@@ -397,6 +397,12 @@ func TestAnimeProcessingWeb_RetryPostSuccessAndErrors(t *testing.T) {
 				useRetry:   true,
 			},
 			{
+				name:       "409 target path conflict",
+				err:        domain.ErrAnimeProcTargetPathConflict,
+				wantStatus: http.StatusConflict,
+				wantSubstr: "уже занят",
+			},
+			{
 				name:       "409 remux finalization stage conflict",
 				err:        domain.ErrHistoryRemuxStageConflict,
 				wantStatus: http.StatusConflict,

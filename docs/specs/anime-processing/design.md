@@ -311,10 +311,14 @@ sequenceDiagram
 | Requirements | 1.1–7.4 |
 
 **Responsibilities & Constraints**
-- Владеет жизненным циклом фоновых задач `remux`: карта активных хешей `active map[string]context.CancelFunc`, `sync.WaitGroup` для безопасного ожидания завершения при остановке сервера и привязка к фоновому контексту приложения `bgCtx`.
-- Гарантирует отсутствие повторного запуска поверх активной задачи по тому же `TorrentHash` (`ErrAnimeProcAlreadyActive`).
-- Для `remux` проверяет: (1) доступность загрузки и непустой `SavePath`, (2) непустой `SavePath` целевой категории `EnrichedCategory` в qBittorrent, (3) несовпадение и невложенность целевого каталога в исходный, (4) доступность `mkvmerge`, (5) переиспользование готовых MKV и достаточность свободного места/inode для оставшихся эпизодов.
-- При переходе от неудачного `remux` к стратегии `flat_rename` очищает устаревшие чекпоинты `anime_remux_episodes` и заменяет записи `external_files` через `ReplaceExternalArtifacts` после успешного завершения `flat_rename`; аналогично при успешном завершении `remux` вызывает `ReplaceExternalArtifacts` с актуальным набором собранных MKV, постера и `extra`, исключая накопление устаревших путей после пересборок с новым названием или сезоном.
+- Владеет жизненным циклом фоновых задач `remux`: карта активных хешей `active map[string]context.CancelFunc`, карта зарезервированных нормализованных выходных путей `reservedPaths map[string]string` (освобождается по завершении, отмене или ошибке запуска), `sync.WaitGroup` для безопасного ожидания завершения при остановке сервера и привязка к фоновому контексту приложения `bgCtx`.
+- Гарантирует отсутствие повторного запуска поверх активной задачи по тому же `TorrentHash` (`ErrAnimeProcAlreadyActive`), а также отсутствие одновременной или отложенной перезаписи/присвоения целевых файлов разных загрузок (`hash1 != hash2`) в общем каталоге сезона:
+  - использует общие чистые доменные функции `domain.BuildEpisodeFingerprint`, `domain.SanitizeAnimePathComponent`, `domain.BuildAnimeRemuxTargetDir`, `domain.ResolveAnimeRemuxEpisodeTargetName` и `RemuxArtifactChecker.CheckDir`/`CheckMKV`;
+  - сверяет принадлежность эпизодов и `extra` по активным резервациям в памяти процесса, чекпоинтам `anime_remux_episodes`, реестру `external_files` (`ListExternalArtifacts`, `ListAnimeTargetPathOwners`) и наличию файлов на диске; при конфликте путей эпизодов или `extra` с другой загрузкой либо неопознанным файлом отклоняет запуск с `ErrAnimeProcTargetPathConflict` (`409 Conflict`);
+  - для общего постера сезона (`poster.<ext>`) при занятости или наличии на диске постера, не принадлежащего текущей загрузке, пропускает копирование с предупреждением (`Warnings`, шаг в факте истории), сохраняет существующий постер и не записывает его в `external_files` текущей загрузки;
+  - при `retry` сверяет уже зарегистрированные для текущей загрузки в `external_files` постер и `extra` (исходный и целевой пути, размер и признаки объекта на диске) и исключает пригодные материалы из повторного копирования и расчёта места/inode, сохраняя их в итоговом реестре.
+- Для `remux` проверяет: (1) доступность загрузки и непустой `SavePath`, (2) непустой `SavePath` целевой категории `EnrichedCategory` в qBittorrent, (3) несовпадение и невложенность целевого каталога в исходный, (4) доступность `mkvmerge`, (5) переиспользование готовых MKV, постера и `extra`, отсутствие конфликтов путей и достаточность свободного места/inode для оставшихся элементов.
+- При переходе от неудачного `remux` к стратегии `flat_rename` очищает устаревшие чекпоинты `anime_remux_episodes` и заменяет записи `external_files` через `ReplaceExternalArtifacts` после успешного завершения `flat_rename`; аналогично при успешном завершении `remux` вызывает `ReplaceExternalArtifacts` с актуальным набором собранных/переиспользованных MKV, собственного постера и `extra`, исключая накопление устаревших путей после пересборок с новым названием или сезоном.
 
 **Dependencies**
 - Inbound: `internal/web` — вызов `ProcessAnime` и `RetryAnimeRemux` (P0).
@@ -355,6 +359,8 @@ type HistoryStore interface {
 	DeleteRemuxEpisodes(ctx context.Context, hash string) error
 	UpsertExternalArtifact(ctx context.Context, artifact domain.ExternalArtifact) error
 	ReplaceExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string, artifacts []domain.ExternalArtifact) error
+	ListExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string) ([]domain.ExternalArtifact, error)
+	ListAnimeTargetPathOwners(ctx context.Context, excludeHash string) (map[string]string, error)
 	RecoverStaleAnimeProcessing(ctx context.Context) (int64, error)
 }
 
@@ -379,6 +385,7 @@ type RemuxRunner interface {
 }
 
 type RemuxArtifactChecker interface {
+	CheckDir(ctx context.Context, path string) error
 	CheckMKV(ctx context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error)
 }
 
@@ -401,7 +408,7 @@ type Options struct {
 - Trigger: `ProcessAnime` (не `DryRun`, стратегия `remux`) или `RetryAnimeRemux`.
 - Input / validation: сохранённый/подтверждённый `AnimeEnrichmentPlan`, актуальные пути qBittorrent, доступность `mkvmerge`, свободное место и inode.
 - Output / destination: MKV-файлы `{Title} - SXXEXX.mkv`, `poster<ext>` и `extras/*` в `<CategorySavePath>/<Title>/Season <XX>/`, контрольные точки в `anime_remux_episodes`, артефакты в `external_files`, тег `RemuxTag` в qBittorrent.
-- Idempotency & recovery: повторный запуск проверяет `BuildFingerprint`, целевой путь и `CheckMKV`, пропускает целые неизменившиеся эпизоды, пересобирает только недостающие/изменившиеся, а при старте приложения зависшие `processing` переводятся в `failed`.
+- Idempotency & recovery: повторный запуск проверяет `domain.BuildEpisodeFingerprint`, актуальный целевой путь, `CheckDir`/`CheckMKV` и принадлежность в `external_files`, пропускает целые неизменившиеся эпизоды и пригодные уже скопированные постер и `extra`, пересобирает только недостающие/изменившиеся, не перезаписывает файлы других загрузок (пропуская общий занятый постер с предупреждением) и собирает MKV через уникальные временные файлы, а при старте приложения зависшие `processing` переводятся в `failed`.
 
 ### Infrastructure Layer
 

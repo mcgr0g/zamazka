@@ -28,7 +28,7 @@
    - каноническому относительному пути основного видео (`NormalizeSnapshotPath`);
    - упорядоченному срезу выбранных дорожек в точном порядке передачи в `mkvmerge` — для каждой дорожки фиксируются тип (`Kind`), канонический путь (`NormalizeSnapshotPath`), фактическая языковая метка ISO 639-2 (`NormalizeRemuxTrackLanguage`: `rus`, `eng`, `jpn`, 3-буквенный код или `und`) и очищенное имя группы (`Group`);
    - лексикографически отсортированным каноническим путям шрифтов (`FontFiles`).
-2. **Расчётный целевой путь**: `SanitizeAnimePathComponent`, `AnimeSeasonFolderName`, `BuildAnimeRemuxTargetDir`, `ResolveAnimeRemuxEpisodeTargetName` и `BuildAnimeRemuxEpisodeTargetPath` определяют единое правило построения пути `<categorySavePath>/<SanitizedTitle>/Season XX/<TargetName.mkv>`.
+2. **Расчётный целевой путь**: `SanitizeAnimePathComponent`, `AnimeSeasonFolderName`, `BuildAnimeRemuxTargetDir`, `ResolveAnimeRemuxEpisodeTargetName` и `BuildAnimeRemuxEpisodeTargetPath` определяют единое правило построения пути `<categorySavePath>/<SanitizedTitle>/Season XX/<TargetName.mkv>` как для анализа (`animeanalysis`), так и для исполнения переупаковки (`animeprocessing`).
 3. **Сверка переиспользования MKV при анализе**: проверка готового MKV выполняется по текущему расчётному пути на основе актуального пути сохранения целевой категории из qBittorrent (а не только по прежнему пути из контрольной точки). Недоступность пути категории или каталога на диске отделяется от отсутствия или повреждения файла: при ошибке чтения каталога/категории пропуск сборки не обещается, файлы не объявляются повреждёнными, а пользователю выводится нейтральное предупреждение без блокировки редактирования и подтверждения плана.
 
 ## Legacy-расхождение

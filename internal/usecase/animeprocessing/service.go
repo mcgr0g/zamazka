@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -39,9 +40,10 @@ type Service struct {
 	moveWaitTimeout  time.Duration
 	movePollInterval time.Duration
 
-	mu     sync.Mutex
-	active map[string]context.CancelFunc
-	wg     sync.WaitGroup
+	mu            sync.Mutex
+	active        map[string]context.CancelFunc
+	reservedPaths map[string]string
+	wg            sync.WaitGroup
 }
 
 // NewService создаёт прикладной сервис обработки сложных аниме-загрузок.
@@ -83,6 +85,7 @@ func NewService(
 		moveWaitTimeout:  defaultMoveWaitTimeout,
 		movePollInterval: defaultMovePollInterval,
 		active:           make(map[string]context.CancelFunc),
+		reservedPaths:    make(map[string]string),
 	}
 }
 
@@ -149,7 +152,7 @@ func (s *Service) recoverStageWithLock(ctx context.Context, stage *domain.RemuxC
 	}
 	defer release()
 
-	_, cancel, ok := s.tryAcquireActive(stage.TorrentHash)
+	cancel, ok := s.tryAcquireActive(stage.TorrentHash)
 	if !ok {
 		return false, nil
 	}
@@ -330,24 +333,150 @@ func (s *Service) isActive(hash string) bool {
 	return ok
 }
 
-func (s *Service) tryAcquireActive(hash string) (context.Context, context.CancelFunc, bool) {
+func (s *Service) tryAcquireActive(hash string) (context.CancelFunc, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active == nil {
 		s.active = make(map[string]context.CancelFunc)
 	}
 	if _, exists := s.active[hash]; exists {
-		return nil, nil, false
+		return nil, false
 	}
-	jobCtx, cancel := context.WithCancel(s.bgCtx)
+	_, cancel := context.WithCancel(s.bgCtx)
 	s.active[hash] = cancel
-	return jobCtx, cancel, true
+	return cancel, true
 }
 
 func (s *Service) releaseActive(hash string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.active, hash)
+	for pathKey, owner := range s.reservedPaths {
+		if owner == hash {
+			delete(s.reservedPaths, pathKey)
+		}
+	}
+}
+
+func (s *Service) reservedOwner(targetPath, excludeHash string) string {
+	key := normalizeTargetPathKey(targetPath)
+	if key == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	owner := s.reservedPaths[key]
+	if owner == "" || owner == excludeHash {
+		return ""
+	}
+	return owner
+}
+
+func (s *Service) reservedPosterInDir(targetDir, excludeHash string) string {
+	dirKey := normalizeTargetPathKey(targetDir)
+	if dirKey == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for pathKey, owner := range s.reservedPaths {
+		if owner == "" || owner == excludeHash {
+			continue
+		}
+		if filepath.Dir(pathKey) == dirKey && isSeasonPosterFileName(filepath.Base(pathKey)) {
+			return owner
+		}
+	}
+	return ""
+}
+
+func (s *Service) tryAcquireRemuxJob(
+	hash string,
+	built *remuxBuildPlan,
+) (jobCtx context.Context, cancel context.CancelFunc, posterWarning string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.active == nil {
+		s.active = make(map[string]context.CancelFunc)
+	}
+	if s.reservedPaths == nil {
+		s.reservedPaths = make(map[string]string)
+	}
+	if _, exists := s.active[hash]; exists {
+		return nil, nil, "", domain.ErrAnimeProcAlreadyActive
+	}
+
+	toReserve, err := s.collectEpisodeAndExtraReservationsLocked(hash, built)
+	if err != nil {
+		return nil, nil, "", err
+	}
+
+	if built.poster != nil && !built.poster.SkipCopy {
+		posterKey, warn := s.checkPosterReservationLocked(hash, built)
+		if warn != "" {
+			posterWarning = warn
+		} else if posterKey != "" {
+			toReserve = append(toReserve, posterKey)
+		}
+	}
+
+	for _, key := range toReserve {
+		if key != "" {
+			s.reservedPaths[key] = hash
+		}
+	}
+
+	jobCtx, cancel = context.WithCancel(s.bgCtx)
+	s.active[hash] = cancel
+	return jobCtx, cancel, posterWarning, nil
+}
+
+func (s *Service) collectEpisodeAndExtraReservationsLocked(hash string, built *remuxBuildPlan) ([]string, error) {
+	toReserve := make([]string, 0, len(built.episodes)+len(built.extras)+1)
+	for i := range built.episodes {
+		key := normalizeTargetPathKey(built.episodes[i].TargetFilePath)
+		if owner := s.reservedPaths[key]; owner != "" && owner != hash {
+			return nil, fmt.Errorf("%w: episode path %q is actively reserved by %s", domain.ErrAnimeProcTargetPathConflict, built.episodes[i].TargetFilePath, owner)
+		}
+		toReserve = append(toReserve, key)
+	}
+	for i := range built.extras {
+		key := normalizeTargetPathKey(built.extras[i].targetAbs)
+		if owner := s.reservedPaths[key]; owner != "" && owner != hash {
+			return nil, fmt.Errorf("%w: extra path %q is actively reserved by %s", domain.ErrAnimeProcTargetPathConflict, built.extras[i].targetAbs, owner)
+		}
+		toReserve = append(toReserve, key)
+	}
+	return toReserve, nil
+}
+
+func (s *Service) checkPosterReservationLocked(hash string, built *remuxBuildPlan) (posterKey, warning string) {
+	posterKey = normalizeTargetPathKey(built.poster.targetAbs)
+	posterDirKey := filepath.Dir(posterKey)
+	posterConflict := s.reservedPaths[posterKey]
+	if posterConflict == hash {
+		posterConflict = ""
+	}
+	if posterConflict == "" {
+		for pathKey, owner := range s.reservedPaths {
+			if owner != "" && owner != hash && filepath.Dir(pathKey) == posterDirKey && isSeasonPosterFileName(filepath.Base(pathKey)) {
+				posterConflict = owner
+				break
+			}
+		}
+	}
+	if posterConflict != "" {
+		built.poster.SkipCopy = true
+		built.poster.ReuseReady = false
+		built.poster.SharedNotice = fmt.Sprintf(
+			"Постер сезона %q уже занят другой активной сборкой — копирование постера пропущено.",
+			built.poster.targetAbs,
+		)
+		removeOpKind(&built.ops, opKindPoster)
+		return "", built.poster.SharedNotice
+	}
+	return posterKey, ""
 }
 
 // ProcessAnime запускает обработку подтверждённого плана сложной аниме-загрузки.
@@ -446,7 +575,7 @@ func validateProcessPlan(plan *domain.AnimeEnrichmentPlan) error {
 	if strings.TrimSpace(plan.Title) == "" {
 		return fmt.Errorf("%w: anime title is required", domain.ErrApplyInvalidPlan)
 	}
-	if sanitizePathComponent(plan.Title) == "" {
+	if domain.SanitizeAnimePathComponent(plan.Title) == "" {
 		return fmt.Errorf("%w: anime title is invalid", domain.ErrApplyInvalidPlan)
 	}
 	if strings.TrimSpace(plan.SeasonCode) == "" {

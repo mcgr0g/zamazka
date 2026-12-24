@@ -305,15 +305,15 @@ func TestRemuxPlanEpisode_PassesTrackMetadataFontsAndConvertedSubtitles(t *testi
 	require.NoError(t, err)
 
 	expectedFinal := filepath.Join(targetDir, "Frieren - S01E01.mkv")
-	expectedTmp := expectedFinal + ".tmp"
 	require.Equal(t, expectedFinal, out.FinalPath)
 	require.Equal(t, int64(len([]byte{0x1a, 0x45, 0xdf, 0xa3})+len("remuxed-mkv")), out.FileSize)
 
-	// Итоговый файл существует, временный удалён.
+	// Итоговый файл существует, временные *.tmp удалены.
 	finalBytes := mustReadTestFile(t, expectedFinal)
 	require.Equal(t, append([]byte{0x1a, 0x45, 0xdf, 0xa3}, []byte("remuxed-mkv")...), finalBytes)
-	_, tmpErr := os.Stat(expectedTmp)
-	require.ErrorIs(t, tmpErr, os.ErrNotExist)
+	leftoverTmps, globErr := filepath.Glob(filepath.Join(targetDir, "*.tmp"))
+	require.NoError(t, globErr)
+	require.Empty(t, leftoverTmps)
 
 	// Проверяем перекодированные субтитры во временном каталоге и неизменность исходников.
 	convertedSubPath := filepath.Join(tempSubDir, "SHIZA+2", "01.ass")
@@ -330,8 +330,15 @@ func TestRemuxPlanEpisode_PassesTrackMetadataFontsAndConvertedSubtitles(t *testi
 
 	argsRaw := mustReadTestFile(t, argsFile)
 	gotArgs := strings.Split(strings.TrimSuffix(string(argsRaw), "\n"), "\n")
+	require.GreaterOrEqual(t, len(gotArgs), 2)
+	require.Equal(t, "-o", gotArgs[0])
+	actualTmp := gotArgs[1]
+	require.NotEqual(t, expectedFinal+".tmp", actualTmp)
+	matchedTmp, matchErr := filepath.Match(filepath.Join(targetDir, "Frieren - S01E01.mkv.*.tmp"), actualTmp)
+	require.NoError(t, matchErr)
+	require.True(t, matchedTmp, "unexpected temp output path %q", actualTmp)
 	wantArgs := []string{
-		"-o", expectedTmp,
+		"-o", actualTmp,
 		filepath.Join(sourceDir, videoRel),
 		"--language", "0:rus",
 		"--track-name", "0:AniDUB",
@@ -378,8 +385,9 @@ func TestRemuxPlanEpisode_ExitCode1WarningHandling(t *testing.T) {
 		require.Equal(t, filepath.Join(targetDir, "Show - S01E01.mkv"), out.FinalPath)
 		require.Equal(t, int64(6), out.FileSize)
 		require.Contains(t, logBuf.String(), "level=WARN")
-		_, tmpErr := os.Stat(out.FinalPath + ".tmp")
-		require.ErrorIs(t, tmpErr, os.ErrNotExist)
+		leftoverTmps, globErr := filepath.Glob(filepath.Join(targetDir, "*.tmp"))
+		require.NoError(t, globErr)
+		require.Empty(t, leftoverTmps)
 	})
 
 	for _, tc := range []struct {

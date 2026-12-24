@@ -627,7 +627,7 @@ func collectFlatRenameCandidates(plan *domain.AnimeEnrichmentPlan, commonRoot st
 		if extraSrc == "" {
 			continue
 		}
-		baseName := sanitizePathComponent(path.Base(extraSrc))
+		baseName := domain.SanitizeAnimePathComponent(path.Base(extraSrc))
 		if baseName == "" {
 			baseName = "extra" + normalizedSourceExt(extraSrc)
 		}

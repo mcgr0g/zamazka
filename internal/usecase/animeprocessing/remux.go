@@ -2,9 +2,6 @@ package animeprocessing
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,9 +35,12 @@ type remuxPlannedEpisode struct {
 }
 
 type remuxAssetPlan struct {
-	sourceRel string
-	sourceAbs string
-	targetAbs string
+	sourceRel    string
+	sourceAbs    string
+	targetAbs    string
+	ReuseReady   bool
+	SkipCopy     bool
+	SharedNotice string
 }
 
 type remuxBuildPlan struct {
@@ -53,18 +53,19 @@ type remuxBuildPlan struct {
 }
 
 type remuxJob struct {
-	hash           string
-	title          string
-	seasonCode     string
-	sourceCategory string
-	sourceDir      string
-	mediaRoot      string
-	targetDir      string
-	remuxTag       string
-	episodes       []remuxPlannedEpisode
-	fontFiles      []string
-	poster         *remuxAssetPlan
-	extras         []remuxAssetPlan
+	hash              string
+	title             string
+	seasonCode        string
+	sourceCategory    string
+	sourceDir         string
+	mediaRoot         string
+	targetDir         string
+	remuxTag          string
+	episodes          []remuxPlannedEpisode
+	fontFiles         []string
+	poster            *remuxAssetPlan
+	skippedPosterPath string
+	extras            []remuxAssetPlan
 }
 
 func (s *Service) startRemux(
@@ -76,18 +77,8 @@ func (s *Service) startRemux(
 ) (domain.AnimeProcessResult, error) {
 	hash := strings.TrimSpace(plan.TorrentHash)
 	if !dryRun {
-		if s.isActive(hash) {
-			return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
-		}
-		if err := s.validateRemuxDependencies(); err != nil {
+		if err := s.validateRemuxStartPreconditions(ctx, hash); err != nil {
 			return domain.AnimeProcessResult{}, err
-		}
-		staged, stageErr := s.history.GetRemuxFinalization(ctx, hash)
-		if stageErr != nil {
-			return domain.AnimeProcessResult{}, fmt.Errorf("check existing remux finalization: %w", stageErr)
-		}
-		if staged != nil {
-			return domain.AnimeProcessResult{}, fmt.Errorf("%w: anime %s has prepared finalization", domain.ErrHistoryRemuxStageConflict, hash)
 		}
 	}
 
@@ -107,7 +98,11 @@ func (s *Service) startRemux(
 		}
 	}
 
-	s.evaluateRemuxReuse(ctx, hash, &builtPlan)
+	checkpoint := s.evaluateRemuxReuse(ctx, hash, mediaRoot, &builtPlan)
+	assetWarnings, conflictErr := s.prepareRemuxOwnershipAndAssets(ctx, hash, targetDir, checkpoint, &builtPlan)
+	if conflictErr != nil {
+		return domain.AnimeProcessResult{}, conflictErr
+	}
 
 	result := domain.AnimeProcessResult{
 		TorrentHash:         hash,
@@ -122,6 +117,7 @@ func (s *Service) startRemux(
 		ReusedEpisodesCount: builtPlan.reusedCount,
 		BuildEpisodesCount:  builtPlan.buildCount,
 		Operations:          builtPlan.ops,
+		Warnings:            assetWarnings,
 	}
 
 	if dryRun {
@@ -133,9 +129,36 @@ func (s *Service) startRemux(
 		return domain.AnimeProcessResult{}, err
 	}
 
-	jobCtx, cancel, ok := s.tryAcquireActive(hash)
-	if !ok {
-		return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
+	return s.launchRemuxBackgroundJob(ctx, dl, plan, mediaRoot, targetDir, release, &builtPlan, &result)
+}
+
+func (s *Service) validateRemuxStartPreconditions(ctx context.Context, hash string) error {
+	if s.isActive(hash) {
+		return domain.ErrAnimeProcAlreadyActive
+	}
+	if err := s.validateRemuxDependencies(); err != nil {
+		return err
+	}
+	return s.ensureNoPreparedRemuxStage(ctx, hash)
+}
+
+func (s *Service) launchRemuxBackgroundJob(
+	ctx context.Context,
+	dl *TorrentDownload,
+	plan *domain.AnimeEnrichmentPlan,
+	mediaRoot, targetDir string,
+	release func(),
+	builtPlan *remuxBuildPlan,
+	result *domain.AnimeProcessResult,
+) (domain.AnimeProcessResult, error) {
+	hash := strings.TrimSpace(plan.TorrentHash)
+	jobCtx, cancel, dynPosterWarn, acqErr := s.tryAcquireRemuxJob(hash, builtPlan)
+	if acqErr != nil {
+		return domain.AnimeProcessResult{}, acqErr
+	}
+	if dynPosterWarn != "" {
+		result.Warnings = append(result.Warnings, dynPosterWarn)
+		result.Operations = builtPlan.ops
 	}
 
 	if stagedErr := s.ensureNoPreparedRemuxStage(ctx, hash); stagedErr != nil {
@@ -150,12 +173,12 @@ func (s *Service) startRemux(
 		return domain.AnimeProcessResult{}, err
 	}
 
-	job := newRemuxJob(hash, dl.Category, dl.SavePath, mediaRoot, targetDir, s.opts.RemuxTag, plan, &builtPlan)
+	job := newRemuxJob(hash, dl.Category, dl.SavePath, mediaRoot, targetDir, s.opts.RemuxTag, plan, builtPlan)
 	s.wg.Add(1)
 	go s.runRemuxJob(jobCtx, cancel, release, job)
 
 	result.State = domain.AnimeProcessStateStarted
-	return result, nil
+	return *result, nil
 }
 
 func (s *Service) ensureNoPreparedRemuxStage(ctx context.Context, hash string) error {
@@ -193,7 +216,7 @@ func (s *Service) resolveRemuxTargetDir(ctx context.Context, sourceDir string, p
 	if err != nil {
 		return "", "", err
 	}
-	targetDir, err = buildRemuxTargetDir(catSavePath, plan.Title, plan.SeasonCode)
+	targetDir, err = domain.BuildAnimeRemuxTargetDir(catSavePath, plan.Title, plan.SeasonCode)
 	if err != nil {
 		return "", "", err
 	}
@@ -226,17 +249,21 @@ func (s *Service) checkRemuxDiskSpace(
 	return nil
 }
 
-func (s *Service) evaluateRemuxReuse(ctx context.Context, hash string, built *remuxBuildPlan) {
-	if s.history == nil || s.checker == nil {
-		return
+func (s *Service) evaluateRemuxReuse(ctx context.Context, hash, mediaRoot string, built *remuxBuildPlan) *domain.AnimeRemuxCheckpoint {
+	if s.history == nil {
+		return nil
 	}
 	checkpoint, err := s.history.GetIncompleteRemux(ctx, hash)
 	if err != nil {
 		s.log.WarnContext(ctx, "failed to load incomplete remux checkpoint; rebuilding all episodes", "hash", hash, "error", err)
-		return
+		return nil
 	}
-	if checkpoint == nil || len(checkpoint.CompletedEpisodes) == 0 {
-		return
+	if checkpoint == nil || len(checkpoint.CompletedEpisodes) == 0 || s.checker == nil {
+		return checkpoint
+	}
+	if dirErr := s.checker.CheckDir(ctx, mediaRoot); dirErr != nil {
+		s.log.WarnContext(ctx, "target anime category directory is unavailable for remux reuse check", "hash", hash, "path", mediaRoot, "error", dirErr)
+		return checkpoint
 	}
 
 	completedByEp := make(map[int]domain.AnimeCompletedEpisodeRecord, len(checkpoint.CompletedEpisodes))
@@ -269,6 +296,7 @@ func (s *Service) evaluateRemuxReuse(ctx context.Context, hash string, built *re
 			op.ReuseReady = reusableTargets[op.TargetPath]
 		}
 	}
+	return checkpoint
 }
 
 func (s *Service) isRemuxEpisodeReusable(
@@ -302,7 +330,7 @@ func buildRemuxPlan(sourceDir, targetDir string, plan *domain.AnimeEnrichmentPla
 
 	for i := range plan.Episodes {
 		ep := &plan.Episodes[i]
-		targetName, err := remuxEpisodeTargetName(ep)
+		targetName, err := domain.ResolveAnimeRemuxEpisodeTargetName(ep)
 		if err != nil {
 			return remuxBuildPlan{}, err
 		}
@@ -310,8 +338,7 @@ func buildRemuxPlan(sourceDir, targetDir string, plan *domain.AnimeEnrichmentPla
 		epCopy := *ep
 		epCopy.Tracks = append([]domain.AnimeEpisodeTrackPlan(nil), ep.Tracks...)
 		if strings.TrimSpace(epCopy.BuildFingerprint) == "" {
-			audioPaths, subPaths := splitTrackPaths(epCopy.Tracks)
-			epCopy.BuildFingerprint = buildEpisodeFingerprint(targetName, epCopy.VideoSourcePath, audioPaths, subPaths, plan.FontFiles)
+			epCopy.BuildFingerprint = domain.BuildEpisodeFingerprint(targetName, epCopy.VideoSourcePath, epCopy.Tracks, plan.FontFiles)
 		}
 
 		plannedEp := remuxPlannedEpisode{
@@ -387,7 +414,7 @@ func buildRemuxPlan(sourceDir, targetDir string, plan *domain.AnimeEnrichmentPla
 		if extraSrc == "" {
 			continue
 		}
-		baseName := sanitizePathComponent(path.Base(extraSrc))
+		baseName := domain.SanitizeAnimePathComponent(path.Base(extraSrc))
 		if baseName == "" {
 			baseName = "extra" + normalizedSourceExt(extraSrc)
 		}
@@ -408,63 +435,319 @@ func buildRemuxPlan(sourceDir, targetDir string, plan *domain.AnimeEnrichmentPla
 	return built, nil
 }
 
-func splitTrackPaths(tracks []domain.AnimeEpisodeTrackPlan) (audioPaths, subPaths []string) {
-	for i := range tracks {
-		switch tracks[i].Kind {
-		case domain.AnimeTrackKindAudio:
-			audioPaths = append(audioPaths, tracks[i].SourcePath)
-		case domain.AnimeTrackKindSubtitles:
-			subPaths = append(subPaths, tracks[i].SourcePath)
+type remuxOwnershipContext struct {
+	ownEpKeys      map[string]struct{}
+	ownPosterByKey map[string]domain.ExternalArtifact
+	ownExtraByKey  map[string]domain.ExternalArtifact
+	foreignByKey   map[string]string
+}
+
+func (s *Service) prepareRemuxOwnershipAndAssets(
+	ctx context.Context,
+	hash, targetDir string,
+	checkpoint *domain.AnimeRemuxCheckpoint,
+	built *remuxBuildPlan,
+) ([]string, error) {
+	ownCtx, err := s.loadRemuxOwnershipContext(ctx, hash, checkpoint)
+	if err != nil {
+		return nil, err
+	}
+	if epErr := s.checkEpisodeTargetConflicts(hash, built, ownCtx.ownEpKeys, ownCtx.foreignByKey); epErr != nil {
+		return nil, epErr
+	}
+	if extraErr := s.evaluateAndCheckExtras(hash, built, ownCtx.ownExtraByKey, ownCtx.foreignByKey); extraErr != nil {
+		return nil, extraErr
+	}
+	posterWarning, err := s.evaluateAndCheckPoster(hash, targetDir, built, ownCtx.ownPosterByKey, ownCtx.foreignByKey)
+	if err != nil {
+		return nil, err
+	}
+	if posterWarning == "" {
+		return nil, nil
+	}
+	return []string{posterWarning}, nil
+}
+
+func (s *Service) loadRemuxOwnershipContext(
+	ctx context.Context,
+	hash string,
+	checkpoint *domain.AnimeRemuxCheckpoint,
+) (remuxOwnershipContext, error) {
+	res := remuxOwnershipContext{
+		ownEpKeys:      make(map[string]struct{}),
+		ownPosterByKey: make(map[string]domain.ExternalArtifact),
+		ownExtraByKey:  make(map[string]domain.ExternalArtifact),
+		foreignByKey:   make(map[string]string),
+	}
+	if checkpoint != nil {
+		for i := range checkpoint.CompletedEpisodes {
+			p := strings.TrimSpace(checkpoint.CompletedEpisodes[i].TargetFilePath)
+			if p != "" {
+				res.ownEpKeys[normalizeTargetPathKey(p)] = struct{}{}
+			}
 		}
 	}
-	return audioPaths, subPaths
+	if s.history == nil {
+		return res, nil
+	}
+
+	ownArts, err := s.history.ListExternalArtifacts(ctx, domain.CategoryAnime, hash)
+	if err != nil {
+		return res, fmt.Errorf("list own external artifacts: %w", err)
+	}
+	for i := range ownArts {
+		art := ownArts[i]
+		key := normalizeTargetPathKey(art.FilePath)
+		switch art.Kind {
+		case domain.ArtifactRemuxEpisode:
+			res.ownEpKeys[key] = struct{}{}
+		case domain.ArtifactRemuxPoster:
+			res.ownPosterByKey[key] = art
+		case domain.ArtifactRemuxExtra:
+			res.ownExtraByKey[key] = art
+		}
+	}
+
+	rawOwners, err := s.history.ListAnimeTargetPathOwners(ctx, hash)
+	if err != nil {
+		return res, fmt.Errorf("list anime target path owners: %w", err)
+	}
+	for rawPath, ownerHash := range rawOwners {
+		if ownerHash == "" || ownerHash == hash {
+			continue
+		}
+		res.foreignByKey[normalizeTargetPathKey(rawPath)] = ownerHash
+	}
+	return res, nil
 }
 
-func buildEpisodeFingerprint(targetName, videoPath string, audioPaths, subtitlePaths, fontPaths []string) string {
-	sortedFonts := append([]string(nil), fontPaths...)
-	sort.Strings(sortedFonts)
-
-	h := sha256.New()
-	writeFingerprintString(h, targetName)
-	writeFingerprintString(h, videoPath)
-	writeFingerprintSlice(h, audioPaths)
-	writeFingerprintSlice(h, subtitlePaths)
-	writeFingerprintSlice(h, sortedFonts)
-	return hex.EncodeToString(h.Sum(nil))
+func (s *Service) checkEpisodeTargetConflicts(
+	hash string,
+	built *remuxBuildPlan,
+	ownEpKeys map[string]struct{},
+	foreignByKey map[string]string,
+) error {
+	for i := range built.episodes {
+		ep := &built.episodes[i]
+		key := normalizeTargetPathKey(ep.TargetFilePath)
+		if owner := s.reservedOwner(ep.TargetFilePath, hash); owner != "" {
+			return fmt.Errorf("%w: episode target %q is actively reserved by %s", domain.ErrAnimeProcTargetPathConflict, ep.TargetFilePath, owner)
+		}
+		if owner := foreignByKey[key]; owner != "" {
+			return fmt.Errorf("%w: episode target %q belongs to download %s", domain.ErrAnimeProcTargetPathConflict, ep.TargetFilePath, owner)
+		}
+		if ep.ReuseReady {
+			continue
+		}
+		_, owned := ownEpKeys[key]
+		if err := ensurePathFreeOrOwned(ep.TargetFilePath, owned, "episode"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func writeFingerprintString(h interface{ Write([]byte) (int, error) }, s string) {
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s))) //nolint:gosec // длина пути/имени не превышает uint32
-	_, _ = h.Write(lenBuf[:])
-	_, _ = h.Write([]byte(s))
+func (s *Service) evaluateAndCheckExtras(
+	hash string,
+	built *remuxBuildPlan,
+	ownExtraByKey map[string]domain.ExternalArtifact,
+	foreignByKey map[string]string,
+) error {
+	reusableExtras := make(map[string]bool)
+	for i := range built.extras {
+		extra := &built.extras[i]
+		key := normalizeTargetPathKey(extra.targetAbs)
+		if owner := s.reservedOwner(extra.targetAbs, hash); owner != "" {
+			return fmt.Errorf("%w: extra target %q is actively reserved by %s", domain.ErrAnimeProcTargetPathConflict, extra.targetAbs, owner)
+		}
+		if owner := foreignByKey[key]; owner != "" {
+			return fmt.Errorf("%w: extra target %q belongs to download %s", domain.ErrAnimeProcTargetPathConflict, extra.targetAbs, owner)
+		}
+		ownArt, owned := ownExtraByKey[key]
+		if owned && isRemuxAssetReusable(extra, &ownArt) {
+			extra.ReuseReady = true
+			reusableExtras[key] = true
+			continue
+		}
+		if err := ensurePathFreeOrOwned(extra.targetAbs, owned, "extra"); err != nil {
+			return err
+		}
+	}
+
+	if len(reusableExtras) > 0 {
+		for i := range built.ops {
+			op := &built.ops[i]
+			if op.Kind == opKindExtra && reusableExtras[normalizeTargetPathKey(op.TargetPath)] {
+				op.ReuseReady = true
+			}
+		}
+	}
+	return nil
 }
 
-func writeFingerprintSlice(h interface{ Write([]byte) (int, error) }, items []string) {
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(items))) //nolint:gosec // количество дорожек/шрифтов не превышает uint32
-	_, _ = h.Write(lenBuf[:])
-	for _, item := range items {
-		writeFingerprintString(h, item)
+func (s *Service) evaluateAndCheckPoster(
+	hash, targetDir string,
+	built *remuxBuildPlan,
+	ownPosterByKey map[string]domain.ExternalArtifact,
+	foreignByKey map[string]string,
+) (string, error) {
+	if built.poster == nil {
+		return "", nil
+	}
+	poster := built.poster
+	key := normalizeTargetPathKey(poster.targetAbs)
+
+	if s.reservedPosterInDir(targetDir, hash) != "" || findForeignPosterOwner(poster.targetAbs, targetDir, foreignByKey) != "" {
+		return markSharedPosterSkipped(poster, &built.ops), nil
+	}
+
+	if ownArt, owned := ownPosterByKey[key]; owned {
+		if isRemuxAssetReusable(poster, &ownArt) {
+			poster.ReuseReady = true
+			markOpReuseReady(built.ops, opKindPoster, poster.targetAbs)
+		}
+		return "", nil
+	}
+
+	existsOnDisk, err := posterExistsOnDisk(poster.targetAbs, targetDir, ownPosterByKey)
+	if err != nil {
+		return "", err
+	}
+	if existsOnDisk {
+		return markSharedPosterSkipped(poster, &built.ops), nil
+	}
+	return "", nil
+}
+
+func markSharedPosterSkipped(poster *remuxAssetPlan, ops *[]domain.AnimePlannedFileOp) string {
+	poster.SkipCopy = true
+	poster.ReuseReady = false
+	poster.SharedNotice = fmt.Sprintf(
+		"Постер сезона %q уже существует или занят другой загрузкой — копирование постера пропущено.",
+		poster.targetAbs,
+	)
+	removeOpKind(ops, opKindPoster)
+	return poster.SharedNotice
+}
+
+func markOpReuseReady(ops []domain.AnimePlannedFileOp, kind, targetPath string) {
+	targetKey := normalizeTargetPathKey(targetPath)
+	for i := range ops {
+		if ops[i].Kind == kind && normalizeTargetPathKey(ops[i].TargetPath) == targetKey {
+			ops[i].ReuseReady = true
+		}
 	}
 }
 
-func remuxEpisodeTargetName(ep *domain.AnimeEpisodePlan) (string, error) {
-	name := strings.TrimSpace(ep.RemuxTargetName)
-	if name == "" && strings.TrimSpace(ep.BaseTargetName) != "" {
-		name = strings.TrimSpace(ep.BaseTargetName) + mkvExtension
+func removeOpKind(ops *[]domain.AnimePlannedFileOp, kind string) {
+	filtered := (*ops)[:0]
+	for i := range *ops {
+		if (*ops)[i].Kind != kind {
+			filtered = append(filtered, (*ops)[i])
+		}
 	}
-	if name == "" {
-		return "", fmt.Errorf("episode %d remux target filename is required", ep.EpisodeNumber)
+	*ops = filtered
+}
+
+func ensurePathFreeOrOwned(targetPath string, owned bool, label string) error {
+	_, err := os.Lstat(targetPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("inspect %s target %q: %w", label, targetPath, err)
 	}
-	clean := sanitizePathComponent(filepath.Base(name))
-	if clean == "" {
-		return "", fmt.Errorf("episode %d remux target filename %q is invalid", ep.EpisodeNumber, name)
+	if owned {
+		return nil
 	}
-	if !strings.EqualFold(filepath.Ext(clean), mkvExtension) {
-		clean += mkvExtension
+	return fmt.Errorf("%w: %s target %q already exists and does not belong to current download", domain.ErrAnimeProcTargetPathConflict, label, targetPath)
+}
+
+func isRemuxAssetReusable(asset *remuxAssetPlan, ownArt *domain.ExternalArtifact) bool {
+	if asset == nil || ownArt == nil {
+		return false
 	}
-	return clean, nil
+	if normalizeSlashPath(ownArt.SourcePath) != normalizeSlashPath(asset.sourceRel) {
+		return false
+	}
+	srcInfo, err := os.Stat(asset.sourceAbs)
+	if err != nil || !srcInfo.Mode().IsRegular() {
+		return false
+	}
+	dstInfo, err := os.Lstat(asset.targetAbs)
+	if err != nil || dstInfo.Mode()&os.ModeSymlink != 0 || !dstInfo.Mode().IsRegular() {
+		return false
+	}
+	if dstInfo.Size() != srcInfo.Size() {
+		return false
+	}
+	return matchesRecordedAssetIdentity(ownArt.Identity, dstInfo)
+}
+
+func matchesRecordedAssetIdentity(recorded domain.FileIdentity, dstInfo os.FileInfo) bool {
+	if recorded.IsZero() {
+		return true
+	}
+	if recorded.HasNodeIdentity() {
+		return recorded.Matches(fileIdentityFromInfo(dstInfo))
+	}
+	if recorded.Size > 0 && recorded.Size != dstInfo.Size() {
+		return false
+	}
+	if recorded.ModTimeUnixNano != 0 && recorded.ModTimeUnixNano != dstInfo.ModTime().UnixNano() {
+		return false
+	}
+	return true
+}
+
+func isSeasonPosterFileName(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp":
+	default:
+		return false
+	}
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	return strings.EqualFold(stem, "poster")
+}
+
+func findForeignPosterOwner(posterPath, targetDir string, foreignByKey map[string]string) string {
+	if owner := foreignByKey[normalizeTargetPathKey(posterPath)]; owner != "" {
+		return owner
+	}
+	dirKey := normalizeTargetPathKey(targetDir)
+	for pathKey, owner := range foreignByKey {
+		if filepath.Dir(pathKey) == dirKey && isSeasonPosterFileName(filepath.Base(pathKey)) {
+			return owner
+		}
+	}
+	return ""
+}
+
+func posterExistsOnDisk(posterPath, targetDir string, ownPosterByKey map[string]domain.ExternalArtifact) (bool, error) {
+	if _, err := os.Lstat(posterPath); err == nil {
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("inspect poster target %q: %w", posterPath, err)
+	}
+
+	entries, err := os.ReadDir(targetDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read target directory %q for poster check: %w", targetDir, err)
+	}
+	for _, entry := range entries {
+		if !isSeasonPosterFileName(entry.Name()) {
+			continue
+		}
+		candidateKey := normalizeTargetPathKey(filepath.Join(targetDir, entry.Name()))
+		if _, owned := ownPosterByKey[candidateKey]; !owned {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func computeRemuxSpaceRequirement(
@@ -500,11 +783,14 @@ func computeRemuxSpaceRequirement(
 	}
 
 	var assetsBytes uint64
-	if poster != nil {
+	if poster != nil && !poster.ReuseReady && !poster.SkipCopy {
 		assetsBytes += statSourceFileSize(poster.sourceAbs)
 		requiredInodes++
 	}
 	for i := range extras {
+		if extras[i].ReuseReady {
+			continue
+		}
 		assetsBytes += statSourceFileSize(extras[i].sourceAbs)
 		requiredInodes++
 	}
@@ -587,8 +873,12 @@ func newRemuxJob(
 		extras:         append([]remuxAssetPlan(nil), built.extras...),
 	}
 	if built.poster != nil {
-		posterCopy := *built.poster
-		job.poster = &posterCopy
+		if built.poster.SkipCopy {
+			job.skippedPosterPath = built.poster.targetAbs
+		} else {
+			posterCopy := *built.poster
+			job.poster = &posterCopy
+		}
 	}
 	return job
 }
@@ -734,54 +1024,81 @@ func (s *Service) copyRemuxAssets(ctx context.Context, job *remuxJob) ([]domain.
 	}
 
 	var artifacts []domain.ExternalArtifact
-	if job.poster != nil || len(job.extras) > 0 {
+	if needsRemuxTargetDir(job) {
 		if err := os.MkdirAll(job.targetDir, remuxDirPerms); err != nil {
 			return nil, fmt.Errorf("create remux target directory %q: %w", job.targetDir, err)
 		}
 	}
 
-	if job.poster != nil {
-		if err := copyFileAtomic(ctx, job.poster.sourceAbs, job.poster.targetAbs); err != nil {
-			return nil, fmt.Errorf("copy remux poster %q: %w", job.poster.sourceRel, err)
-		}
-		art := domain.ExternalArtifact{
-			ContentType: domain.CategoryAnime,
-			TorrentHash: job.hash,
-			Kind:        domain.ArtifactRemuxPoster,
-			FilePath:    job.poster.targetAbs,
-			SourcePath:  job.poster.sourceRel,
-		}
-		if err := s.history.UpsertExternalArtifact(ctx, art); err != nil {
-			return nil, fmt.Errorf("save remux poster artifact: %w", err)
+	if job.poster != nil && !job.poster.SkipCopy {
+		art, err := s.copyOrReuseRemuxAsset(ctx, job.hash, domain.ArtifactRemuxPoster, "poster", job.poster)
+		if err != nil {
+			return nil, err
 		}
 		artifacts = append(artifacts, art)
 	}
 
-	if len(job.extras) > 0 {
+	if hasCopyableExtras(job.extras) {
 		extrasDir := filepath.Join(job.targetDir, extrasDirName)
 		if err := os.MkdirAll(extrasDir, remuxDirPerms); err != nil {
 			return nil, fmt.Errorf("create remux extras directory %q: %w", extrasDir, err)
 		}
-		for i := range job.extras {
-			extra := &job.extras[i]
-			if err := copyFileAtomic(ctx, extra.sourceAbs, extra.targetAbs); err != nil {
-				return nil, fmt.Errorf("copy remux extra %q: %w", extra.sourceRel, err)
-			}
-			art := domain.ExternalArtifact{
-				ContentType: domain.CategoryAnime,
-				TorrentHash: job.hash,
-				Kind:        domain.ArtifactRemuxExtra,
-				FilePath:    extra.targetAbs,
-				SourcePath:  extra.sourceRel,
-			}
-			if err := s.history.UpsertExternalArtifact(ctx, art); err != nil {
-				return nil, fmt.Errorf("save remux extra artifact: %w", err)
-			}
-			artifacts = append(artifacts, art)
+	}
+	for i := range job.extras {
+		art, err := s.copyOrReuseRemuxAsset(ctx, job.hash, domain.ArtifactRemuxExtra, "extra", &job.extras[i])
+		if err != nil {
+			return nil, err
 		}
+		artifacts = append(artifacts, art)
 	}
 
 	return artifacts, nil
+}
+
+func needsRemuxTargetDir(job *remuxJob) bool {
+	if job.poster != nil && !job.poster.SkipCopy && !job.poster.ReuseReady {
+		return true
+	}
+	return hasCopyableExtras(job.extras)
+}
+
+func hasCopyableExtras(extras []remuxAssetPlan) bool {
+	for i := range extras {
+		if !extras[i].ReuseReady {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) copyOrReuseRemuxAsset(
+	ctx context.Context,
+	hash string,
+	kind domain.ExternalArtifactKind,
+	label string,
+	asset *remuxAssetPlan,
+) (domain.ExternalArtifact, error) {
+	art := domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: hash,
+		Kind:        kind,
+		FilePath:    asset.targetAbs,
+		SourcePath:  asset.sourceRel,
+	}
+	if asset.ReuseReady {
+		return art, nil
+	}
+
+	if err := copyFileAtomic(ctx, asset.sourceAbs, asset.targetAbs); err != nil {
+		return domain.ExternalArtifact{}, fmt.Errorf("copy remux %s %q: %w", label, asset.sourceRel, err)
+	}
+	if info, err := os.Lstat(asset.targetAbs); err == nil {
+		art.Identity = fileIdentityFromInfo(info)
+	}
+	if err := s.history.UpsertExternalArtifact(ctx, art); err != nil {
+		return domain.ExternalArtifact{}, fmt.Errorf("save remux %s artifact: %w", label, err)
+	}
+	return art, nil
 }
 
 func (s *Service) stageRemuxCompletion(
@@ -945,11 +1262,21 @@ func buildRemuxEnrichmentFact(
 			steps = append(steps, fmt.Sprintf("remuxed episode %s", ep.TargetName))
 		}
 	}
-	if job.poster != nil {
-		steps = append(steps, fmt.Sprintf("copied poster %s", job.poster.targetAbs))
+	if job.poster != nil && !job.poster.SkipCopy {
+		if job.poster.ReuseReady {
+			steps = append(steps, fmt.Sprintf("reused poster %s", job.poster.targetAbs))
+		} else {
+			steps = append(steps, fmt.Sprintf("copied poster %s", job.poster.targetAbs))
+		}
+	} else if job.skippedPosterPath != "" {
+		steps = append(steps, fmt.Sprintf("skipped shared poster %s", job.skippedPosterPath))
 	}
 	for i := range job.extras {
-		steps = append(steps, fmt.Sprintf("copied extra %s", job.extras[i].targetAbs))
+		if job.extras[i].ReuseReady {
+			steps = append(steps, fmt.Sprintf("reused extra %s", job.extras[i].targetAbs))
+		} else {
+			steps = append(steps, fmt.Sprintf("copied extra %s", job.extras[i].targetAbs))
+		}
 	}
 
 	return domain.EnrichmentFact{
@@ -970,7 +1297,7 @@ func buildRemuxEnrichmentFact(
 			EpisodeCount:    len(job.episodes),
 			FirstTargetName: firstEp,
 			LastTargetName:  lastEp,
-			HasPoster:       job.poster != nil,
+			HasPoster:       job.poster != nil && !job.poster.SkipCopy,
 			HasExtra:        len(job.extras) > 0,
 		},
 		Renames: renames,
@@ -1064,7 +1391,7 @@ func (s *Service) retryStagedRemux(
 	hash string,
 	expected *domain.RemuxCompletion,
 ) (domain.AnimeProcessResult, error) {
-	_, cancel, ok := s.tryAcquireActive(hash)
+	cancel, ok := s.tryAcquireActive(hash)
 	if !ok {
 		return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
 	}

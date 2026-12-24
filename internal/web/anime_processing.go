@@ -483,6 +483,14 @@ func animeSentinelErrorMappings() []applySentinelErrorMapping {
 			actionLabel: labelBackToAnalysis,
 		},
 		{
+			target:      domain.ErrAnimeProcTargetPathConflict,
+			status:      http.StatusConflict,
+			heading:     "Конфликт целевых файлов",
+			message:     "Целевой путь эпизода или материала extra в общем каталоге сезона уже занят другой загрузкой или существующим файлом на диске. Разведите названия/сезоны или удалите конфликтующий файл и повторите попытку.",
+			bannerClass: dangerBannerClass,
+			actionLabel: labelBackToAnalysis,
+		},
+		{
 			target:      domain.ErrAnimeProcSourcePathMissing,
 			status:      http.StatusUnprocessableEntity,
 			heading:     headingNotStarted,

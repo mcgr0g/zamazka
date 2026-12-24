@@ -17,6 +17,8 @@ var (
 	ErrAnimeProcTargetCategoryNotSet = errors.New("target category save path not set")
 	// ErrAnimeProcTargetOverlapsSource означает совпадение или вложенность целевого каталога в исходный каталог.
 	ErrAnimeProcTargetOverlapsSource = errors.New("target directory overlaps source directory")
+	// ErrAnimeProcTargetPathConflict означает конфликт целевого пути с другой загрузкой или существующим файлом на диске.
+	ErrAnimeProcTargetPathConflict = errors.New("target path conflicts with existing or active artifact")
 	// ErrAnimeProcMKVMergeUnavailable означает, что внешняя утилита mkvmerge недоступна для запуска.
 	ErrAnimeProcMKVMergeUnavailable = errors.New("mkvmerge unavailable")
 	// ErrAnimeProcInsufficientDiskSpace означает нехватку свободного места на томе целевого каталога.

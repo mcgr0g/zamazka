@@ -2,10 +2,7 @@ package animeprocessing
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -202,6 +198,10 @@ type fakeHistoryStore struct {
 	replacedArts       []domain.ExternalArtifact
 	replacedType       domain.DownloadCategory
 	replacedHash       string
+	artifactsByHash    map[string][]domain.ExternalArtifact
+	foreignOwners      map[string]string
+	listOwnErr         error
+	listOwnersErr      error
 
 	stageErr     error
 	publishErr   error
@@ -387,6 +387,22 @@ func (f *fakeHistoryStore) UpsertExternalArtifact(_ context.Context, artifact do
 		return f.upsertArtErr
 	}
 	f.upsertedArts = append(f.upsertedArts, artifact)
+	if f.artifactsByHash == nil {
+		f.artifactsByHash = make(map[string][]domain.ExternalArtifact)
+	}
+	list := f.artifactsByHash[artifact.TorrentHash]
+	updated := false
+	for i := range list {
+		if list[i].ContentType == artifact.ContentType && list[i].FilePath == artifact.FilePath {
+			list[i] = artifact
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		list = append(list, artifact)
+	}
+	f.artifactsByHash[artifact.TorrentHash] = list
 	return nil
 }
 
@@ -401,7 +417,55 @@ func (f *fakeHistoryStore) ReplaceExternalArtifacts(_ context.Context, contentTy
 	f.replacedType = contentType
 	f.replacedHash = hash
 	f.replacedArts = append([]domain.ExternalArtifact(nil), artifacts...)
+	if f.artifactsByHash == nil {
+		f.artifactsByHash = make(map[string][]domain.ExternalArtifact)
+	}
+	f.artifactsByHash[hash] = append([]domain.ExternalArtifact(nil), artifacts...)
 	return nil
+}
+
+func (f *fakeHistoryStore) ListExternalArtifacts(_ context.Context, contentType domain.DownloadCategory, hash string) ([]domain.ExternalArtifact, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "ListExternalArtifacts:"+hash)
+	if f.listOwnErr != nil {
+		return nil, f.listOwnErr
+	}
+	var out []domain.ExternalArtifact
+	for _, art := range f.artifactsByHash[hash] {
+		if art.ContentType == contentType {
+			out = append(out, art)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeHistoryStore) ListAnimeTargetPathOwners(_ context.Context, excludeHash string) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "ListAnimeTargetPathOwners:"+excludeHash)
+	if f.listOwnersErr != nil {
+		return nil, f.listOwnersErr
+	}
+	owners := make(map[string]string)
+	for path, owner := range f.foreignOwners {
+		if owner != "" && owner != excludeHash {
+			owners[path] = owner
+		}
+	}
+	for ownerHash, arts := range f.artifactsByHash {
+		if ownerHash == "" || ownerHash == excludeHash {
+			continue
+		}
+		for i := range arts {
+			if arts[i].ContentType == domain.CategoryAnime && arts[i].FilePath != "" {
+				owners[arts[i].FilePath] = ownerHash
+			}
+		}
+	}
+	return owners, nil
 }
 
 func (f *fakeHistoryStore) RecoverStaleAnimeProcessing(_ context.Context) (int64, error) {
@@ -623,10 +687,17 @@ type artifactCheckCall struct {
 
 type fakeArtifactChecker struct {
 	mu       sync.Mutex
+	dirErr   error
 	statuses map[string]domain.RemuxFileStatus
 	err      error
 	checkFn  func(ctx context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error)
 	calls    []artifactCheckCall
+}
+
+func (f *fakeArtifactChecker) CheckDir(_ context.Context, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dirErr
 }
 
 func (f *fakeArtifactChecker) CheckMKV(ctx context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error) {
@@ -760,17 +831,17 @@ func sampleFlatPlan() domain.AnimeEnrichmentPlan {
 func TestPathsHelpers(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, "Fate stay night", sanitizePathComponent("Fate/stay\\night"))
-	require.Equal(t, "Title Test", sanitizePathComponent("Title: *?\"<>| Test.. "))
-	require.Equal(t, "", sanitizePathComponent(".."))
-	require.Equal(t, "", sanitizePathComponent("/\\"))
+	require.Equal(t, "Fate stay night", domain.SanitizeAnimePathComponent("Fate/stay\\night"))
+	require.Equal(t, "Title Test", domain.SanitizeAnimePathComponent("Title: *?\"<>| Test.. "))
+	require.Equal(t, "", domain.SanitizeAnimePathComponent(".."))
+	require.Equal(t, "", domain.SanitizeAnimePathComponent("/\\"))
 
-	require.Equal(t, "Season 01", seasonFolderName("S01"))
-	require.Equal(t, "Season 12", seasonFolderName("S12"))
-	require.Equal(t, "Season 00", seasonFolderName("S00"))
+	require.Equal(t, "Season 01", domain.AnimeSeasonFolderName("S01"))
+	require.Equal(t, "Season 12", domain.AnimeSeasonFolderName("S12"))
+	require.Equal(t, "Season 00", domain.AnimeSeasonFolderName("S00"))
 
 	mediaRoot := string(filepath.Separator) + "media"
-	targetDir, err := buildRemuxTargetDir(filepath.Join(mediaRoot, "anime"), "Fate/stay\\night", "S02")
+	targetDir, err := domain.BuildAnimeRemuxTargetDir(filepath.Join(mediaRoot, "anime"), "Fate/stay\\night", "S02")
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(mediaRoot, "anime", "Fate stay night", "Season 02"), targetDir)
 
@@ -2173,34 +2244,6 @@ func TestService_ProcessAnime_RemuxFailureAndCancellation(t *testing.T) {
 	})
 }
 
-func referenceEpisodeFingerprint(targetName, videoPath string, audioPaths, subtitlePaths, fontPaths []string) string {
-	sortedFonts := append([]string(nil), fontPaths...)
-	sort.Strings(sortedFonts)
-
-	writeStr := func(h interface{ Write([]byte) (int, error) }, s string) {
-		var lenBuf [4]byte
-		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s))) //nolint:gosec // тестовая длина пути
-		_, _ = h.Write(lenBuf[:])
-		_, _ = h.Write([]byte(s))
-	}
-	writeSlice := func(h interface{ Write([]byte) (int, error) }, items []string) {
-		var lenBuf [4]byte
-		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(items))) //nolint:gosec // тестовое количество элементов
-		_, _ = h.Write(lenBuf[:])
-		for _, item := range items {
-			writeStr(h, item)
-		}
-	}
-
-	h := sha256.New()
-	writeStr(h, targetName)
-	writeStr(h, videoPath)
-	writeSlice(h, audioPaths)
-	writeSlice(h, subtitlePaths)
-	writeSlice(h, sortedFonts)
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 func sampleThreeEpisodeRemuxPlan() domain.AnimeEnrichmentPlan {
 	plan := sampleRemuxPlan()
 	plan.Episodes[0].BuildFingerprint = ""
@@ -2239,21 +2282,16 @@ func TestService_RemuxFingerprintMatchesAnimeAnalysis(t *testing.T) {
 	plan.FontFiles = []string{"Frieren TV-1/Fonts/z.otf", "Frieren TV-1/Fonts/a.ttf"}
 	createSamplePlanSourceFiles(t, rawDir, &plan)
 
-	expectedEP0 := referenceEpisodeFingerprint(
+	expectedEP0 := domain.BuildEpisodeFingerprint(
 		"Frieren - S01E00.mkv",
 		plan.Episodes[0].VideoSourcePath,
-		nil,
-		nil,
+		plan.Episodes[0].Tracks,
 		plan.FontFiles,
 	)
-	expectedEP1 := referenceEpisodeFingerprint(
+	expectedEP1 := domain.BuildEpisodeFingerprint(
 		"Frieren - S01E01.mkv",
 		plan.Episodes[1].VideoSourcePath,
-		[]string{"Frieren TV-1/RUS Sound/[anilibria]/ep01.mka"},
-		[]string{
-			"Frieren TV-1/RUS Subs/[Crunchyroll]/ep01_full.ass",
-			"Frieren TV-1/RUS Subs/[Crunchyroll]/ep01_signs.ass",
-		},
+		plan.Episodes[1].Tracks,
 		plan.FontFiles,
 	)
 
@@ -2300,17 +2338,8 @@ func TestService_ProcessAnime_RemuxCheckpointReuseAndSpaceRecalculation(t *testi
 	writeTestFile(t, ep0Target, 2222)
 	writeTestFile(t, ep1Target, 3333)
 
-	ep0FP := referenceEpisodeFingerprint("Frieren - S01E00.mkv", plan.Episodes[0].VideoSourcePath, nil, nil, plan.FontFiles)
-	ep1FP := referenceEpisodeFingerprint(
-		"Frieren - S01E01.mkv",
-		plan.Episodes[1].VideoSourcePath,
-		[]string{"Frieren TV-1/RUS Sound/[anilibria]/ep01.mka"},
-		[]string{
-			"Frieren TV-1/RUS Subs/[Crunchyroll]/ep01_full.ass",
-			"Frieren TV-1/RUS Subs/[Crunchyroll]/ep01_signs.ass",
-		},
-		plan.FontFiles,
-	)
+	ep0FP := domain.BuildEpisodeFingerprint("Frieren - S01E00.mkv", plan.Episodes[0].VideoSourcePath, plan.Episodes[0].Tracks, plan.FontFiles)
+	ep1FP := domain.BuildEpisodeFingerprint("Frieren - S01E01.mkv", plan.Episodes[1].VideoSourcePath, plan.Episodes[1].Tracks, plan.FontFiles)
 
 	qbit := &fakeTorrentClient{
 		downloads:        []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: rawDir, State: "uploading"}},
@@ -3057,4 +3086,337 @@ func TestOrderRenameStepsBreaksChains(t *testing.T) {
 	require.Len(t, ordered, 2)
 	require.Equal(t, "Show/b.mkv", ordered[0].SourcePath)
 	require.Equal(t, "Show/a.mkv", ordered[1].SourcePath)
+}
+
+func TestService_ProcessAnime_RemuxSharedSeasonProtectionAndAssetReuse(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("rejects overlapping episode or extra paths via active reservation, DB ownership, and untracked disk files", func(t *testing.T) {
+		t.Parallel()
+
+		base := t.TempDir()
+		rawDir := filepath.Join(base, "ani-raw")
+		readyDir := filepath.Join(base, "ani-ready")
+		targetDir := filepath.Join(readyDir, "Frieren", "Season 01")
+
+		plan1 := sampleRemuxPlan()
+		plan1.TorrentHash = "h-1"
+		plan1.PosterFile = ""
+		plan1.ExtraFiles = nil
+		createSamplePlanSourceFiles(t, rawDir, &plan1)
+
+		plan2 := sampleRemuxPlan()
+		plan2.TorrentHash = "h-2"
+		plan2.PosterFile = ""
+		plan2.ExtraFiles = nil
+
+		// 1. Active in-memory reservation conflict between hash1 and hash2.
+		started := make(chan struct{})
+		release := make(chan struct{})
+		runner1 := &fakeRemuxRunner{
+			remuxFn: func(_ context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+				if in.TargetName == "Frieren - S01E00.mkv" {
+					close(started)
+					<-release
+				}
+				finalPath := filepath.Join(in.TargetDir, in.TargetName)
+				writeTestFile(t, finalPath, 1024)
+				return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 1024}, nil
+			},
+		}
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{
+				{Hash: "h-1", Category: "ani-raw", SavePath: rawDir, State: "uploading"},
+				{Hash: "h-2", Category: "ani-raw", SavePath: rawDir, State: "uploading"},
+			},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}
+		history := &fakeHistoryStore{}
+		svc := NewService(ctx, qbit, history, runner1, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan1, Strategy: domain.StrategyRemux})
+		require.NoError(t, err)
+		<-started
+
+		_, err = svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan2, Strategy: domain.StrategyRemux})
+		require.ErrorIs(t, err, domain.ErrAnimeProcTargetPathConflict)
+
+		close(release)
+		svc.Wait()
+
+		// 2. DB foreign ownership conflict (after h-1 completed, h-2 still rejected even if file was deleted or present).
+		_, err = svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan2, Strategy: domain.StrategyRemux})
+		require.ErrorIs(t, err, domain.ErrAnimeProcTargetPathConflict)
+
+		// 3. Foreign extra path conflict in DB.
+		planExtra := domain.AnimeEnrichmentPlan{
+			TorrentHash:     "h-3",
+			Title:           "Frieren",
+			SeasonCode:      "S01",
+			DefaultStrategy: domain.StrategyRemux,
+			ExtraFiles:      []string{"Frieren TV-1/OP/intro.mkv"},
+			Episodes: []domain.AnimeEpisodePlan{
+				{EpisodeNumber: 9, EpisodeCode: "E09", VideoSourcePath: "Frieren TV-1/Frieren S1 ep.01.mkv", RemuxTargetName: "Frieren - S01E09.mkv"},
+			},
+		}
+		createSamplePlanSourceFiles(t, rawDir, &planExtra)
+		writeTestFile(t, filepath.Join(rawDir, "Frieren TV-1", "OP", "intro.mkv"), 400)
+		historyWithForeignExtra := &fakeHistoryStore{
+			foreignOwners: map[string]string{
+				filepath.Join(targetDir, "extras", "intro.mkv"): "h-other",
+			},
+		}
+		svcExtra := NewService(ctx, &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-3", Category: "ani-raw", SavePath: rawDir}},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}, historyWithForeignExtra, &fakeRemuxRunner{}, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		_, err = svcExtra.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: planExtra, Strategy: domain.StrategyRemux})
+		require.ErrorIs(t, err, domain.ErrAnimeProcTargetPathConflict)
+
+		// 4. Untracked file on disk at episode path without history ownership.
+		untrackedEp := filepath.Join(targetDir, "Frieren - S01E09.mkv")
+		writeTestFile(t, untrackedEp, 999)
+		svcUntracked := NewService(ctx, &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-4", Category: "ani-raw", SavePath: rawDir}},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}, &fakeHistoryStore{}, &fakeRemuxRunner{}, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		planEpOnly := planExtra
+		planEpOnly.TorrentHash = "h-4"
+		planEpOnly.ExtraFiles = nil
+		_, err = svcUntracked.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: planEpOnly, Strategy: domain.StrategyRemux})
+		require.ErrorIs(t, err, domain.ErrAnimeProcTargetPathConflict)
+		require.Equal(t, int64(999), func() int64 {
+			info, stErr := os.Stat(untrackedEp)
+			require.NoError(t, stErr)
+			return info.Size()
+		}())
+	})
+
+	t.Run("skips shared season poster with warning without overwriting or recording it for second download", func(t *testing.T) {
+		t.Parallel()
+
+		base := t.TempDir()
+		rawDir := filepath.Join(base, "ani-raw")
+		readyDir := filepath.Join(base, "ani-ready")
+		targetDir := filepath.Join(readyDir, "Frieren", "Season 01")
+		existingPoster := filepath.Join(targetDir, "poster.jpg")
+		require.NoError(t, os.MkdirAll(targetDir, 0o750))
+		require.NoError(t, os.WriteFile(existingPoster, []byte("first-download-poster"), 0o600))
+
+		plan2 := domain.AnimeEnrichmentPlan{
+			TorrentHash:     "h-part2",
+			Title:           "Frieren",
+			SeasonCode:      "S01",
+			DefaultStrategy: domain.StrategyRemux,
+			PosterFile:      "Part2/poster.png",
+			ExtraFiles:      []string{"Part2/PV.mkv"},
+			Episodes: []domain.AnimeEpisodePlan{
+				{
+					EpisodeNumber:   13,
+					EpisodeCode:     "E13",
+					VideoSourcePath: "Part2/13.mkv",
+					RemuxTargetName: "Frieren - S01E13.mkv",
+				},
+			},
+		}
+		writeTestFile(t, filepath.Join(rawDir, "Part2", "13.mkv"), 2000)
+		writeTestFile(t, filepath.Join(rawDir, "Part2", "poster.png"), 500)
+		writeTestFile(t, filepath.Join(rawDir, "Part2", "PV.mkv"), 300)
+
+		qbit := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-part2", Category: "ani-raw", SavePath: rawDir}},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}
+		history := &fakeHistoryStore{
+			foreignOwners: map[string]string{
+				existingPoster: "h-part1",
+			},
+		}
+		disk := &fakeDiskSpaceChecker{}
+		runner := &fakeRemuxRunner{
+			remuxFn: func(_ context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+				finalPath := filepath.Join(in.TargetDir, in.TargetName)
+				writeTestFile(t, finalPath, 2048)
+				return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 2048}, nil
+			},
+		}
+		svc := NewService(ctx, qbit, history, runner, &fakeArtifactChecker{}, disk, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
+
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan2, Strategy: domain.StrategyRemux})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateStarted, res.State)
+		require.Len(t, res.Warnings, 1)
+		require.Contains(t, res.Warnings[0], "Постер")
+		for _, op := range res.Operations {
+			require.NotEqual(t, opKindPoster, op.Kind)
+		}
+		svc.Wait()
+
+		// Existing poster.jpg preserved, poster.png not created.
+		//nolint:gosec // G304: тестовый файл в t.TempDir()
+		gotPoster, err := os.ReadFile(existingPoster)
+		require.NoError(t, err)
+		require.Equal(t, []byte("first-download-poster"), gotPoster)
+		_, pngErr := os.Stat(filepath.Join(targetDir, "poster.png"))
+		require.ErrorIs(t, pngErr, os.ErrNotExist)
+
+		// Disk space excluded skipped poster: ep13(2000) + max(2000) + 5%(100) + extra(300) = 4400; inodes = 4 + 1 + 1 = 6.
+		_, _, reqBytes, reqInodes := disk.snapshot()
+		require.Equal(t, uint64(4400), reqBytes)
+		require.Equal(t, uint64(6), reqInodes)
+
+		// External artifacts only contain episode + extra (NOT foreign poster).
+		_, _, _, _, replaced := history.snapshot()
+		require.Len(t, replaced, 2)
+		for _, art := range replaced {
+			require.NotEqual(t, domain.ArtifactRemuxPoster, art.Kind)
+		}
+		require.Len(t, history.stagedCalls, 1)
+		require.False(t, history.stagedCalls[0].Fact.Summary.HasPoster)
+		require.Contains(t, history.stagedCalls[0].Fact.Steps, "skipped shared poster "+filepath.Join(targetDir, "poster.png"))
+	})
+
+	t.Run("retry reuses intact registered poster and extra and excludes them from copy and space check", func(t *testing.T) {
+		t.Parallel()
+
+		base := t.TempDir()
+		rawDir := filepath.Join(base, "ani-raw")
+		readyDir := filepath.Join(base, "ani-ready")
+		targetDir := filepath.Join(readyDir, "Frieren", "Season 01")
+		plan := sampleRemuxPlan()
+		createSamplePlanSourceFiles(t, rawDir, &plan)
+
+		ep0Target := filepath.Join(targetDir, "Frieren - S01E00.mkv")
+		ep1Target := filepath.Join(targetDir, "Frieren - S01E01.mkv")
+		posterTarget := filepath.Join(targetDir, "poster.jpg")
+		extra1Target := filepath.Join(targetDir, "extras", "intro.mkv")
+		extra2Target := filepath.Join(targetDir, "extras", "intro (2).mkv")
+
+		writeTestFile(t, ep0Target, 1111)
+		require.NoError(t, copyFileAtomic(ctx, filepath.Join(rawDir, plan.PosterFile), posterTarget))
+		require.NoError(t, copyFileAtomic(ctx, filepath.Join(rawDir, plan.ExtraFiles[0]), extra1Target))
+		// extra2 is intentionally missing on disk so only extra2 needs copying.
+
+		posterInfo, err := os.Lstat(posterTarget)
+		require.NoError(t, err)
+		extra1Info, err := os.Lstat(extra1Target)
+		require.NoError(t, err)
+		posterModTime := posterInfo.ModTime()
+		extra1ModTime := extra1Info.ModTime()
+
+		ep0FP := domain.BuildEpisodeFingerprint("Frieren - S01E00.mkv", plan.Episodes[0].VideoSourcePath, plan.Episodes[0].Tracks, plan.FontFiles)
+		plan.Episodes[0].BuildFingerprint = ep0FP
+		plan.Episodes[1].BuildFingerprint = ""
+		history := &fakeHistoryStore{
+			checkpoint: &domain.AnimeRemuxCheckpoint{
+				TorrentHash:      "h-frieren",
+				ProcessingStatus: domain.StatusFailed,
+				TargetPath:       targetDir,
+				CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
+					{EpisodeNumber: 0, TargetName: "Frieren - S01E00.mkv", TargetFilePath: ep0Target, BuildFingerprint: ep0FP, FileSize: 1111},
+				},
+			},
+			artifactsByHash: map[string][]domain.ExternalArtifact{
+				"h-frieren": {
+					{
+						ContentType: domain.CategoryAnime,
+						TorrentHash: "h-frieren",
+						Kind:        domain.ArtifactRemuxPoster,
+						FilePath:    posterTarget,
+						SourcePath:  plan.PosterFile,
+						Identity:    fileIdentityFromInfo(posterInfo),
+					},
+					{
+						ContentType: domain.CategoryAnime,
+						TorrentHash: "h-frieren",
+						Kind:        domain.ArtifactRemuxExtra,
+						FilePath:    extra1Target,
+						SourcePath:  plan.ExtraFiles[0],
+						Identity:    fileIdentityFromInfo(extra1Info),
+					},
+				},
+			},
+		}
+		qbit := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: rawDir, State: "uploading"}},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}
+		checker := &fakeArtifactChecker{
+			statuses: map[string]domain.RemuxFileStatus{
+				filepath.Clean(ep0Target): domain.RemuxFileIntact,
+			},
+		}
+		disk := &fakeDiskSpaceChecker{}
+		runner := &fakeRemuxRunner{
+			remuxFn: func(_ context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+				finalPath := filepath.Join(in.TargetDir, in.TargetName)
+				writeTestFile(t, finalPath, 2048)
+				return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 2048}, nil
+			},
+		}
+		svc := NewService(ctx, qbit, history, runner, checker, disk, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
+
+		// DryRun shows ReuseReady on poster and extra1, false on extra2.
+		dryRes, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux, DryRun: true})
+		require.NoError(t, err)
+		for _, op := range dryRes.Operations {
+			switch op.TargetPath {
+			case posterTarget, extra1Target:
+				require.True(t, op.ReuseReady, "expected %s to be ReuseReady", op.TargetPath)
+			case extra2Target:
+				require.False(t, op.ReuseReady, "expected %s not to be ReuseReady", op.TargetPath)
+			}
+		}
+
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateStarted, res.State)
+		svc.Wait()
+
+		// ep1 build = 2000 + 1000 + 200 + 300 = 3500; total=3500, max=3500, 5%=175, only extra2(800) -> 7975;
+		// inodes: base(4) + ep1(1) + extra2(1) = 6 (poster & extra1 excluded).
+		_, _, reqBytes, reqInodes := disk.snapshot()
+		require.Equal(t, uint64(7975), reqBytes)
+		require.Equal(t, uint64(6), reqInodes)
+
+		// poster and extra1 were not re-copied (modtimes unchanged).
+		posterAfter, err := os.Lstat(posterTarget)
+		require.NoError(t, err)
+		require.Equal(t, posterModTime, posterAfter.ModTime())
+		extra1After, err := os.Lstat(extra1Target)
+		require.NoError(t, err)
+		require.Equal(t, extra1ModTime, extra1After.ModTime())
+		require.FileExists(t, extra2Target)
+
+		// All 5 artifacts (ep0, ep1, poster, extra1, extra2) are preserved in final registry.
+		_, _, _, _, replaced := history.snapshot()
+		require.Len(t, replaced, 5)
+		require.Equal(t, []string{
+			ep0Target,
+			ep1Target,
+			posterTarget,
+			extra1Target,
+			extra2Target,
+		}, []string{
+			replaced[0].FilePath,
+			replaced[1].FilePath,
+			replaced[2].FilePath,
+			replaced[3].FilePath,
+			replaced[4].FilePath,
+		})
+	})
 }

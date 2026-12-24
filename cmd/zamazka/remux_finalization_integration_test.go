@@ -142,6 +142,10 @@ type integrationMKVChecker struct {
 	statuses map[string]domain.RemuxFileStatus
 }
 
+func (*integrationMKVChecker) CheckDir(_ context.Context, _ string) error {
+	return nil
+}
+
 func (c *integrationMKVChecker) CheckMKV(_ context.Context, path string, _ int64) (domain.RemuxFileStatus, error) {
 	if st, ok := c.statuses[filepath.Clean(path)]; ok {
 		return st, nil

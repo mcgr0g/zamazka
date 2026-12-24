@@ -202,6 +202,7 @@ func TestAnimeProcessingSentinelErrors(t *testing.T) {
 		domain.ErrAnimeProcSourcePathMissing,
 		domain.ErrAnimeProcTargetCategoryNotSet,
 		domain.ErrAnimeProcTargetOverlapsSource,
+		domain.ErrAnimeProcTargetPathConflict,
 		domain.ErrAnimeProcMKVMergeUnavailable,
 		domain.ErrAnimeProcInsufficientDiskSpace,
 		domain.ErrAnimeProcInsufficientInodes,

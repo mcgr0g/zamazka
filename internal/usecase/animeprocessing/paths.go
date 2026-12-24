@@ -1,78 +1,26 @@
 package animeprocessing
 
 import (
-	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"zamazka/internal/domain"
 )
 
 const extrasDirName = "extras"
 
-// sanitizePathComponent очищает имя каталога или файла от запрещённых и управляющих символов.
-func sanitizePathComponent(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		switch {
-		case unicode.IsControl(r), strings.ContainsRune(`/\:*?"<>|`, r):
-			b.WriteByte(' ')
-		default:
-			b.WriteRune(r)
-		}
-	}
-
-	collapsed := strings.Join(strings.Fields(b.String()), " ")
-	trimmed := strings.TrimRight(collapsed, ". ")
-	if trimmed == "" || trimmed == "." || trimmed == ".." {
-		return ""
-	}
-	return trimmed
-}
-
-func parseSeasonDigits(seasonCode string) (int, bool) {
+func parseSeasonNumber(seasonCode string) int {
 	trimmed := strings.TrimSpace(seasonCode)
 	trimmed = strings.TrimPrefix(strings.TrimPrefix(trimmed, "S"), "s")
 	n, err := strconv.Atoi(trimmed)
 	if err != nil || n < 0 {
-		return 0, false
+		return 1
 	}
-	return n, true
-}
-
-func parseSeasonNumber(seasonCode string) int {
-	if n, ok := parseSeasonDigits(seasonCode); ok {
-		return n
-	}
-	return 1
-}
-
-func seasonFolderName(seasonCode string) string {
-	if n, ok := parseSeasonDigits(seasonCode); ok {
-		return fmt.Sprintf("Season %02d", n)
-	}
-	trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(seasonCode), "S"), "s")
-	if clean := sanitizePathComponent(trimmed); clean != "" {
-		return "Season " + clean
-	}
-	return "Season 01"
-}
-
-func buildRemuxTargetDir(categorySavePath, title, seasonCode string) (string, error) {
-	cleanBase := strings.TrimSpace(categorySavePath)
-	if cleanBase == "" {
-		return "", domain.ErrAnimeProcTargetCategoryNotSet
-	}
-	cleanTitle := sanitizePathComponent(title)
-	if cleanTitle == "" {
-		return "", errors.New("anime title is invalid")
-	}
-	return filepath.Join(filepath.Clean(cleanBase), cleanTitle, seasonFolderName(seasonCode)), nil
+	return n
 }
 
 func validateDistinctTargetDir(sourceDir, targetDir string) error {
@@ -138,7 +86,15 @@ func joinRelPath(parts ...string) string {
 }
 
 func pathsEqual(a, b string) bool {
-	return filepath.Clean(strings.TrimSpace(a)) == filepath.Clean(strings.TrimSpace(b))
+	return normalizeTargetPathKey(a) == normalizeTargetPathKey(b)
+}
+
+func normalizeTargetPathKey(rawPath string) string {
+	clean := filepath.Clean(strings.TrimSpace(rawPath))
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
 }
 
 func resolvePlanSourcePath(sourceDir, rawPath string) string {

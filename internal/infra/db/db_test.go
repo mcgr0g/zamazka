@@ -897,6 +897,53 @@ func TestRepositoryExternalArtifactsUpsertAndReplace(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestRepositoryListAnimeTargetPathOwners(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: "h-owner-1",
+		Kind:        domain.ArtifactRemuxEpisode,
+		FilePath:    "/media/anime/Show/Season 01/Show - S01E01.mkv",
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: "h-owner-1",
+		Kind:        domain.ArtifactRemuxPoster,
+		FilePath:    "/media/anime/Show/Season 01/poster.jpg",
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategorySerial,
+		TorrentHash: "h-serial-1",
+		Kind:        domain.ArtifactIgnoreFile,
+		FilePath:    "/media/serial/.ignore",
+	}))
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "h-owner-2", domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber:    2,
+		TargetName:       "Show - S01E02.mkv",
+		TargetFilePath:   "/media/anime/Show/Season 01/Show - S01E02.mkv",
+		VideoPath:        "02.mkv",
+		BuildFingerprint: "fp-2",
+		FileSize:         200,
+	}))
+
+	owners, err := repo.ListAnimeTargetPathOwners(ctx, "h-owner-2")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"/media/anime/Show/Season 01/Show - S01E01.mkv": "h-owner-1",
+		"/media/anime/Show/Season 01/poster.jpg":        "h-owner-1",
+	}, owners)
+
+	ownersForNew, err := repo.ListAnimeTargetPathOwners(ctx, "h-new")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"/media/anime/Show/Season 01/Show - S01E01.mkv": "h-owner-1",
+		"/media/anime/Show/Season 01/poster.jpg":        "h-owner-1",
+		"/media/anime/Show/Season 01/Show - S01E02.mkv": "h-owner-2",
+	}, ownersForNew)
+}
+
 func TestRepositoryRecoverStaleAnimeProcessing(t *testing.T) {
 	repo := openTestRepository(t)
 	ctx := t.Context()

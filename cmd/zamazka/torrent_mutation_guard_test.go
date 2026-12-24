@@ -180,6 +180,14 @@ func (*guardCoordRepo) ReplaceExternalArtifacts(_ context.Context, _ domain.Down
 	return nil
 }
 
+func (*guardCoordRepo) ListExternalArtifacts(_ context.Context, _ domain.DownloadCategory, _ string) ([]domain.ExternalArtifact, error) {
+	return nil, nil
+}
+
+func (*guardCoordRepo) ListAnimeTargetPathOwners(_ context.Context, _ string) (map[string]string, error) {
+	return nil, nil
+}
+
 func (*guardCoordRepo) RecoverStaleAnimeProcessing(_ context.Context) (int64, error) {
 	return 0, nil
 }

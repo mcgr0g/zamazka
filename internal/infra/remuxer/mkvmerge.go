@@ -94,8 +94,15 @@ func (r *MKVMergeRunner) RemuxPlanEpisode(ctx context.Context, in *PlanEpisodeIn
 	}
 
 	finalPath := filepath.Join(targetDir, targetFileName)
-	tmpPath := finalPath + ".tmp"
-	_ = os.Remove(tmpPath)
+	tmpFile, tmpErr := os.CreateTemp(targetDir, targetFileName+".*.tmp")
+	if tmpErr != nil {
+		return PlanEpisodeOutput{}, fmt.Errorf("create temporary remux file in %q: %w", targetDir, tmpErr)
+	}
+	tmpPath := tmpFile.Name()
+	if closeErr := tmpFile.Close(); closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return PlanEpisodeOutput{}, fmt.Errorf("close temporary remux file %q: %w", tmpPath, closeErr)
+	}
 
 	cleanupTmp := true
 	defer func() {

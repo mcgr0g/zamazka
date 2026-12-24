@@ -682,6 +682,39 @@ func (r *Repository) GetIncompleteRemux(ctx context.Context, hash string) (*doma
 	}, nil
 }
 
+// ListAnimeTargetPathOwners возвращает карту занятых целевых путей аниме (file_path -> torrent_hash)
+// для всех загрузок, кроме excludeHash, по таблицам external_files и anime_remux_episodes.
+func (r *Repository) ListAnimeTargetPathOwners(ctx context.Context, excludeHash string) (map[string]string, error) {
+	query := `SELECT file_path, torrent_hash
+		FROM external_files
+		WHERE content_type = ? AND torrent_hash <> ?
+		UNION
+		SELECT target_file_path, torrent_hash
+		FROM anime_remux_episodes
+		WHERE torrent_hash <> ?`
+
+	rows, err := r.store.QueryContext(ctx, query, string(domain.CategoryAnime), excludeHash, excludeHash)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list anime target path owners: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	owners := make(map[string]string)
+	for rows.Next() {
+		var filePath, ownerHash string
+		if scanErr := rows.Scan(&filePath, &ownerHash); scanErr != nil {
+			return nil, fmt.Errorf("failed to scan anime target path owner: %w", scanErr)
+		}
+		if filePath != "" && ownerHash != "" {
+			owners[filePath] = ownerHash
+		}
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return nil, fmt.Errorf("failed to iterate anime target path owners: %w", rowsErr)
+	}
+	return owners, nil
+}
+
 func unmarshalRemuxEpisodePaths(episodeNumber int, audioJSON, subtitleJSON, fontJSON string, ep *domain.AnimeCompletedEpisodeRecord) error {
 	targets := []struct {
 		name string

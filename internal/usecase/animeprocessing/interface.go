@@ -43,6 +43,8 @@ type HistoryStore interface {
 	DeleteRemuxEpisodes(ctx context.Context, hash string) error
 	UpsertExternalArtifact(ctx context.Context, artifact domain.ExternalArtifact) error
 	ReplaceExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string, artifacts []domain.ExternalArtifact) error
+	ListExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string) ([]domain.ExternalArtifact, error)
+	ListAnimeTargetPathOwners(ctx context.Context, excludeHash string) (map[string]string, error)
 	RecoverStaleAnimeProcessing(ctx context.Context) (int64, error)
 	StageRemuxCompletion(ctx context.Context, completion *domain.RemuxCompletion) (domain.RemuxFinalizationID, error)
 	PublishRemuxCompletion(ctx context.Context, id domain.RemuxFinalizationID, tag domain.RemuxTagOutcome) (domain.HistoryKey, error)
@@ -93,8 +95,9 @@ type RemuxRunner interface {
 	RemuxEpisode(ctx context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error)
 }
 
-// RemuxArtifactChecker определяет read-only интерфейс проверки наличия и целостности MKV-файла.
+// RemuxArtifactChecker определяет read-only интерфейс проверки доступности каталога и целостности MKV-файла.
 type RemuxArtifactChecker interface {
+	CheckDir(ctx context.Context, path string) error
 	CheckMKV(ctx context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error)
 }
 
