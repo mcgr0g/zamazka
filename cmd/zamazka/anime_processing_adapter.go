@@ -131,7 +131,7 @@ func (a *qbAnimeProcessingAdapter) EnsureTagAndAssign(ctx context.Context, hash,
 func mapQBAnimeTagError(err error) error {
 	var connErr *qbtypes.ConnectionError
 	if (errors.As(err, &connErr) && connErr.Kind == qbtypes.ConnectionTimeout) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %w: %w", domain.ErrAnimeProcQBittorrentUnavailable, domain.ErrHistoryTorrentOutcomeUnknown, err)
+		return fmt.Errorf("%w: %w: %w", domain.ErrAnimeProcQBittorrentUnavailable, domain.ErrHistoryTorrentOutcomeUnknown, safeQBAnimeError{err: err})
 	}
 	return mapQBAnimeProcessingError(err)
 }
@@ -139,15 +139,53 @@ func mapQBAnimeTagError(err error) error {
 func mapQBAnimeProcessingError(err error) error {
 	var authErr *qbtypes.AuthError
 	if errors.As(err, &authErr) {
-		return fmt.Errorf("%w: %w", domain.ErrAnimeProcQBittorrentUnavailable, err)
+		return fmt.Errorf("%w: %w", domain.ErrAnimeProcQBittorrentUnavailable, safeQBAnimeError{err: err})
 	}
 
 	var connErr *qbtypes.ConnectionError
-	if errors.As(err, &connErr) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %w", domain.ErrAnimeProcQBittorrentUnavailable, err)
+	if errors.As(err, &connErr) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%w: %w", domain.ErrAnimeProcQBittorrentUnavailable, safeQBAnimeError{err: err})
 	}
 
-	return err
+	return safeQBAnimeError{err: err}
+}
+
+// safeQBAnimeError скрывает сырой текст ответа qBittorrent от сообщений ошибок,
+// сохраняя исходную причину для errors.Is/errors.As.
+type safeQBAnimeError struct {
+	err error
+}
+
+func (e safeQBAnimeError) Error() string {
+	if e.err == nil {
+		return "qbittorrent client error"
+	}
+	var authErr *qbtypes.AuthError
+	if errors.As(e.err, &authErr) {
+		return "qbittorrent authentication failed"
+	}
+	var connErr *qbtypes.ConnectionError
+	if errors.As(e.err, &connErr) {
+		switch connErr.Kind {
+		case qbtypes.ConnectionTimeout:
+			return "qbittorrent connection timed out"
+		case qbtypes.ConnectionTLS:
+			return "qbittorrent TLS connection failed"
+		default:
+			return "qbittorrent network connection failed"
+		}
+	}
+	if errors.Is(e.err, context.DeadlineExceeded) {
+		return "qbittorrent request timed out"
+	}
+	if errors.Is(e.err, context.Canceled) {
+		return "qbittorrent request canceled"
+	}
+	return "qbittorrent request failed"
+}
+
+func (e safeQBAnimeError) Unwrap() error {
+	return e.err
 }
 
 // remuxRunnerAdapter адаптирует remuxer.MKVMergeRunner к интерфейсу animeprocessing.RemuxRunner.

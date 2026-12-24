@@ -457,6 +457,27 @@ func TestQBAnimeProcessingAdapter_TagTimeoutPreservesUnknownOutcome(t *testing.T
 		require.ErrorIs(t, err, domain.ErrAnimeProcQBittorrentUnavailable)
 		require.NotErrorIs(t, err, domain.ErrHistoryTorrentOutcomeUnknown)
 	})
+
+	t.Run("canceled context maps to unavailable and raw HTTP body is hidden", func(t *testing.T) {
+		t.Parallel()
+
+		adapterCancel := newQBAnimeProcessingAdapter(&fakeQBAnimeProcessingClient{
+			addTagsErr: context.Canceled,
+		})
+		err := adapterCancel.EnsureTagAndAssign(ctx, "h1", "zamazano")
+		require.ErrorIs(t, err, domain.ErrAnimeProcQBittorrentUnavailable)
+		require.ErrorIs(t, err, context.Canceled)
+
+		adapterRaw := newQBAnimeProcessingAdapter(&fakeQBAnimeProcessingClient{
+			renameErr:      errors.New("qbittorrent: rename failed with status 500: super-secret-body"),
+			setCategoryErr: errors.New("qbittorrent: set category failed with status 500: super-secret-body"),
+			createTagsErr:  errors.New("qbittorrent: create tags failed with status 500: super-secret-body"),
+			addTagsErr:     errors.New("qbittorrent: add tags failed with status 500: super-secret-body"),
+		})
+		require.NotContains(t, adapterRaw.RenameFile(ctx, "h1", "a", "b").Error(), "super-secret-body")
+		require.NotContains(t, adapterRaw.SetCategory(ctx, "h1", "ani-ready").Error(), "super-secret-body")
+		require.NotContains(t, adapterRaw.EnsureTagAndAssign(ctx, "h1", "zamazano").Error(), "super-secret-body")
+	})
 }
 
 func captureStagedRemuxCompletion(t *testing.T, mediaRoot string, paths []struct {

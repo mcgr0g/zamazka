@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"zamazka/internal/domain"
 	"zamazka/internal/mediaparse"
@@ -1126,6 +1127,9 @@ func buildAnimeEnrichmentPlan(in *planBuildInput) (plan *domain.AnimeEnrichmentP
 	if strings.TrimSpace(in.title) == "" {
 		return nil, "Укажите название аниме, чтобы сформировать итоговые имена Jellyfin."
 	}
+	if !hasValidPathTitle(in.title) {
+		return nil, "Укажите корректное название аниме без одних лишь спецсимволов пути."
+	}
 	if strings.TrimSpace(in.season) == "" || in.seasonCode == "" {
 		return nil, "Укажите корректный номер сезона, чтобы сформировать итоговые имена Jellyfin."
 	}
@@ -1533,6 +1537,22 @@ func collectPaths(entries []domain.AnimeFileEntry) []string {
 	return paths
 }
 
+func hasValidPathTitle(raw string) bool {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		switch {
+		case unicode.IsControl(r), strings.ContainsRune(`/\:*?"<>|`, r):
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	collapsed := strings.Join(strings.Fields(b.String()), " ")
+	trimmed := strings.TrimRight(collapsed, ". ")
+	return trimmed != "" && trimmed != "." && trimmed != ".."
+}
+
 func normalizedSourceExt(rawPath string) string {
-	return path.Ext(strings.ReplaceAll(rawPath, "\\", "/"))
+	return strings.ToLower(path.Ext(strings.ReplaceAll(rawPath, "\\", "/")))
 }

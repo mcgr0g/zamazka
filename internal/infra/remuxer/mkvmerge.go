@@ -256,7 +256,7 @@ func resolveSourcePath(sourceDir, filePath string) string {
 	if filepath.IsAbs(trimmed) || strings.TrimSpace(sourceDir) == "" {
 		return trimmed
 	}
-	return filepath.Join(sourceDir, trimmed)
+	return filepath.Join(sourceDir, filepath.FromSlash(strings.ReplaceAll(trimmed, "\\", "/")))
 }
 
 func mapLanguageToISO639_2(lang string) string {

@@ -25,7 +25,7 @@ const (
 	remuxDirPerms         = 0o750
 	remuxFilePerms        = 0o640
 	spaceMarginDivisor    = 20 // 5% запас поверх суммарного объёма сборки
-	baseRemuxInodeReserve = 2  // целевой каталог и временный .tmp файл
+	baseRemuxInodeReserve = 4  // каталоги <Title>, Season XX, extras и временный .tmp файл
 	statusUpdateTimeout   = 5 * time.Second
 	copyBufferSize        = 64 * 1024
 )
@@ -631,7 +631,11 @@ func (s *Service) runRemuxJob(ctx context.Context, cancel context.CancelFunc, re
 		return
 	}
 
-	_, _, _ = s.finalizeRemuxCompletion(ctx, completion)
+	if _, _, finErr := s.finalizeRemuxCompletion(ctx, completion); finErr != nil {
+		s.recordRecoveryFailure(ctx, job.hash, finErr.Error())
+		s.log.WarnContext(ctx, "failed to finalize staged remux completion",
+			"hash", job.hash, "stage_id", completion.ID, "error", finErr)
+	}
 }
 
 func (s *Service) executeRemuxEpisodes(ctx context.Context, tempSubDir string, job *remuxJob) ([]domain.ExternalArtifact, error) {
@@ -979,7 +983,14 @@ func (s *Service) finalizeRemuxCompletion(
 	ctx context.Context,
 	completion *domain.RemuxCompletion,
 ) (key domain.HistoryKey, tagWarn string, err error) {
-	tagOutcome, warn := s.resolveAndAssignRemuxTag(ctx, completion.TorrentHash, completion.Tag)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return domain.HistoryKey{}, "", fmt.Errorf("finalize remux completion interrupted: %w", ctxErr)
+	}
+
+	tagOutcome, warn, tagErr := s.resolveAndAssignRemuxTag(ctx, completion.TorrentHash, completion.Tag)
+	if tagErr != nil {
+		return domain.HistoryKey{}, "", fmt.Errorf("finalize remux completion interrupted: %w", tagErr)
+	}
 
 	statusCtx, statusCancel := context.WithTimeout(context.WithoutCancel(ctx), statusUpdateTimeout)
 	defer statusCancel()
@@ -1001,33 +1012,45 @@ func (s *Service) finalizeRemuxCompletion(
 	return key, warn, nil
 }
 
-func (s *Service) resolveAndAssignRemuxTag(ctx context.Context, hash, tag string) (outcome domain.RemuxTagOutcome, warning string) {
+func (s *Service) resolveAndAssignRemuxTag(ctx context.Context, hash, tag string) (outcome domain.RemuxTagOutcome, warning string, err error) {
 	trimmedTag := strings.TrimSpace(tag)
 	if trimmedTag == "" {
-		return domain.RemuxTagNotAssigned, ""
+		return domain.RemuxTagNotAssigned, "", nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", "", ctxErr
 	}
 	if s.torrents == nil {
-		return domain.RemuxTagUnknown, fmt.Sprintf("warning: verify remux tag %q: qbittorrent unavailable", trimmedTag)
+		return domain.RemuxTagUnknown, fmt.Sprintf("warning: verify remux tag %q: qbittorrent unavailable", trimmedTag), nil
 	}
 
 	dl, getErr := s.torrents.GetDownload(ctx, hash)
 	if getErr != nil {
-		if errors.Is(getErr, domain.ErrAnimeProcDownloadNotFound) {
-			return domain.RemuxTagNotAssigned, fmt.Sprintf("warning: verify remux tag %q: download not found", trimmedTag)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", "", ctxErr
 		}
-		return domain.RemuxTagUnknown, fmt.Sprintf("warning: verify remux tag %q: %v", trimmedTag, getErr)
+		if errors.Is(getErr, context.Canceled) {
+			return "", "", getErr
+		}
+		if errors.Is(getErr, domain.ErrAnimeProcDownloadNotFound) {
+			return domain.RemuxTagNotAssigned, fmt.Sprintf("warning: verify remux tag %q: download not found", trimmedTag), nil
+		}
+		return domain.RemuxTagUnknown, fmt.Sprintf("warning: verify remux tag %q: %v", trimmedTag, getErr), nil
 	}
 	if domain.HasRemuxTag(dl.Tags, trimmedTag) {
-		return domain.RemuxTagAssigned, ""
+		return domain.RemuxTagAssigned, "", nil
 	}
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", "", ctxErr
+	}
 	if tagErr := s.torrents.EnsureTagAndAssign(ctx, hash, trimmedTag); tagErr != nil {
 		if errors.Is(tagErr, context.DeadlineExceeded) || errors.Is(tagErr, domain.ErrHistoryTorrentOutcomeUnknown) {
-			return domain.RemuxTagUnknown, fmt.Sprintf("warning: assign remux tag %q: %v", trimmedTag, tagErr)
+			return domain.RemuxTagUnknown, fmt.Sprintf("warning: assign remux tag %q: %v", trimmedTag, tagErr), nil
 		}
-		return domain.RemuxTagNotAssigned, fmt.Sprintf("warning: assign remux tag %q: %v", trimmedTag, tagErr)
+		return domain.RemuxTagNotAssigned, fmt.Sprintf("warning: assign remux tag %q: %v", trimmedTag, tagErr), nil
 	}
-	return domain.RemuxTagAssigned, ""
+	return domain.RemuxTagAssigned, "", nil
 }
 
 func (s *Service) retryStagedRemux(
@@ -1126,16 +1149,17 @@ func (s *Service) finalizeStagedRemuxResult(
 		warnings = append(warnings, tagWarn)
 	}
 	return domain.AnimeProcessResult{
-		TorrentHash: hash,
-		Title:       staged.Fact.Summary.Title,
-		SeasonCode:  staged.Fact.Summary.Subtitle,
-		Strategy:    domain.StrategyRemux,
-		State:       domain.AnimeProcessStateCompleted,
-		SourcePath:  staged.Fact.SourcePath,
-		TargetPath:  staged.Fact.TargetPath,
-		RemuxTag:    staged.Tag,
-		HistoryID:   key.ID,
-		Warnings:    warnings,
+		TorrentHash:    hash,
+		Title:          staged.Fact.Summary.Title,
+		SeasonCode:     staged.Fact.Summary.Subtitle,
+		Strategy:       domain.StrategyRemux,
+		State:          domain.AnimeProcessStateCompleted,
+		SourcePath:     staged.Fact.SourcePath,
+		TargetPath:     staged.Fact.TargetPath,
+		TargetCategory: staged.Fact.Category,
+		RemuxTag:       staged.Tag,
+		HistoryID:      key.ID,
+		Warnings:       warnings,
 	}, nil
 }
 

@@ -1389,3 +1389,36 @@ func TestService_AnalyzeAnime_PopulatesPlanModeAndInputSnapshot(t *testing.T) {
 		require.NotEqual(t, res.Plan.Snapshot.ConfigVersion, resAlt.Plan.Snapshot.ConfigVersion)
 	})
 }
+
+func TestAnalyzeAnime_NormalizesExtensionAndRejectsInvalidPathTitle(t *testing.T) {
+	t.Parallel()
+
+	reader := &fakeTorrentReader{
+		download: TorrentDownload{
+			Hash:     "h-ext",
+			Name:     "Show TV-1",
+			Category: "ani-raw",
+			Progress: 1,
+		},
+		files: []TorrentFile{
+			{Name: "Show TV-1/Show S1 ep.01.MKV", Size: 4000},
+		},
+	}
+	svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyFlatRename})
+
+	res, err := svc.AnalyzeAnime(t.Context(), domain.AnimeAnalysisRequest{TorrentHash: "h-ext"})
+	require.NoError(t, err)
+	require.NotNil(t, res.Plan)
+	require.Equal(t, "Show - S01E01.mkv", res.Plan.Episodes[0].FlatVideoTarget)
+
+	badTitleRes, err := svc.AnalyzeAnime(t.Context(), domain.AnimeAnalysisRequest{
+		TorrentHash:     "h-ext",
+		ManualSubmitted: true,
+		Pattern:         "%* S%s ep.%e%*",
+		Title:           ":::",
+		Season:          "1",
+	})
+	require.NoError(t, err)
+	require.Nil(t, badTitleRes.Plan)
+	require.NotEmpty(t, badTitleRes.PlanUnavailableReason)
+}

@@ -319,11 +319,14 @@ func TestService_ProcessAnime_RemuxTwoPhaseFinalization(t *testing.T) {
 		require.NoError(t, err)
 		svc.Wait()
 
-		// Stage is preserved, no failed status update.
+		// Stage is preserved with recovery reason, not marked failed or applied.
 		require.NotNil(t, history.staged)
 		require.Len(t, qbit.getTagCalls(), 1)
 		_, _, updates, _, _ := history.snapshot()
-		require.Empty(t, updates)
+		require.Len(t, updates, 1)
+		require.Equal(t, string(domain.StatusProcessing), updates[0].status)
+		require.False(t, updates[0].applied)
+		require.Contains(t, updates[0].errText, "publish failed")
 
 		// Startup recovery without mkvmerge and with tag already present on download.
 		qbitRestart := &fakeTorrentClient{
@@ -650,5 +653,63 @@ func TestService_MutationGuardLifecycle(t *testing.T) {
 		require.Empty(t, qbit.getTagCalls())
 		require.Len(t, history.publishCalls, 1)
 		require.Equal(t, domain.RemuxTagAssigned, history.publishCalls[0].tag)
+	})
+
+	t.Run("canceled context before tag check keeps stage unpublished", func(t *testing.T) {
+		t.Parallel()
+
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		stage := &domain.RemuxCompletion{ID: "stage-cancel", TorrentHash: "h-cancel", Tag: "zamazano"}
+		history := &fakeHistoryStore{staged: stage}
+		qbit := &fakeTorrentClient{downloads: []TorrentDownload{{Hash: "h-cancel"}}}
+
+		svc := NewService(ctx, qbit, history, &fakeRemuxRunner{}, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			RemuxTag: "zamazano",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+		_, _, err := svc.finalizeRemuxCompletion(canceledCtx, stage)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, history.publishCalls)
+		require.Empty(t, qbit.getTagCalls())
+	})
+
+	t.Run("runRemuxJob records recovery failure when PublishRemuxCompletion fails", func(t *testing.T) {
+		t.Parallel()
+
+		base := t.TempDir()
+		rawDir := filepath.Join(base, "ani-raw")
+		readyDir := filepath.Join(base, "ani-ready")
+		plan := sampleRemuxPlan()
+		createSamplePlanSourceFiles(t, rawDir, &plan)
+
+		qbit := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: rawDir, State: "uploading"}},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}
+		history := &fakeHistoryStore{publishErr: errors.New("db locked")}
+		runner := &fakeRemuxRunner{
+			remuxFn: func(_ context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+				finalPath := filepath.Join(in.TargetDir, in.TargetName)
+				writeTestFile(t, finalPath, 1024)
+				return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 1024}, nil
+			},
+		}
+
+		svc := NewService(ctx, qbit, history, runner, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			EnrichedCategory: "ani-ready",
+			RemuxTag:         "zamazano",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
+		require.NoError(t, err)
+		svc.Wait()
+
+		_, _, updates, _, _ := history.snapshot()
+		require.Len(t, updates, 1)
+		require.Equal(t, string(domain.StatusProcessing), updates[0].status)
+		require.Contains(t, updates[0].errText, "db locked")
 	})
 }

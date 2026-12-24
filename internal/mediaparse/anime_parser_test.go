@@ -479,6 +479,15 @@ func TestAnimeParser_GroupAndLanguageExtraction(t *testing.T) {
 	groupOutcome := parser.ParseAnimeWithPattern(classified, "Root", "[%g] %t - %e.%*")
 	require.Len(t, groupOutcome.MatchedSubtitles, 1)
 	require.Equal(t, "ExplicitGroup", groupOutcome.MatchedSubtitles[0].GroupName)
+
+	// Container folder language ("RUS Subs") takes priority over video source tag ("JPN BDRip") in filename.
+	bdripClassified := parser.ClassifyAnimeFiles([]string{
+		"Show TV-1/Show (1080p JPN BDRip) ep.01.mkv",
+		"Show TV-1/RUS Subs/[Team]/Show (1080p JPN BDRip) ep.01.ass",
+	})
+	bdripOutcome := parser.ParseAnimeWithPattern(bdripClassified, "Show TV-1", "%* ep.%e%*")
+	require.Len(t, bdripOutcome.MatchedSubtitles, 1)
+	require.Equal(t, "ru", bdripOutcome.MatchedSubtitles[0].Language)
 }
 
 func TestFormatAnimeTargetNames(t *testing.T) {

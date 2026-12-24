@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -2397,11 +2398,11 @@ func TestService_ProcessAnime_RemuxCheckpointReuseAndSpaceRecalculation(t *testi
 
 	// ep2: video(3000) + track(200) + fonts(300) = 3500;
 	// totalBuild=3500, maxEp=3500, 5%=175, poster=300, extras=400+800=1200 -> 8675;
-	// inodes: base(2) + 1 episode(ep2) + poster(1) + extras(2) = 6.
+	// inodes: base(4) + 1 episode(ep2) + poster(1) + extras(2) = 8.
 	diskCalled, _, reqBytes, reqInodes := disk.snapshot()
 	require.True(t, diskCalled)
 	require.Equal(t, uint64(8675), reqBytes)
-	require.Equal(t, uint64(6), reqInodes)
+	require.Equal(t, uint64(8), reqInodes)
 
 	_, inputs = runner.snapshot()
 	require.Len(t, inputs, 1)
@@ -2830,7 +2831,7 @@ func TestService_RetryAnimeRemux(t *testing.T) {
 		_, _, reqBytes, reqInodes := disk.snapshot()
 		// На retry считается место только под ep1 (2000 + 1200 + 300 = 3500) + max(3500) + 5%(175) + poster(300) + extras(1200) = 8675.
 		require.Equal(t, uint64(8675), reqBytes)
-		require.Equal(t, uint64(6), reqInodes)
+		require.Equal(t, uint64(8), reqInodes)
 
 		_, _, updates, _, replaced := history.snapshot()
 		require.Len(t, updates, 1)
@@ -2906,4 +2907,154 @@ func TestService_RecoverStaleProcessing(t *testing.T) {
 		_, err = svcErr.RecoverStaleProcessing(ctx)
 		require.ErrorContains(t, err, "sqlite busy")
 	})
+}
+
+type blockingMoveTorrentClient struct {
+	fakeTorrentClient
+}
+
+func (*blockingMoveTorrentClient) GetDownload(ctx context.Context, _ string) (TorrentDownload, error) {
+	<-ctx.Done()
+	return TorrentDownload{}, fmt.Errorf("%w: %w", domain.ErrAnimeProcQBittorrentUnavailable, ctx.Err())
+}
+
+func TestService_FlatRenameCollisionsAndOrdering(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	t.Run("avoids colliding with existing unmoved poster and keeps existing extra in place", func(t *testing.T) {
+		t.Parallel()
+
+		base := t.TempDir()
+		rawDir := filepath.Join(base, "ani-raw")
+		plan := domain.AnimeEnrichmentPlan{
+			TorrentHash:     "h-collide",
+			Title:           "Show",
+			SeasonCode:      "S01",
+			DefaultStrategy: domain.StrategyFlatRename,
+			PosterFile:      "Show/art/poster.jpg",
+			ExtraFiles: []string{
+				"Show/bonus/NCOP.mkv",
+				"Show/extras/NCOP.mkv",
+			},
+			Episodes: []domain.AnimeEpisodePlan{
+				{
+					EpisodeNumber:   1,
+					EpisodeCode:     "E01",
+					VideoSourcePath: "Show/ep01.mkv",
+					BaseTargetName:  "Show - S01E01",
+					FlatVideoTarget: "Show - S01E01.mkv",
+				},
+			},
+			Snapshot: domain.InputSnapshot{
+				Files: []domain.InputSnapshotFile{
+					{Path: "Show/ep01.mkv", Size: 100},
+					{Path: "Show/art/poster.jpg", Size: 10},
+					{Path: "Show/poster.jpg", Size: 20},
+					{Path: "Show/bonus/NCOP.mkv", Size: 30},
+					{Path: "Show/extras/NCOP.mkv", Size: 40},
+				},
+			},
+		}
+
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{
+				Hash:     "h-collide",
+				Category: "ani-raw",
+				SavePath: rawDir,
+			}},
+		}
+		history := &fakeHistoryStore{}
+		svc := NewService(ctx, qbit, history, nil, nil, nil, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
+
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyFlatRename})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateCompleted, res.State)
+
+		var posterOp, bonusOp, existingExtraOp domain.AnimePlannedFileOp
+		for _, op := range res.Operations {
+			switch op.SourcePath {
+			case "Show/art/poster.jpg":
+				posterOp = op
+			case "Show/bonus/NCOP.mkv":
+				bonusOp = op
+			case "Show/extras/NCOP.mkv":
+				existingExtraOp = op
+			}
+		}
+		require.Equal(t, "Show/poster (2).jpg", posterOp.TargetPath)
+		require.Equal(t, "Show/extras/NCOP.mkv", existingExtraOp.TargetPath)
+		require.Equal(t, "Show/extras/NCOP (2).mkv", bonusOp.TargetPath)
+	})
+
+	t.Run("AutoTMM rejects missing target category path before mutating qbittorrent", func(t *testing.T) {
+		t.Parallel()
+
+		rawDir := filepath.Join(t.TempDir(), "ani-raw")
+		plan := domain.AnimeEnrichmentPlan{
+			TorrentHash:     "h-atm",
+			Title:           "Show",
+			SeasonCode:      "S01",
+			DefaultStrategy: domain.StrategyFlatRename,
+			Episodes: []domain.AnimeEpisodePlan{
+				{
+					EpisodeNumber:   1,
+					EpisodeCode:     "E01",
+					VideoSourcePath: "Show/ep01.mkv",
+					FlatVideoTarget: "Show - S01E01.mkv",
+				},
+			},
+		}
+
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{
+				Hash:     "h-atm",
+				Category: "ani-raw",
+				SavePath: rawDir,
+				AutoTMM:  true,
+			}},
+			categoryErr: domain.ErrAnimeProcTargetCategoryNotSet,
+		}
+		svc := NewService(ctx, qbit, &fakeHistoryStore{}, nil, nil, nil, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyFlatRename})
+		require.ErrorIs(t, err, domain.ErrAnimeProcTargetCategoryNotSet)
+		require.Empty(t, qbit.renames)
+		require.Empty(t, qbit.categories)
+	})
+
+	t.Run("waitForTorrentMove timeout does not report qbittorrent unavailable", func(t *testing.T) {
+		t.Parallel()
+
+		rawDir := filepath.Join(t.TempDir(), "ani-raw")
+		readyDir := filepath.Join(t.TempDir(), "ani-ready")
+		svc := NewService(ctx, &blockingMoveTorrentClient{}, &fakeHistoryStore{}, nil, nil, nil, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.moveWaitTimeout = 20 * time.Millisecond
+		svc.movePollInterval = 5 * time.Millisecond
+
+		err := svc.waitForTorrentMove(ctx, "h-move", rawDir, readyDir)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, domain.ErrAnimeProcQBittorrentUnavailable)
+	})
+}
+
+func TestOrderRenameStepsBreaksChains(t *testing.T) {
+	t.Parallel()
+
+	steps := []domain.ApplyExecutedStep{
+		{Kind: domain.ApplyStepKindRename, SourcePath: "Show/a.mkv", TargetPath: "Show/b.mkv"},
+		{Kind: domain.ApplyStepKindRename, SourcePath: "Show/b.mkv", TargetPath: "Show/c.mkv"},
+	}
+	ordered := orderRenameSteps(steps)
+	require.Len(t, ordered, 2)
+	require.Equal(t, "Show/b.mkv", ordered[0].SourcePath)
+	require.Equal(t, "Show/a.mkv", ordered[1].SourcePath)
 }

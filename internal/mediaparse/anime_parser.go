@@ -558,7 +558,20 @@ func extractAnimeTrackGroupAndLanguage(filePath, commonRoot, capturedGroup strin
 }
 
 func detectTrackLanguage(relDirs []string, baseNoExt string) string {
-	// Сначала проверяем токены суффиксов имени файла справа налево, затем подкаталоги от глубокого к корневому.
+	// Сначала проверяем явный языковой маркер в контейнерных папках (RUS Subs, ENG Subs, JPN Sound),
+	// чтобы теги источника видео (например, JPN BDRip) в имени файла не перебивали язык дорожки.
+	for i := len(relDirs) - 1; i >= 0; i-- {
+		if !isContainerFolder(relDirs[i]) {
+			continue
+		}
+		for _, tok := range splitLanguageTokens(relDirs[i]) {
+			if lang, ok := matchLanguageToken(tok); ok {
+				return lang
+			}
+		}
+	}
+
+	// Затем проверяем токены суффиксов имени файла справа налево, затем остальные подкаталоги.
 	fileTokens := splitLanguageTokens(baseNoExt)
 	for i := len(fileTokens) - 1; i >= 0; i-- {
 		if lang, ok := matchLanguageToken(fileTokens[i]); ok {

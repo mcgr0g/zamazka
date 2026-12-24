@@ -20,7 +20,6 @@ const (
 )
 
 var (
-	utf8BOM          = []byte{0xEF, 0xBB, 0xBF}
 	utf16LEBOM       = []byte{0xFF, 0xFE}
 	utf16BEBOM       = []byte{0xFE, 0xFF}
 	utf8RuneErrorSeq = []byte(string(utf8.RuneError))
@@ -87,7 +86,7 @@ func decodeSubtitleToUTF8(data []byte, language string) (subtitleDecodeResult, e
 	}
 
 	hasNul := bytes.IndexByte(data, 0) >= 0
-	if !hasNul && (bytes.HasPrefix(data, utf8BOM) || utf8.Valid(data)) && utf8.Valid(data) {
+	if !hasNul && utf8.Valid(data) {
 		return subtitleDecodeResult{converted: false}, nil
 	}
 

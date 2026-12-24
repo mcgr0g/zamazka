@@ -90,7 +90,7 @@ func (s *Service) resolveFlatFinalSavePath(ctx context.Context, dl *TorrentDownl
 
 	catSavePath, err := s.torrents.GetCategorySavePath(ctx, s.opts.EnrichedCategory)
 	if err != nil {
-		if errors.Is(err, domain.ErrAnimeProcTargetCategoryNotSet) {
+		if errors.Is(err, domain.ErrAnimeProcTargetCategoryNotSet) && !dl.AutoTMM {
 			return finalSavePath, nil
 		}
 		return "", err
@@ -210,7 +210,40 @@ func buildFlatRenameSteps(ops []domain.AnimePlannedFileOp) []domain.ApplyExecute
 			TargetPath: op.TargetPath,
 		})
 	}
-	return steps
+	return orderRenameSteps(steps)
+}
+
+// orderRenameSteps упорядочивает переименования так, чтобы шаги, освобождающие целевой путь
+// другого шага (цепочки A -> B, B -> C), выполнялись раньше без коллизий в qBittorrent.
+func orderRenameSteps(steps []domain.ApplyExecutedStep) []domain.ApplyExecutedStep {
+	if len(steps) <= 1 {
+		return steps
+	}
+
+	sourceOwner := make(map[string]int, len(steps))
+	for i := range steps {
+		sourceOwner[strings.ToLower(normalizeSlashPath(steps[i].SourcePath))] = i
+	}
+
+	ordered := make([]domain.ApplyExecutedStep, 0, len(steps))
+	visited := make([]uint8, len(steps)) // 0: unvisited, 1: visiting, 2: done
+	var visit func(idx int)
+	visit = func(idx int) {
+		if visited[idx] != 0 {
+			return
+		}
+		visited[idx] = 1
+		targetKey := strings.ToLower(normalizeSlashPath(steps[idx].TargetPath))
+		if blocker, hasBlocker := sourceOwner[targetKey]; hasBlocker && blocker != idx {
+			visit(blocker)
+		}
+		visited[idx] = 2
+		ordered = append(ordered, steps[idx])
+	}
+	for i := range steps {
+		visit(i)
+	}
+	return ordered
 }
 
 func buildFlatIgnoreSteps(ignorePaths []string) []domain.ApplyExecutedStep {
@@ -278,6 +311,9 @@ func (s *Service) waitForTorrentMove(ctx context.Context, hash, sourceSavePath, 
 	for {
 		cur, err := s.torrents.GetDownload(waitCtx, hash)
 		if err != nil {
+			if waitCtx.Err() != nil && ctx.Err() == nil {
+				return fmt.Errorf("wait for qbittorrent move from %q to %q: %w", sourceSavePath, finalSavePath, waitCtx.Err())
+			}
 			return fmt.Errorf("poll download move status: %w", err)
 		}
 		if !strings.EqualFold(strings.TrimSpace(cur.State), qbitMovingState) && pathsEqual(cur.SavePath, finalSavePath) {
@@ -505,84 +541,30 @@ func buildFlatRenameFact(
 	}
 }
 
+type flatRenameCandidate struct {
+	kind     string
+	src      string
+	dir      string
+	fileName string
+	lang     string
+	group    string
+}
+
 func buildFlatRenameOperations(plan *domain.AnimeEnrichmentPlan, finalSavePath string) (commonRoot string, ops []domain.AnimePlannedFileOp, ignorePaths []string, err error) {
 	commonRoot = computeCommonRoot(collectAllPlanPaths(plan))
 	usedTargets := make(map[string]struct{})
+	movingSources := collectMovingSources(plan)
 
-	ops = make([]domain.AnimePlannedFileOp, 0, len(plan.Episodes)+len(plan.ExtraFiles)+1)
+	// Резервируем неподвижные файлы раздачи (не переименовываемые в ops),
+	// чтобы uniqueTargetRelPath не сталкивался с существующим poster/extra/skipped файлом.
+	reserveNonMovingTargets(plan, movingSources, usedTargets)
 
-	for i := range plan.Episodes {
-		ep := &plan.Episodes[i]
-		src := normalizeSlashPath(ep.VideoSourcePath)
-		targetName := strings.TrimSpace(ep.FlatVideoTarget)
-		if targetName == "" && strings.TrimSpace(ep.BaseTargetName) != "" {
-			targetName = strings.TrimSpace(ep.BaseTargetName) + normalizedSourceExt(src)
-		}
-		if targetName == "" {
-			return "", nil, nil, fmt.Errorf("episode %d target filename is required", ep.EpisodeNumber)
-		}
-		targetRel := uniqueTargetRelPath(commonRoot, targetName, usedTargets)
-		ops = append(ops, domain.AnimePlannedFileOp{
-			Kind:       opKindEpisode,
-			SourcePath: src,
-			TargetPath: targetRel,
-		})
+	candidates, err := collectFlatRenameCandidates(plan, commonRoot)
+	if err != nil {
+		return "", nil, nil, err
 	}
 
-	for i := range plan.Episodes {
-		ep := &plan.Episodes[i]
-		for j := range ep.Tracks {
-			tr := &ep.Tracks[j]
-			src := normalizeSlashPath(tr.SourcePath)
-			if src == "" {
-				return "", nil, nil, fmt.Errorf("episode %d track source path is required", ep.EpisodeNumber)
-			}
-			targetName := strings.TrimSpace(tr.FlatTargetName)
-			if targetName == "" {
-				return "", nil, nil, fmt.Errorf("episode %d track %q flat target name is required", ep.EpisodeNumber, src)
-			}
-			targetRel := uniqueTargetRelPath(commonRoot, targetName, usedTargets)
-			ops = append(ops, domain.AnimePlannedFileOp{
-				Kind:       opKindTrack,
-				SourcePath: src,
-				TargetPath: targetRel,
-				Language:   tr.Language,
-				Group:      tr.Group,
-			})
-		}
-	}
-
-	if posterSrc := normalizeSlashPath(plan.PosterFile); posterSrc != "" {
-		ext := normalizedSourceExt(posterSrc)
-		if ext == "" {
-			ext = defaultPosterExt
-		}
-		targetRel := uniqueTargetRelPath(commonRoot, "poster"+ext, usedTargets)
-		ops = append(ops, domain.AnimePlannedFileOp{
-			Kind:       opKindPoster,
-			SourcePath: posterSrc,
-			TargetPath: targetRel,
-		})
-	}
-
-	extrasDir := joinRelPath(commonRoot, extrasDirName)
-	for _, rawExtra := range plan.ExtraFiles {
-		extraSrc := normalizeSlashPath(rawExtra)
-		if extraSrc == "" {
-			continue
-		}
-		baseName := sanitizePathComponent(path.Base(extraSrc))
-		if baseName == "" {
-			baseName = "extra" + normalizedSourceExt(extraSrc)
-		}
-		targetRel := uniqueTargetRelPath(extrasDir, baseName, usedTargets)
-		ops = append(ops, domain.AnimePlannedFileOp{
-			Kind:       opKindExtra,
-			SourcePath: extraSrc,
-			TargetPath: targetRel,
-		})
-	}
-
+	ops = assignFlatRenameTargets(candidates, usedTargets)
 	subdirs := computeIgnoreSubdirs(commonRoot, plan.SkippedFiles, plan.FontFiles)
 	ignorePaths = make([]string, 0, len(subdirs))
 	for _, sub := range subdirs {
@@ -595,6 +577,140 @@ func buildFlatRenameOperations(plan *domain.AnimeEnrichmentPlan, finalSavePath s
 	}
 
 	return commonRoot, ops, ignorePaths, nil
+}
+
+func collectFlatRenameCandidates(plan *domain.AnimeEnrichmentPlan, commonRoot string) ([]flatRenameCandidate, error) {
+	candidates := make([]flatRenameCandidate, 0, len(plan.Episodes)+len(plan.ExtraFiles)+1)
+
+	for i := range plan.Episodes {
+		ep := &plan.Episodes[i]
+		src := normalizeSlashPath(ep.VideoSourcePath)
+		targetName := strings.TrimSpace(ep.FlatVideoTarget)
+		if targetName == "" && strings.TrimSpace(ep.BaseTargetName) != "" {
+			targetName = strings.TrimSpace(ep.BaseTargetName) + normalizedSourceExt(src)
+		}
+		if targetName == "" {
+			return nil, fmt.Errorf("episode %d target filename is required", ep.EpisodeNumber)
+		}
+		candidates = append(candidates, flatRenameCandidate{kind: opKindEpisode, src: src, dir: commonRoot, fileName: targetName})
+	}
+
+	for i := range plan.Episodes {
+		ep := &plan.Episodes[i]
+		for j := range ep.Tracks {
+			tr := &ep.Tracks[j]
+			src := normalizeSlashPath(tr.SourcePath)
+			if src == "" {
+				return nil, fmt.Errorf("episode %d track source path is required", ep.EpisodeNumber)
+			}
+			targetName := strings.TrimSpace(tr.FlatTargetName)
+			if targetName == "" {
+				return nil, fmt.Errorf("episode %d track %q flat target name is required", ep.EpisodeNumber, src)
+			}
+			candidates = append(candidates, flatRenameCandidate{
+				kind: opKindTrack, src: src, dir: commonRoot, fileName: targetName, lang: tr.Language, group: tr.Group,
+			})
+		}
+	}
+
+	if posterSrc := normalizeSlashPath(plan.PosterFile); posterSrc != "" {
+		ext := normalizedSourceExt(posterSrc)
+		if ext == "" {
+			ext = defaultPosterExt
+		}
+		candidates = append(candidates, flatRenameCandidate{kind: opKindPoster, src: posterSrc, dir: commonRoot, fileName: "poster" + ext})
+	}
+
+	extrasDir := joinRelPath(commonRoot, extrasDirName)
+	for _, rawExtra := range plan.ExtraFiles {
+		extraSrc := normalizeSlashPath(rawExtra)
+		if extraSrc == "" {
+			continue
+		}
+		baseName := sanitizePathComponent(path.Base(extraSrc))
+		if baseName == "" {
+			baseName = "extra" + normalizedSourceExt(extraSrc)
+		}
+		candidates = append(candidates, flatRenameCandidate{kind: opKindExtra, src: extraSrc, dir: extrasDir, fileName: baseName})
+	}
+
+	return candidates, nil
+}
+
+func assignFlatRenameTargets(candidates []flatRenameCandidate, usedTargets map[string]struct{}) []domain.AnimePlannedFileOp {
+	// Сначала закрепляем no-op файлы, уже лежащие по целевому пути, чтобы они не получили суффикс (2).
+	assigned := make([]string, len(candidates))
+	for i := range candidates {
+		c := &candidates[i]
+		desired := joinRelPath(c.dir, c.fileName)
+		key := strings.ToLower(desired)
+		if strings.EqualFold(c.src, desired) {
+			if _, exists := usedTargets[key]; !exists {
+				usedTargets[key] = struct{}{}
+				assigned[i] = c.src
+			}
+		}
+	}
+
+	ops := make([]domain.AnimePlannedFileOp, 0, len(candidates))
+	for i := range candidates {
+		c := &candidates[i]
+		targetRel := assigned[i]
+		if targetRel == "" {
+			targetRel = uniqueTargetRelPath(c.dir, c.fileName, usedTargets)
+		}
+		ops = append(ops, domain.AnimePlannedFileOp{
+			Kind:       c.kind,
+			SourcePath: c.src,
+			TargetPath: targetRel,
+			Language:   c.lang,
+			Group:      c.group,
+		})
+	}
+	return ops
+}
+
+func collectMovingSources(plan *domain.AnimeEnrichmentPlan) map[string]struct{} {
+	moving := make(map[string]struct{})
+	add := func(raw string) {
+		if clean := normalizeSlashPath(raw); clean != "" {
+			moving[strings.ToLower(clean)] = struct{}{}
+		}
+	}
+	for i := range plan.Episodes {
+		add(plan.Episodes[i].VideoSourcePath)
+		for j := range plan.Episodes[i].Tracks {
+			add(plan.Episodes[i].Tracks[j].SourcePath)
+		}
+	}
+	add(plan.PosterFile)
+	for _, rawExtra := range plan.ExtraFiles {
+		add(rawExtra)
+	}
+	return moving
+}
+
+func reserveNonMovingTargets(plan *domain.AnimeEnrichmentPlan, moving, used map[string]struct{}) {
+	reserve := func(raw string) {
+		clean := normalizeSlashPath(raw)
+		if clean == "" {
+			return
+		}
+		key := strings.ToLower(clean)
+		if _, isMoving := moving[key]; isMoving {
+			return
+		}
+		used[key] = struct{}{}
+	}
+	for i := range plan.Snapshot.Files {
+		reserve(plan.Snapshot.Files[i].Path)
+	}
+	for _, p := range plan.SkippedFiles {
+		reserve(p)
+	}
+	for _, p := range plan.FontFiles {
+		reserve(p)
+	}
 }
 
 func collectAllPlanPaths(plan *domain.AnimeEnrichmentPlan) []string {
