@@ -1632,3 +1632,112 @@ func TestAnalyzeAnime_NormalizesExtensionAndRejectsInvalidPathTitle(t *testing.T
 	require.Equal(t, "Re Zero - S01E01.mkv", reZeroRes.Plan.Episodes[0].RemuxTargetName)
 	require.Equal(t, "Re Zero - S01E01.mkv", reZeroRes.Plan.Episodes[0].FlatVideoTarget)
 }
+
+func TestAnalyzeAnime_RefinementPreservesStrategyContextAndModeAuto(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	parser := mediaparse.NewAnimeParser(
+		[]mediaparse.ParseStrategy{
+			{
+				Name:          "Папка задаёт название и сезон",
+				HasRootFolder: true,
+				FolderPattern: "%t S%s",
+				FilePattern:   "ep.%e%*",
+			},
+		},
+		mediaparse.MediaExtensions{
+			Video:     []string{".mkv"},
+			Audio:     []string{".mka"},
+			Subtitles: []string{".ass"},
+		},
+		mediaparse.DefaultAnimeExtrasRules(),
+	)
+
+	reader := &fakeTorrentReader{
+		download: TorrentDownload{
+			Hash:     "h-folder-strategy",
+			Name:     "Frieren S1",
+			Category: "ani-raw",
+			Progress: 1,
+		},
+		files: []TorrentFile{
+			{Name: "Frieren S1/ep.01.mkv", Size: 5000},
+			{Name: "Frieren S1/ep.01 alt.mkv", Size: 4000},
+			{Name: "Frieren S1/RUS Sound/[AniLibria]/ep.01.mka", Size: 1000},
+			{Name: "Frieren S1/RUS Sound/[SHIZA]/ep.01.mka", Size: 1000},
+		},
+	}
+	svc := NewService(reader, &fakeHistoryReader{}, nil, parser, Options{DefaultStrategy: domain.StrategyRemux}, nil)
+
+	initial, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-folder-strategy"})
+	require.NoError(t, err)
+	require.Equal(t, "Папка задаёт название и сезон", initial.MatchedStrategyName)
+	require.Equal(t, "ep.%e%*", initial.MatchedPattern)
+	require.Equal(t, "Frieren", initial.Title)
+	require.Equal(t, "1", initial.Season)
+	require.NotNil(t, initial.Plan)
+	require.Equal(t, domain.ModeAuto, initial.Plan.Mode)
+
+	// Уточнение групп, ролей спорных видео и названия без смены паттерна сохраняет folder_pattern, MatchedStrategyName и ModeAuto.
+	refined, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+		TorrentHash:     "h-folder-strategy",
+		ManualSubmitted: false,
+		Pattern:         "ep.%e%*",
+		Title:           "Frieren Custom",
+		Season:          "2",
+		VoiceGroups: []domain.AnimeGroupPreference{
+			{Name: "AniLibria", Enabled: true, Order: 1},
+			{Name: "SHIZA", Enabled: false, Order: 2},
+		},
+		EpisodeSelections: []domain.AnimeEpisodeSelection{
+			{
+				EpisodeNumber: 1,
+				Videos: []domain.AnimeVideoSelection{
+					{Path: "Frieren S1/ep.01.mkv", Role: domain.AnimeVideoRoleSkip},
+					{Path: "Frieren S1/ep.01 alt.mkv", Role: domain.AnimeVideoRoleMain},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, domain.AnimeAnalysisStateConflicts, refined.State)
+	require.Equal(t, "Папка задаёт название и сезон", refined.MatchedStrategyName)
+	require.Equal(t, "ep.%e%*", refined.MatchedPattern)
+	require.Equal(t, "Frieren Custom", refined.Title)
+	require.Equal(t, "2", refined.Season)
+	require.NotNil(t, refined.Plan)
+	require.Equal(t, domain.ModeAuto, refined.Plan.Mode)
+	require.Equal(t, []string{"AniLibria"}, refined.Plan.SelectedVoiceGroups)
+	require.Equal(t, "Frieren Custom - S02E01.mkv", refined.Plan.FirstTargetName)
+	require.Equal(t, "Frieren S1/ep.01 alt.mkv", refined.Plan.Episodes[0].VideoSourcePath)
+
+	// При неизменённых Title/Season пересчёт также сохраняет значения из folder_pattern.
+	refinedAutoMeta, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+		TorrentHash:     "h-folder-strategy",
+		ManualSubmitted: false,
+		VoiceGroups: []domain.AnimeGroupPreference{
+			{Name: "AniLibria", Enabled: false, Order: 1},
+			{Name: "SHIZA", Enabled: true, Order: 2},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Папка задаёт название и сезон", refinedAutoMeta.MatchedStrategyName)
+	require.Equal(t, "Frieren", refinedAutoMeta.Title)
+	require.Equal(t, "1", refinedAutoMeta.Season)
+	require.NotNil(t, refinedAutoMeta.Plan)
+	require.Equal(t, domain.ModeAuto, refinedAutoMeta.Plan.Mode)
+
+	// Изменение паттерна переводит разбор в ParseAnimeWithPattern (без folder_pattern) и ModeManual.
+	manualRes, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+		TorrentHash:     "h-folder-strategy",
+		ManualSubmitted: true,
+		Pattern:         "ep.%e%*",
+		Title:           "Frieren",
+		Season:          "1",
+	})
+	require.NoError(t, err)
+	require.Empty(t, manualRes.MatchedStrategyName)
+	require.NotNil(t, manualRes.Plan)
+	require.Equal(t, domain.ModeManual, manualRes.Plan.Mode)
+}

@@ -26,7 +26,7 @@
   - *Проблема:* `validateDistinctTargetDir` запрещает только `targetDir` внутри `sourceDir`, но пропускает обратную вложенность (`sourceDir` внутри `catSavePath` / `targetDir`, например `ani-raw = /media/anime/raw`, `ani-ready = /media/anime`), а также не учитывает регистронезависимые ФС (macOS/Windows) и символические ссылки.
   - *Решение до кода:* расширить Req 1.4 на двустороннюю проверку непересечения (плюс symlink / case-insensitive ФС).
 
-- [ ] **S3. Разграничение уточнения групп/ролей и переопределения ручного паттерна** (`anime-analysis` Req 3.4, 5.1, 6.4, `internal/web/anime_analysis.go`, `internal/mediaparse/anime_parser.go`)
+- [x] **S3. Разграничение уточнения групп/ролей и переопределения ручного паттерна** (`anime-analysis` Req 3.4, 5.1, 6.4, `internal/web/anime_analysis.go`, `internal/mediaparse/anime_parser.go`)
   - *Проблема:* любой `POST /analysis` на экране аниме передаёт `ManualSubmitted = true`, что отключает `folder_pattern` стратегии (`folderMeta = nil`), сбрасывает `MatchedStrategyName` и переводит план в `ModeManual` даже при простом снятии галочки с одной группы озвучки.
   - *Решение до кода:* уточнить в спеке `anime-analysis`, должен ли пересчёт без изменения паттерна сохранять контекст сработавшей стратегии и `ModeAuto`.
 

@@ -162,7 +162,7 @@ func (h *appHandler) handleAnimeAnalysisPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	req := parseAnimeAnalysisRequest(r, hash, true)
+	req := parseAnimeAnalysisRequest(r, hash, resolveAnimePostManualSubmitted(r))
 	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), req)
 	if err != nil {
 		if validationMsg := animeValidationMessage(err); validationMsg != "" {
@@ -341,12 +341,12 @@ func (h *appHandler) dispatchAnimeApply(
 func (h *appHandler) renderAnimeValidationError(w http.ResponseWriter, r *http.Request, req *domain.AnimeAnalysisRequest, validationMsg string) {
 	reanalyzeReq := domain.AnimeAnalysisRequest{
 		TorrentHash: req.TorrentHash,
+		Title:       req.Title,
+		Season:      req.Season,
 	}
 	if req.ManualSubmitted && strings.TrimSpace(req.Pattern) != "" {
 		reanalyzeReq.ManualSubmitted = true
 		reanalyzeReq.Pattern = req.Pattern
-		reanalyzeReq.Title = req.Title
-		reanalyzeReq.Season = req.Season
 	}
 
 	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), reanalyzeReq)
@@ -357,16 +357,16 @@ func (h *appHandler) renderAnimeValidationError(w http.ResponseWriter, r *http.R
 
 	if req.ManualSubmitted {
 		res.EditablePattern = strings.TrimSpace(req.Pattern)
-		if r.PostForm.Has("title") {
-			res.Title = strings.TrimSpace(req.Title)
-		} else if v := strings.TrimSpace(req.Title); v != "" {
-			res.Title = v
-		}
-		if r.PostForm.Has("season") {
-			res.Season = strings.TrimSpace(req.Season)
-		} else if v := strings.TrimSpace(req.Season); v != "" {
-			res.Season = v
-		}
+	}
+	if r.PostForm.Has("title") {
+		res.Title = strings.TrimSpace(req.Title)
+	} else if v := strings.TrimSpace(req.Title); v != "" {
+		res.Title = v
+	}
+	if r.PostForm.Has("season") {
+		res.Season = strings.TrimSpace(req.Season)
+	} else if v := strings.TrimSpace(req.Season); v != "" {
+		res.Season = v
 	}
 
 	snapshotReq := reanalyzeReq
@@ -376,7 +376,7 @@ func (h *appHandler) renderAnimeValidationError(w http.ResponseWriter, r *http.R
 	data := h.buildAnimeAnalysisViewData(&res, validationMsg)
 	data.HasPlan = false
 	data.PlanJSON = ""
-	data.ManualSubmitted = req.ManualSubmitted
+	data.ManualSubmitted = req.ManualSubmitted && (strings.TrimSpace(req.Pattern) != "" || !r.PostForm.Has("manual") || strings.TrimSpace(r.PostForm.Get("manual")) == "1")
 	data.SnapshotURL = h.animeSnapshotURLForRequest(&snapshotReq)
 	applyAnimeGroupPreferencesToViewData(data.VoiceGroups, req.VoiceGroups)
 	applyAnimeGroupPreferencesToViewData(data.SubtitleGroups, req.SubtitleGroups)
@@ -753,7 +753,9 @@ func (h *appHandler) animeSnapshotURL(hash string) string {
 // animeSnapshotURLForRequest добавляет к ссылке на снимок текущие ручные правки, настройки групп и роли спорных видео.
 func (h *appHandler) animeSnapshotURLForRequest(req *domain.AnimeAnalysisRequest) string {
 	base := h.animeSnapshotURL(req.TorrentHash)
-	if !req.ManualSubmitted && len(req.VoiceGroups) == 0 && len(req.SubtitleGroups) == 0 && len(req.EpisodeSelections) == 0 {
+	hasTitle := strings.TrimSpace(req.Title) != ""
+	hasSeason := strings.TrimSpace(req.Season) != ""
+	if !req.ManualSubmitted && !hasTitle && !hasSeason && len(req.VoiceGroups) == 0 && len(req.SubtitleGroups) == 0 && len(req.EpisodeSelections) == 0 {
 		return base
 	}
 
@@ -763,6 +765,13 @@ func (h *appHandler) animeSnapshotURLForRequest(req *domain.AnimeAnalysisRequest
 		q.Set("pattern", req.Pattern)
 		q.Set("title", req.Title)
 		q.Set("season", req.Season)
+	} else {
+		if hasTitle {
+			q.Set("title", req.Title)
+		}
+		if hasSeason {
+			q.Set("season", req.Season)
+		}
 	}
 	appendAnimeGroupQuery(q, "vg", req.VoiceGroups)
 	appendAnimeGroupQuery(q, "sg", req.SubtitleGroups)
@@ -791,6 +800,8 @@ func parseAnimeRequestFromQuery(r *http.Request, hash string) domain.AnimeAnalys
 	q := r.URL.Query()
 	req := domain.AnimeAnalysisRequest{
 		TorrentHash:       hash,
+		Title:             q.Get("title"),
+		Season:            q.Get("season"),
 		VoiceGroups:       parseAnimeGroupPrefsFromQuery(q["vg"]),
 		SubtitleGroups:    parseAnimeGroupPrefsFromQuery(q["sg"]),
 		EpisodeSelections: parseAnimeEpisodeSelectionsFromQuery(q["ep_role"]),
@@ -798,8 +809,6 @@ func parseAnimeRequestFromQuery(r *http.Request, hash string) domain.AnimeAnalys
 	if q.Get("manual") == "1" && strings.TrimSpace(q.Get("pattern")) != "" {
 		req.ManualSubmitted = true
 		req.Pattern = q.Get("pattern")
-		req.Title = q.Get("title")
-		req.Season = q.Get("season")
 	}
 	return req
 }
@@ -855,6 +864,21 @@ func parseAnimeEpisodeSelectionsFromQuery(raw []string) []domain.AnimeEpisodeSel
 		})
 	}
 	return out
+}
+
+func resolveAnimePostManualSubmitted(r *http.Request) bool {
+	if !r.PostForm.Has("manual") {
+		return true
+	}
+	if strings.TrimSpace(r.PostForm.Get("manual")) == "1" {
+		return true
+	}
+	matchedPattern := strings.TrimSpace(r.PostForm.Get("matched_pattern"))
+	if matchedPattern == "" {
+		return true
+	}
+	submittedPattern := strings.TrimSpace(r.PostForm.Get("pattern"))
+	return submittedPattern != matchedPattern
 }
 
 func parseAnimeAnalysisRequest(r *http.Request, hash string, manualSubmitted bool) domain.AnimeAnalysisRequest {

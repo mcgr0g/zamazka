@@ -153,7 +153,7 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 		return result, nil
 	}
 
-	mixedSeasons := hasMixedExtractedSeasons(outcome.MatchedVideos) && (!req.ManualSubmitted || strings.TrimSpace(req.Season) == "")
+	mixedSeasons := hasMixedExtractedSeasons(outcome.MatchedVideos) && strings.TrimSpace(req.Season) == ""
 	title, season := resolveAnimeMetadata(&req, outcome.MatchedVideos, mixedSeasons)
 	seasonCode := formatSeasonCode(season)
 	result.Title = title
@@ -497,13 +497,11 @@ func resolveAnimeMetadata(req *domain.AnimeAnalysisRequest, matched []mediaparse
 		}
 	}
 
-	if req.ManualSubmitted {
-		if v := strings.TrimSpace(req.Title); v != "" {
-			title = v
-		}
-		if v := strings.TrimSpace(req.Season); v != "" {
-			season = v
-		}
+	if v := strings.TrimSpace(req.Title); v != "" {
+		title = v
+	}
+	if v := strings.TrimSpace(req.Season); v != "" {
+		season = v
 	}
 
 	return title, season

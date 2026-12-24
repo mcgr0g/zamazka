@@ -292,6 +292,8 @@
       <form method="post" action="{{.FormActionURL}}">
         <input type="hidden" name="type" value="anime">
         <input type="hidden" name="hash" value="{{.TorrentHash}}">
+        <input type="hidden" name="manual" value="{{if .ManualSubmitted}}1{{else}}0{{end}}">
+        <input type="hidden" name="matched_pattern" value="{{.MatchedPattern}}">
 
         {{- if or .VoiceGroups .SubtitleGroups}}
         <section class="box mb-4">

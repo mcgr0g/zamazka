@@ -1292,3 +1292,189 @@ func TestAnimeAnalysis_SnapshotAndApply(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 }
+
+func TestAnimeAnalysis_StrategyRefinementVsManualPattern(t *testing.T) {
+	t.Parallel()
+
+	var lastReq domain.AnimeAnalysisRequest
+	var lastSnapReq domain.AnimeAnalysisRequest
+	svc := &fakeAnimeAnalysisService{
+		analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+			lastReq = req
+			if req.ManualSubmitted && strings.TrimSpace(req.Pattern) == "" {
+				return domain.AnimeAnalysisResult{}, domain.ErrAnalysisEmptyPattern
+			}
+			title := strings.TrimSpace(req.Title)
+			if title == "" {
+				title = "Frieren"
+			}
+			season := strings.TrimSpace(req.Season)
+			if season == "" {
+				season = "1"
+			}
+			strategyName := "Папка задаёт название"
+			mode := domain.ModeAuto
+			pattern := "ep.%e%*"
+			if req.ManualSubmitted {
+				strategyName = ""
+				mode = domain.ModeManual
+				pattern = strings.TrimSpace(req.Pattern)
+			}
+			return domain.AnimeAnalysisResult{
+				State:               domain.AnimeAnalysisStateSuccess,
+				TorrentHash:         req.TorrentHash,
+				TorrentName:         "Frieren S1",
+				Category:            "ani-raw",
+				MatchedStrategyName: strategyName,
+				MatchedPattern:      pattern,
+				EditablePattern:     pattern,
+				Title:               title,
+				Season:              season,
+				SeasonCode:          "S0" + season,
+				VoiceGroups: []domain.AnimeGroupSummary{
+					{Kind: domain.AnimeTrackKindAudio, Name: "AniLibria", Enabled: true, Order: 1, CoverageCount: 1, TotalEpisodes: 1},
+					{Kind: domain.AnimeTrackKindAudio, Name: "SHIZA", Enabled: false, Order: 2, CoverageCount: 1, TotalEpisodes: 1},
+				},
+				Plan: &domain.AnimeEnrichmentPlan{
+					TorrentHash:         req.TorrentHash,
+					Title:               title,
+					SeasonCode:          "S0" + season,
+					Mode:                mode,
+					DefaultStrategy:     domain.StrategyRemux,
+					MatchedPattern:      pattern,
+					FirstTargetName:     title + " - S0" + season + "E01.mkv",
+					LastTargetName:      title + " - S0" + season + "E01.mkv",
+					RangeSummary:        title + " - S0" + season + "E01.mkv",
+					SelectedVoiceGroups: []string{"AniLibria"},
+					Episodes: []domain.AnimeEpisodePlan{
+						{EpisodeNumber: 1, EpisodeCode: "E01", VideoSourcePath: "ep.01.mkv", RemuxTargetName: title + " - S0" + season + "E01.mkv"},
+					},
+				},
+			}, nil
+		},
+		snapshotFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeDiagnosticSnapshot, error) {
+			lastSnapReq = req
+			return domain.AnimeDiagnosticSnapshot{TorrentHash: req.TorrentHash}, nil
+		},
+	}
+
+	h := newAnimeTestHandler(t, svc, nil)
+
+	// 1. Начальный GET рендерит manual=0 и matched_pattern в форме пересчёта.
+	getReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=anime&hash=h-s3", http.NoBody)
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	require.Equal(t, http.StatusOK, getRec.Code)
+	getDoc, err := goquery.NewDocumentFromReader(getRec.Body)
+	require.NoError(t, err)
+	recalcForm := getDoc.Find(`form[action="/zamazka/analysis"]`)
+	require.Equal(t, "0", recalcForm.Find(`input[name="manual"]`).AttrOr("value", ""))
+	require.Equal(t, "ep.%e%*", recalcForm.Find(`input[name="matched_pattern"]`).AttrOr("value", ""))
+
+	// 2. Пересчёт групп и названия без изменения паттерна сохраняет ManualSubmitted=false, MatchedStrategyName и ModeAuto.
+	refineForm := url.Values{
+		"type":                  {"anime"},
+		"hash":                  {"h-s3"},
+		"manual":                {"0"},
+		"matched_pattern":       {"ep.%e%*"},
+		"pattern":               {"ep.%e%*"},
+		"title":                 {"Frieren Edited"},
+		"season":                {"2"},
+		"voice_group_name_0":    {"AniLibria"},
+		"voice_group_enabled_0": {"1"},
+		"voice_group_order_0":   {"1"},
+		"voice_group_name_1":    {"SHIZA"},
+		"voice_group_order_1":   {"2"},
+	}
+	postReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(refineForm.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postRec := httptest.NewRecorder()
+	h.ServeHTTP(postRec, postReq)
+	require.Equal(t, http.StatusOK, postRec.Code)
+	require.False(t, lastReq.ManualSubmitted)
+	require.Equal(t, "Frieren Edited", lastReq.Title)
+	require.Equal(t, "2", lastReq.Season)
+
+	postDoc, err := goquery.NewDocumentFromReader(postRec.Body)
+	require.NoError(t, err)
+	require.Contains(t, postDoc.Text(), "Папка задаёт название")
+	require.Equal(t, "0", postDoc.Find(`form[action="/zamazka/analysis"] input[name="manual"]`).AttrOr("value", ""))
+	require.Equal(t, "0", postDoc.Find(`form[action="/zamazka/analysis/apply"] input[name="manual"]`).AttrOr("value", ""))
+
+	var planInForm domain.AnimeEnrichmentPlan
+	require.NoError(t, json.Unmarshal([]byte(postDoc.Find(`form[action="/zamazka/analysis/apply"] input[name="plan_json"]`).AttrOr("value", "")), &planInForm))
+	require.Equal(t, domain.ModeAuto, planInForm.Mode)
+
+	// Ссылка на диагностический снимок сохраняет группы и title/season без manual=1.
+	snapHref := postDoc.Find(`a[href*="/zamazka/analysis/snapshot"]`).AttrOr("href", "")
+	snapURL, err := url.Parse(snapHref)
+	require.NoError(t, err)
+	require.Empty(t, snapURL.Query().Get("manual"))
+	require.Equal(t, "Frieren Edited", snapURL.Query().Get("title"))
+	require.Equal(t, "2", snapURL.Query().Get("season"))
+
+	snapReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, snapHref, http.NoBody)
+	snapRec := httptest.NewRecorder()
+	h.ServeHTTP(snapRec, snapReq)
+	require.Equal(t, http.StatusOK, snapRec.Code)
+	require.False(t, lastSnapReq.ManualSubmitted)
+	require.Equal(t, "Frieren Edited", lastSnapReq.Title)
+	require.Equal(t, "2", lastSnapReq.Season)
+
+	// 3. Очистка паттерна из auto-режима возвращает 422, но оставляет manual=0, чтобы возврат исходного паттерна сохранял ModeAuto.
+	emptyForm := url.Values{
+		"type":            {"anime"},
+		"hash":            {"h-s3"},
+		"manual":          {"0"},
+		"matched_pattern": {"ep.%e%*"},
+		"pattern":         {"   "},
+		"title":           {"Frieren"},
+		"season":          {"1"},
+	}
+	emptyReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(emptyForm.Encode()))
+	emptyReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	emptyRec := httptest.NewRecorder()
+	h.ServeHTTP(emptyRec, emptyReq)
+	require.Equal(t, http.StatusUnprocessableEntity, emptyRec.Code)
+	emptyDoc, err := goquery.NewDocumentFromReader(emptyRec.Body)
+	require.NoError(t, err)
+	require.Equal(t, "0", emptyDoc.Find(`form[action="/zamazka/analysis"] input[name="manual"]`).AttrOr("value", ""))
+
+	// 4. Изменение текста паттерна переводит разбор в ManualSubmitted=true и ModeManual.
+	overrideForm := url.Values{
+		"type":            {"anime"},
+		"hash":            {"h-s3"},
+		"manual":          {"0"},
+		"matched_pattern": {"ep.%e%*"},
+		"pattern":         {"[%g] %t - %e%*"},
+		"title":           {"Frieren"},
+		"season":          {"1"},
+	}
+	overrideReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(overrideForm.Encode()))
+	overrideReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	overrideRec := httptest.NewRecorder()
+	h.ServeHTTP(overrideRec, overrideReq)
+	require.Equal(t, http.StatusOK, overrideRec.Code)
+	require.True(t, lastReq.ManualSubmitted)
+	overrideDoc, err := goquery.NewDocumentFromReader(overrideRec.Body)
+	require.NoError(t, err)
+	require.Equal(t, "1", overrideDoc.Find(`form[action="/zamazka/analysis"] input[name="manual"]`).AttrOr("value", ""))
+	require.Equal(t, "1", overrideDoc.Find(`form[action="/zamazka/analysis/apply"] input[name="manual"]`).AttrOr("value", ""))
+
+	// 5. Если изначально ни одна стратегия не сработала (matched_pattern пуст), пересчёт переводит в ManualSubmitted=true.
+	unmatchedForm := url.Values{
+		"type":            {"anime"},
+		"hash":            {"h-s3"},
+		"manual":          {"0"},
+		"matched_pattern": {""},
+		"pattern":         {"ep.%e%*"},
+		"title":           {"Frieren"},
+		"season":          {"1"},
+	}
+	unmatchedReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(unmatchedForm.Encode()))
+	unmatchedReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	unmatchedRec := httptest.NewRecorder()
+	h.ServeHTTP(unmatchedRec, unmatchedReq)
+	require.Equal(t, http.StatusOK, unmatchedRec.Code)
+	require.True(t, lastReq.ManualSubmitted)
+}
