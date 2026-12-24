@@ -134,6 +134,35 @@ func TestRetryAnimeRemux_StagedFinalizationGateway(t *testing.T) {
 		require.ErrorIs(t, retryErr, domain.ErrApplySnapshotMismatch)
 		require.Equal(t, 1, ap.calls)
 	})
+
+	t.Run("returns conflict if concurrent stage appeared and reset on second call", func(t *testing.T) {
+		files := make([]applyprocessing.TorrentFile, 0, len(snap.Files))
+		for i := range snap.Files {
+			files = append(files, applyprocessing.TorrentFile{Name: snap.Files[i].Path, Size: snap.Files[i].Size})
+		}
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, SavePath: "/downloads"},
+			files:    files,
+		}
+		hs := &fakeHistoryStore{
+			animeRecord: &domain.Anime{
+				TorrentHash: hash,
+				Strategy:    string(domain.StrategyRemux),
+				PlanJSON:    string(validPlanBytes),
+				PlanDigest:  validDigest,
+			},
+		}
+		ap := &sequenceAnimeProcessor{
+			results: []domain.AnimeProcessResult{
+				{TorrentHash: hash, Strategy: domain.StrategyRemux, State: domain.AnimeProcessStateRemuxStageReset},
+			},
+		}
+		svc := applyprocessing.NewService(tc, hs, ap, applyprocessing.Options{}, nil)
+
+		_, retryErr := svc.RetryAnimeRemux(ctx, hash)
+		require.ErrorIs(t, retryErr, domain.ErrHistoryRemuxStageConflict)
+		require.Equal(t, 1, ap.calls)
+	})
 }
 
 type recordingMutationGuard struct {

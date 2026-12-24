@@ -339,9 +339,17 @@ func (h *appHandler) dispatchAnimeApply(
 }
 
 func (h *appHandler) renderAnimeValidationError(w http.ResponseWriter, r *http.Request, req *domain.AnimeAnalysisRequest, validationMsg string) {
-	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), domain.AnimeAnalysisRequest{
+	reanalyzeReq := domain.AnimeAnalysisRequest{
 		TorrentHash: req.TorrentHash,
-	})
+	}
+	if req.ManualSubmitted && strings.TrimSpace(req.Pattern) != "" {
+		reanalyzeReq.ManualSubmitted = true
+		reanalyzeReq.Pattern = req.Pattern
+		reanalyzeReq.Title = req.Title
+		reanalyzeReq.Season = req.Season
+	}
+
+	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), reanalyzeReq)
 	if err != nil {
 		h.renderAnimeAnalysisError(w, r, req.TorrentHash, err)
 		return
@@ -362,7 +370,10 @@ func (h *appHandler) renderAnimeValidationError(w http.ResponseWriter, r *http.R
 	}
 
 	data := h.buildAnimeAnalysisViewData(&res, validationMsg)
+	data.HasPlan = false
+	data.PlanJSON = ""
 	data.ManualSubmitted = req.ManualSubmitted
+	data.SnapshotURL = h.animeSnapshotURLForRequest(req)
 	applyAnimeGroupPreferencesToViewData(data.VoiceGroups, req.VoiceGroups)
 	applyAnimeGroupPreferencesToViewData(data.SubtitleGroups, req.SubtitleGroups)
 	applyAnimeEpisodeSelectionsToViewData(&data, req.EpisodeSelections)

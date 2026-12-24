@@ -397,6 +397,18 @@ func TestAnimeProcessingWeb_RetryPostSuccessAndErrors(t *testing.T) {
 				useRetry:   true,
 			},
 			{
+				name:       "409 remux finalization stage conflict",
+				err:        domain.ErrHistoryRemuxStageConflict,
+				wantStatus: http.StatusConflict,
+				wantSubstr: "финализация",
+			},
+			{
+				name:       "422 invalid apply plan",
+				err:        fmt.Errorf("%w: anime title is invalid", domain.ErrApplyInvalidPlan),
+				wantStatus: http.StatusUnprocessableEntity,
+				wantSubstr: "недействителен",
+			},
+			{
 				name:       "422 source path missing",
 				err:        domain.ErrAnimeProcSourcePathMissing,
 				wantStatus: http.StatusUnprocessableEntity,
@@ -492,5 +504,29 @@ func TestAnimeProcessingWeb_RetryPostSuccessAndErrors(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("remux stage reset renders warning banner instead of completed", func(t *testing.T) {
+		processingSvc := &stubAnimeProcessingService{
+			retryFn: func(_ context.Context, hash string) (domain.AnimeProcessResult, error) {
+				return domain.AnimeProcessResult{
+					TorrentHash: hash,
+					Title:       "Frieren",
+					SeasonCode:  "S01",
+					Strategy:    domain.StrategyRemux,
+					State:       domain.AnimeProcessStateRemuxStageReset,
+				}, nil
+			},
+		}
+		h := newAnimeProcessingTestHandler(t, nil, processingSvc)
+
+		rec := doPostForm(t, h, "/zamazka/anime/retry", url.Values{"hash": {"h-reset"}})
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		doc, err := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, err)
+		require.Equal(t, 1, doc.Find(`[data-state="remux_stage_reset"]`).Length())
+		require.Equal(t, 0, doc.Find(`[data-state="completed"]`).Length())
+		require.Contains(t, doc.Find(`[data-state="remux_stage_reset"]`).Text(), "Финализация сброшена")
 	})
 }

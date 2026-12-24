@@ -887,6 +887,11 @@ func (r *Repository) PublishRemuxCompletion(
 	if affected != 1 {
 		return domain.HistoryKey{}, fmt.Errorf("%w: %s changed concurrently", domain.ErrHistoryRemuxStageConflict, id)
 	}
+	if _, delErr := tx.ExecContext(ctx,
+		`DELETE FROM anime_remux_episodes WHERE torrent_hash = (SELECT torrent_hash FROM anime WHERE id = ?)`, rowID,
+	); delErr != nil {
+		return domain.HistoryKey{}, fmt.Errorf("failed to clear published remux checkpoints: %w", delErr)
+	}
 	if err := tx.Commit(); err != nil {
 		return domain.HistoryKey{}, fmt.Errorf("commit remux publication: %w", err)
 	}

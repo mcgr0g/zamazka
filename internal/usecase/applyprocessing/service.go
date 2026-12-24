@@ -275,6 +275,11 @@ func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.Anim
 		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, err)
 		return domain.AnimeProcessResult{}, err
 	}
+	if res.State == domain.AnimeProcessStateRemuxStageReset {
+		conflictErr := fmt.Errorf("%w: remux finalization stage appeared and was reset for %s", domain.ErrHistoryRemuxStageConflict, trimmedHash)
+		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, conflictErr)
+		return domain.AnimeProcessResult{}, conflictErr
+	}
 
 	s.logApplyCompleted(ctx, domain.CategoryAnime, trimmedHash, len(res.Operations))
 	return res, nil

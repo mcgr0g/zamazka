@@ -438,26 +438,26 @@ func (s *Service) resolveStrategy(explicit domain.AnimeStrategy, plan *domain.An
 
 func validateProcessPlan(plan *domain.AnimeEnrichmentPlan) error {
 	if plan == nil {
-		return errors.New("enrichment plan is required")
+		return fmt.Errorf("%w: enrichment plan is required", domain.ErrApplyInvalidPlan)
 	}
 	if strings.TrimSpace(plan.TorrentHash) == "" {
-		return errors.New("torrent hash is required")
+		return fmt.Errorf("%w: torrent hash is required", domain.ErrApplyInvalidPlan)
 	}
 	if strings.TrimSpace(plan.Title) == "" {
-		return errors.New("anime title is required")
+		return fmt.Errorf("%w: anime title is required", domain.ErrApplyInvalidPlan)
 	}
 	if sanitizePathComponent(plan.Title) == "" {
-		return errors.New("anime title is invalid")
+		return fmt.Errorf("%w: anime title is invalid", domain.ErrApplyInvalidPlan)
 	}
 	if strings.TrimSpace(plan.SeasonCode) == "" {
-		return errors.New("season code is required")
+		return fmt.Errorf("%w: season code is required", domain.ErrApplyInvalidPlan)
 	}
 	if len(plan.Episodes) == 0 {
-		return errors.New("at least one episode is required")
+		return fmt.Errorf("%w: at least one episode is required", domain.ErrApplyInvalidPlan)
 	}
 	for i := range plan.Episodes {
 		if strings.TrimSpace(plan.Episodes[i].VideoSourcePath) == "" {
-			return fmt.Errorf("episode %d video source path is required", plan.Episodes[i].EpisodeNumber)
+			return fmt.Errorf("%w: episode %d video source path is required", domain.ErrApplyInvalidPlan, plan.Episodes[i].EpisodeNumber)
 		}
 	}
 	return nil

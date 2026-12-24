@@ -129,6 +129,14 @@
         {{- end}}
         <p class="is-size-7 mt-1">Сборка MKV-файлов выполняется в фоновом режиме. Актуальный статус отображается в разделе «Загрузки → Аниме».</p>
       </section>
+      {{- else if .IsStageReset}}
+      <section class="notification is-warning is-light mb-4" data-state="remux_stage_reset" role="status">
+        <p class="has-text-weight-semibold">Финализация сброшена</p>
+        {{- if or .Title .SeasonCode}}
+        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.Title}}{{if and .Title .SeasonCode}} · {{end}}{{.SeasonCode}}</p>
+        {{- end}}
+        <p class="is-size-7 mt-1">Подготовленная стадия финализации была сброшена, так как артефакты отсутствуют или повреждены. Запустите повторную переупаковку из раздела «Загрузки → Аниме».</p>
+      </section>
       {{- else}}
       <section class="notification is-success is-light mb-4" data-state="completed" role="status">
         <p class="has-text-weight-semibold">Готово</p>

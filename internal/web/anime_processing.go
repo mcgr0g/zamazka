@@ -47,6 +47,7 @@ type animeResultViewData struct {
 	IsRemux             bool
 	IsDryRun            bool
 	IsStarted           bool
+	IsStageReset        bool
 	IsCompleted         bool
 	SourcePath          string
 	TargetPath          string
@@ -235,7 +236,8 @@ func (h *appHandler) buildAnimeResultViewData(
 
 	isDryRun := res.DryRun || res.State == domain.AnimeProcessStateDryRun
 	isStarted := !isDryRun && res.State == domain.AnimeProcessStateStarted
-	isCompleted := !isDryRun && !isStarted
+	isStageReset := !isDryRun && res.State == domain.AnimeProcessStateRemuxStageReset
+	isCompleted := !isDryRun && res.State == domain.AnimeProcessStateCompleted
 	var historyURL string
 	if isCompleted && strings.TrimSpace(res.HistoryID) != "" {
 		historyURL = h.historyDetailURL(domain.HistoryKey{ContentType: domain.CategoryAnime, ID: strings.TrimSpace(res.HistoryID)})
@@ -269,6 +271,7 @@ func (h *appHandler) buildAnimeResultViewData(
 		IsRemux:             res.Strategy == domain.StrategyRemux,
 		IsDryRun:            isDryRun,
 		IsStarted:           isStarted,
+		IsStageReset:        isStageReset,
 		IsCompleted:         isCompleted,
 		SourcePath:          res.SourcePath,
 		TargetPath:          res.TargetPath,
@@ -461,6 +464,14 @@ func animeSentinelErrorMappings() []applySentinelErrorMapping {
 			heading:     "Загрузка не найдена",
 			message:     "Выбранная аниме-загрузка больше не найдена в qBittorrent. Вернитесь к списку загрузок и обновите его.",
 			bannerClass: dangerBannerClass,
+			actionLabel: labelBackToAnalysis,
+		},
+		{
+			target:      domain.ErrHistoryRemuxStageConflict,
+			status:      http.StatusConflict,
+			heading:     "Ожидает финализации",
+			message:     "Для этой загрузки уже подготовлена финализация переупаковки или её состояние изменилось. Откройте «Загрузки → Аниме» и завершите или повторите финализацию.",
+			bannerClass: warningTagClass,
 			actionLabel: labelBackToAnalysis,
 		},
 		{
