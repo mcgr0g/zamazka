@@ -278,13 +278,5 @@ func (s *Service) buildAnimeItem(t *Torrent, st domain.AnimeHistoryState, hasSta
 }
 
 func (s *Service) hasRemuxTag(tags []string) bool {
-	if s.opts.RemuxTag == "" {
-		return false
-	}
-	for _, tag := range tags {
-		if strings.EqualFold(strings.TrimSpace(tag), s.opts.RemuxTag) {
-			return true
-		}
-	}
-	return false
+	return domain.HasRemuxTag(tags, s.opts.RemuxTag)
 }

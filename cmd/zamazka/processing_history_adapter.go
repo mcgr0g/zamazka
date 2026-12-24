@@ -62,22 +62,17 @@ func (a *qbHistoryAdapter) RemoveTag(ctx context.Context, hash, tag string) erro
 	if err != nil {
 		return err
 	}
-	if !view.Present || !hasTag(view.Tags, tag) {
+	if !view.Present {
 		return nil
 	}
-	if err := a.client.RemoveTags(ctx, hash, []string{tag}); err != nil {
+	matched := domain.MatchingRemuxTags(view.Tags, tag)
+	if len(matched) == 0 {
+		return nil
+	}
+	if err := a.client.RemoveTags(ctx, hash, matched); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrHistoryTagRemoveFailed, mapQBHistoryDeleteError(err))
 	}
 	return nil
-}
-
-func hasTag(tags []string, tag string) bool {
-	for _, t := range tags {
-		if t == tag {
-			return true
-		}
-	}
-	return false
 }
 
 func mapQBHistoryReadError(err error) error {

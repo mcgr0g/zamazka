@@ -1017,10 +1017,8 @@ func (s *Service) resolveAndAssignRemuxTag(ctx context.Context, hash, tag string
 		}
 		return domain.RemuxTagUnknown, fmt.Sprintf("warning: verify remux tag %q: %v", trimmedTag, getErr)
 	}
-	for _, existing := range dl.Tags {
-		if strings.TrimSpace(existing) == trimmedTag {
-			return domain.RemuxTagAssigned, ""
-		}
+	if domain.HasRemuxTag(dl.Tags, trimmedTag) {
+		return domain.RemuxTagAssigned, ""
 	}
 
 	if tagErr := s.torrents.EnsureTagAndAssign(ctx, hash, trimmedTag); tagErr != nil {

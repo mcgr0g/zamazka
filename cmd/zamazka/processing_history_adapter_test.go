@@ -203,6 +203,19 @@ func TestQBHistoryAdapterRemoveTagRemovesExistingTag(t *testing.T) {
 	require.Equal(t, []removeTagsCall{{hash: "abc", tags: []string{"zamazano"}}}, client.removeCalls)
 }
 
+func TestQBHistoryAdapterRemoveTagRemovesActualCasingAndDuplicates(t *testing.T) {
+	client := &fakeQBHistoryClient{
+		downloads: []qbtypes.Download{{Hash: "abc", Tags: "subs, Zamazano, zamazano, ZAMAZANO"}},
+	}
+	adapter := newQBHistoryAdapter(client)
+
+	err := adapter.RemoveTag(t.Context(), "abc", " zamazano ")
+	require.NoError(t, err)
+	require.Equal(t, []removeTagsCall{
+		{hash: "abc", tags: []string{"Zamazano", "zamazano", "ZAMAZANO"}},
+	}, client.removeCalls)
+}
+
 func TestQBHistoryAdapterRemoveTagMapsFailureWithoutRawResponse(t *testing.T) {
 	client := &fakeQBHistoryClient{
 		downloads:     []qbtypes.Download{{Hash: "abc", Tags: "zamazano"}},

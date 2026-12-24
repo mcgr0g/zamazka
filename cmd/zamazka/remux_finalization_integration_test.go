@@ -16,8 +16,11 @@ import (
 	"zamazka/internal/domain"
 	"zamazka/internal/infra/db"
 	"zamazka/internal/infra/historyfs"
+	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/usecase/animeprocessing"
 	"zamazka/internal/usecase/applyprocessing"
+	"zamazka/internal/usecase/downloads"
+	"zamazka/internal/usecase/processinghistory"
 )
 
 type integrationQBClient struct {
@@ -448,4 +451,109 @@ func TestRemuxFinalization_SQLiteIntegration(t *testing.T) {
 		require.False(t, states[hash].HasPreparedFinalization)
 		require.False(t, states[hash].Applied)
 	})
+}
+
+func TestDeleteRemuxOnlyTagCaseMismatchAvoidsDownloadsLimbo(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	mediaRoot := t.TempDir()
+	silent := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	store, err := db.New(dataDir, silent)
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	repo := db.NewRepository(store, silent)
+	cleaner := historyfs.New()
+	guard := newTorrentMutationGuard()
+
+	const hash = "h-case-limbo"
+	seasonDir := filepath.Join(mediaRoot, "Frieren", "Season 01")
+	require.NoError(t, os.MkdirAll(seasonDir, 0o750))
+	mkvPath := filepath.Join(seasonDir, "Frieren - S01E01.mkv")
+	require.NoError(t, os.WriteFile(mkvPath, []byte("mkv-bytes"), 0o600))
+
+	scope := domain.HistoryScope{
+		Root:        mediaRoot,
+		MediaRoot:   mediaRoot,
+		PrivateDirs: []string{filepath.Join(mediaRoot, "Frieren"), seasonDir},
+		Paths:       []domain.HistoryPath{{Path: mkvPath, Kind: domain.ArtifactRemuxEpisode}},
+	}
+	evidence, err := cleaner.Capture(ctx, &scope)
+	require.NoError(t, err)
+	require.Len(t, evidence.Items, 1)
+	scope.Paths = nil
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID:               domain.NewUUIDv7(),
+		TorrentHash:      hash,
+		Title:            "Frieren",
+		Season:           1,
+		Strategy:         string(domain.StrategyRemux),
+		Mode:             string(domain.ModeAuto),
+		ProcessingStatus: string(domain.StatusProcessing),
+		SavePath:         filepath.Join(t.TempDir(), "ani-raw"),
+		TargetPath:       seasonDir,
+	}))
+	stageID, err := repo.StageRemuxCompletion(ctx, &domain.RemuxCompletion{
+		ID:          domain.RemuxFinalizationID(domain.NewUUIDv7()),
+		TorrentHash: hash,
+		Tag:         "zamazano",
+		Fact: domain.EnrichmentFact{
+			Category:   "ani-raw",
+			Tag:        "zamazano",
+			TargetPath: seasonDir,
+			Summary: domain.HistorySummaryData{
+				Title:    "Frieren",
+				Subtitle: "S01",
+				Strategy: domain.StrategyRemux,
+				RemuxTag: "zamazano",
+			},
+			Files: []domain.HistoryFactFile{{
+				Kind:     domain.ArtifactRemuxEpisode,
+				Path:     mkvPath,
+				Identity: evidence.Items[0].Identity,
+			}},
+			Scopes: []domain.HistoryScope{scope},
+		},
+	})
+	require.NoError(t, err)
+	key, err := repo.PublishRemuxCompletion(ctx, stageID, domain.RemuxTagAssigned)
+	require.NoError(t, err)
+
+	qb := &fakeQBHistoryClient{
+		downloads: []qbtypes.Download{{
+			Hash:     hash,
+			Name:     "Frieren",
+			Category: "ani-raw",
+			Tags:     "subs, Zamazano",
+		}},
+	}
+	dlSvc := downloads.NewService(newQBDownloadsAdapter(qb), repo, downloads.Options{
+		Categories: downloads.Categories{AnimePending: "ani-raw"},
+		RemuxTag:   "zamazano",
+	})
+	before, err := dlSvc.List(ctx, domain.CategoryAnime)
+	require.NoError(t, err)
+	require.Empty(t, before)
+
+	historySvc, err := processinghistory.NewService(repo, newQBHistoryAdapter(qb), cleaner, guard, silent)
+	require.NoError(t, err)
+	detail, err := historySvc.Detail(ctx, key)
+	require.NoError(t, err)
+
+	// Simulate qBittorrent removing the exact tag passed in RemoveTags.
+	outcome, err := historySvc.Execute(ctx, domain.HistoryCommand{
+		Key:      key,
+		Revision: detail.Revision,
+		Action:   domain.HistoryActionDeleteRemuxFiles,
+	})
+	require.NoError(t, err)
+	require.True(t, outcome.HistoryRemoved)
+	require.Equal(t, []removeTagsCall{{hash: hash, tags: []string{"Zamazano"}}}, qb.removeCalls)
+
+	qb.downloads[0].Tags = "subs"
+	after, err := dlSvc.List(ctx, domain.CategoryAnime)
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	require.Equal(t, hash, after[0].Hash)
 }

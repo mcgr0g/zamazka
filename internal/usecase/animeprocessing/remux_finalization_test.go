@@ -631,4 +631,24 @@ func TestService_MutationGuardLifecycle(t *testing.T) {
 		require.Equal(t, 1, guard.released)
 		require.False(t, guard.isLocked("h-rec"))
 	})
+
+	t.Run("RecoverRemuxFinalizations recognizes existing remux tag case-insensitively", func(t *testing.T) {
+		t.Parallel()
+
+		stage := &domain.RemuxCompletion{ID: "stage-case", TorrentHash: "h-case", Tag: "zamazano"}
+		history := &fakeHistoryStore{staged: stage}
+		qbit := &fakeTorrentClient{downloads: []TorrentDownload{{Hash: "h-case", Tags: []string{" ZaMaZaNo "}}}}
+
+		svc := NewService(ctx, qbit, history, &fakeRemuxRunner{}, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			RemuxTag: "zamazano",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetRemuxStageChecker(&fakeRemuxStageChecker{outcome: RemuxStageCheckOK})
+
+		recovered, err := svc.RecoverRemuxFinalizations(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, recovered)
+		require.Empty(t, qbit.getTagCalls())
+		require.Len(t, history.publishCalls, 1)
+		require.Equal(t, domain.RemuxTagAssigned, history.publishCalls[0].tag)
+	})
 }
