@@ -290,7 +290,7 @@ sequenceDiagram
 | Field | Detail |
 |---|---|
 | Intent | Единые доменные модели плана, артефактов диска, результата обработки и типизированных ошибок |
-| Requirements | 1.1–7.4 |
+| Requirements | 1.1–7.5 |
 
 **Responsibilities & Constraints**
 - `StatusIdle AnimeProcessingStatus = "idle"` заменяет `StatusPending`, устраняя несоответствие с `CHECK(processing_status IN ('idle', 'processing', 'completed', 'failed'))`.
@@ -308,7 +308,7 @@ sequenceDiagram
 | Field | Detail |
 |---|---|
 | Intent | Координация `flat_rename`, фоновой переупаковки `remux`, проверок предусловий и поэпизодного `retry` |
-| Requirements | 1.1–7.4 |
+| Requirements | 1.1–7.5 |
 
 **Responsibilities & Constraints**
 - Владеет жизненным циклом фоновых задач `remux`: карта активных хешей `active map[string]context.CancelFunc`, карта зарезервированных нормализованных выходных путей `reservedPaths map[string]string` (освобождается по завершении, отмене или ошибке запуска), `sync.WaitGroup` для безопасного ожидания завершения при остановке сервера и привязка к фоновому контексту приложения `bgCtx`.
