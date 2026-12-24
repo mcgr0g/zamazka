@@ -194,3 +194,31 @@ func (a *qbAnimeAnalysisAdapter) GetFiles(ctx context.Context, hash string) ([]a
 		}
 	})
 }
+
+func (a *qbAnimeAnalysisAdapter) GetCategorySavePath(ctx context.Context, category string) (string, error) {
+	if a.base.client == nil {
+		return "", domain.ErrAnalysisQBittorrentUnavailable
+	}
+
+	targetCategory := strings.TrimSpace(category)
+	if targetCategory == "" {
+		return "", fmt.Errorf("%w: category name is empty", domain.ErrAnalysisTargetCategoryNotSet)
+	}
+
+	categories, err := a.base.client.GetCategories(ctx)
+	if err != nil {
+		return "", mapQBAnalysisError(err)
+	}
+
+	cat, ok := categories[targetCategory]
+	if !ok {
+		return "", fmt.Errorf("%w: category %q not found", domain.ErrAnalysisTargetCategoryNotSet, targetCategory)
+	}
+
+	savePath := strings.TrimSpace(cat.SavePath)
+	if savePath == "" {
+		return "", fmt.Errorf("%w: category %q save path is empty", domain.ErrAnalysisTargetCategoryNotSet, targetCategory)
+	}
+
+	return savePath, nil
+}

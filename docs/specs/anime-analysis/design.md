@@ -174,8 +174,11 @@ sequenceDiagram
         opt В истории есть незавершённый remux
             A->>H: GetIncompleteRemux(hash)
             H-->>A: AnimeRemuxCheckpoint
+            A->>Q: GetCategorySavePath(enrichedCategory)
+            Q-->>A: categorySavePath
+            A->>C: CheckDir(categorySavePath)
             loop По каждому эпизоду плана
-                A->>C: CheckMKV(targetFilePath, expectedSize)
+                A->>C: CheckMKV(currentTargetPath, expectedSize)
                 C-->>A: RemuxFileStatus
             end
         end
@@ -338,9 +341,10 @@ func (p *AnimeParser) ParseAnimeWithPattern(classified AnimeClassification, torr
   - `len(EpisodeGroups) >= 1`, нет видеоконфликтов, нет пропусков в `[minEp..maxEp]`, нет `UnrecognizedMedia`, нет `UnmatchedTracks`, нет расхождения сезонов, все включённые группы покрывают 100% эпизодов, заполнены `Title` и `Season`, и `Plan != nil` (6.1, 6.2). Иначе при наличии хотя бы одного распознанного видеоэпизода — `AnimeAnalysisStateConflicts`; при 0 распознанных видео — `AnimeAnalysisStateUnrecognized` (`Plan == nil`).
 - Повторный анализ сбойной переупаковки (`9.1–9.4`):
   - Если `s.history != nil`, запрашивает `GetIncompleteRemux(ctx, hash)`. Ошибка чтения истории не блокирует базовый анализ: фиксируется в лог, в `Warnings` добавляется неблокирующее предупреждение, а эпизоды остаются без пометки переиспользования (`ReuseReady = false`).
-  - Для каждого эпизода в плане вычисляет детерминированный SHA-256 `BuildFingerprint` по `(RemuxTargetName, VideoPath, упорядоченные AudioPaths, упорядоченные SubtitlePaths, отсортированные FontPaths)`.
-  - Сопоставляет с `checkpoint.CompletedEpisodes[epNum]` и проверяет готовый MKV через `s.checker.CheckMKV(ctx, targetPath, prev.FileSize)`, где `targetPath` берётся из `prev.TargetFilePath` (или `filepath.Join(checkpoint.TargetPath, ep.RemuxTargetName)` при пустом `prev.TargetFilePath`).
-  - При совпадении отпечатка и `RemuxFileIntact` выставляет `ReuseReady = true` (`AnimeEpisodeRemuxStatusReuseReady`), иначе снимает отметку (`AnimeEpisodeRemuxStatusNeedsRebuild` для ранее собранных или `AnimeEpisodeRemuxStatusNeedsBuild` для новых/сбойных) и добавляет предупреждение о пересборке затронутых эпизодов (9.2, 9.3).
+  - Для каждого эпизода в плане вычисляет детерминированный SHA-256 `domain.BuildEpisodeFingerprint` по `(RemuxTargetName, VideoSourcePath, упорядоченные Tracks с типом, путём, ISO 639-2 языком и группой, отсортированные FontFiles)`.
+  - При наличии незавершённой переупаковки запрашивает у `TorrentReader` актуальный путь сохранения целевой категории (`GetCategorySavePath(ctx, EnrichedCategory)`), строит текущий расчётный путь эпизода через `domain.BuildAnimeRemuxEpisodeTargetPath` и проверяет доступность корневого каталога категории через `s.checker.CheckDir`.
+  - Если путь категории не задан, qBittorrent не вернул его или целевой каталог/файл недоступен для чтения (`CheckDir` или `CheckMKV` вернули ошибку доступа), файлы не объявляются повреждёнными и пропуск сборки не обещается: эпизоды без изменения отпечатка остаются в `needs_build` (`ReuseReady = false`), а в `Warnings` добавляется нейтральное предупреждение без блокировки редактирования и подтверждения плана.
+  - При доступном каталоге, совпадении отпечатка, совпадении прежнего и актуального целевого пути и `RemuxFileIntact` выставляет `ReuseReady = true` (`AnimeEpisodeRemuxStatusReuseReady`), иначе при изменении параметров/пути либо статусах `RemuxFileMissing` / `RemuxFileCorrupted` переводит эпизод в `AnimeEpisodeRemuxStatusNeedsRebuild` и добавляет предупреждение о пересборке (9.2, 9.3).
 - `BuildAnimeSnapshot`: собирает `AnimeDiagnosticSnapshot` по белому списку полей без адреса и учётных данных qBittorrent (8.2, 8.3).
 
 **Contracts**: Service [x]
@@ -349,6 +353,7 @@ func (p *AnimeParser) ParseAnimeWithPattern(classified AnimeClassification, torr
 type TorrentReader interface {
 	GetDownload(ctx context.Context, hash string) (TorrentDownload, error)
 	GetFiles(ctx context.Context, hash string) ([]TorrentFile, error)
+	GetCategorySavePath(ctx context.Context, category string) (string, error)
 }
 
 type RemuxHistoryReader interface {
@@ -356,11 +361,13 @@ type RemuxHistoryReader interface {
 }
 
 type RemuxArtifactChecker interface {
+	CheckDir(ctx context.Context, path string) error
 	CheckMKV(ctx context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error)
 }
 
 type Options struct {
-	DefaultStrategy domain.AnimeStrategy
+	DefaultStrategy  domain.AnimeStrategy
+	EnrichedCategory string
 }
 ```
 
@@ -390,10 +397,12 @@ type Options struct {
 | Requirements | 9.1–9.3 |
 
 **Responsibilities & Constraints**
+- `MKVChecker.CheckDir(ctx, path)` проверяет, что каталог существует, является директорией и доступен для чтения, отделяя недоступность каталога от отсутствия/повреждения отдельного файла.
 - `MKVChecker.CheckMKV(ctx, path, expectedSize)` возвращает:
   - `domain.RemuxFileMissing` — если файл не существует или является каталогом;
   - `domain.RemuxFileCorrupted` — если размер `<= 0`, не совпадает с `expectedSize` (при `expectedSize > 0`), либо первые 4 байта не равны EBML-сигнатуре Matroska (`0x1A, 0x45, 0xDF, 0xA3`);
-  - `domain.RemuxFileIntact` — если все проверки пройдены.
+  - `domain.RemuxFileIntact` — если все проверки пройдены;
+  - ошибку — при отказе доступа или ошибке ввода-вывода при `stat`/`open`/`read`.
 
 **Contracts**: Service [x]
 

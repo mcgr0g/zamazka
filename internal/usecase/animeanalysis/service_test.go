@@ -17,11 +17,13 @@ import (
 )
 
 type fakeTorrentReader struct {
-	download    TorrentDownload
-	files       []TorrentFile
-	downloadErr error
-	filesErr    error
-	calls       []string
+	download         TorrentDownload
+	files            []TorrentFile
+	categorySavePath map[string]string
+	downloadErr      error
+	filesErr         error
+	categoryErr      error
+	calls            []string
 }
 
 func (f *fakeTorrentReader) GetDownload(_ context.Context, hash string) (TorrentDownload, error) {
@@ -40,6 +42,17 @@ func (f *fakeTorrentReader) GetFiles(_ context.Context, hash string) ([]TorrentF
 	return f.files, nil
 }
 
+func (f *fakeTorrentReader) GetCategorySavePath(_ context.Context, category string) (string, error) {
+	f.calls = append(f.calls, "GetCategorySavePath:"+category)
+	if f.categoryErr != nil {
+		return "", f.categoryErr
+	}
+	if p, ok := f.categorySavePath[category]; ok {
+		return p, nil
+	}
+	return "", domain.ErrAnalysisTargetCategoryNotSet
+}
+
 type fakeHistoryReader struct {
 	checkpoint *domain.AnimeRemuxCheckpoint
 	err        error
@@ -55,9 +68,18 @@ func (f *fakeHistoryReader) GetIncompleteRemux(_ context.Context, hash string) (
 }
 
 type fakeArtifactChecker struct {
+	dirErrs  map[string]error
 	statuses map[string]domain.RemuxFileStatus
 	errs     map[string]error
 	calls    []string
+}
+
+func (f *fakeArtifactChecker) CheckDir(_ context.Context, path string) error {
+	f.calls = append(f.calls, "CheckDir:"+path)
+	if err := f.dirErrs[path]; err != nil {
+		return err
+	}
+	return nil
 }
 
 func (f *fakeArtifactChecker) CheckMKV(_ context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error) {
@@ -1098,28 +1120,36 @@ func TestService_AnalyzeAnime_RemuxReuseVerification(t *testing.T) {
 	t.Run("marks intact matching episodes reuse_ready, corrupted/missing needs_rebuild, and unbuilt needs_build", func(t *testing.T) {
 		t.Parallel()
 
+		mediaRoot := filepath.Join(string(filepath.Separator)+"media", "anime")
+		targetDir := filepath.Join(mediaRoot, "Frieren", "Season 01")
 		reader := &fakeTorrentReader{
-			download: TorrentDownload{Hash: "h-reuse", Name: "Frieren TV-1", Progress: 1},
-			files:    baseFiles,
+			download:         TorrentDownload{Hash: "h-reuse", Name: "Frieren TV-1", Progress: 1},
+			files:            baseFiles,
+			categorySavePath: map[string]string{"ani-ready": mediaRoot},
 		}
 
 		fonts := []string{"Frieren TV-1/Fonts/font_a.ttf", "Frieren TV-1/Fonts/font_b.ttf"}
-		ep1FP := BuildEpisodeFingerprint(
+		ep1FP := domain.BuildEpisodeFingerprint(
 			"Frieren - S01E01.mkv",
 			"Frieren TV-1/Frieren S1 ep.01.mkv",
-			[]string{"Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka", "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.01.mka"},
-			[]string{"Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.01.ass"},
+			[]domain.AnimeEpisodeTrackPlan{
+				{Kind: domain.AnimeTrackKindAudio, Group: "anilibria", Language: "ru", SourcePath: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka"},
+				{Kind: domain.AnimeTrackKindAudio, Group: "SHIZA Project", Language: "ru", SourcePath: "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.01.mka"},
+				{Kind: domain.AnimeTrackKindSubtitles, Group: "Cafesubs", Language: "ru", SourcePath: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.01.ass"},
+			},
 			fonts,
 		)
-		ep2FP := BuildEpisodeFingerprint(
+		ep2FP := domain.BuildEpisodeFingerprint(
 			"Frieren - S01E02.mkv",
 			"Frieren TV-1/Frieren S1 ep.02.mkv",
-			[]string{"Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.02.mka", "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.02.mka"},
-			[]string{"Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.02.ass"},
+			[]domain.AnimeEpisodeTrackPlan{
+				{Kind: domain.AnimeTrackKindAudio, Group: "anilibria", Language: "ru", SourcePath: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.02.mka"},
+				{Kind: domain.AnimeTrackKindAudio, Group: "SHIZA Project", Language: "ru", SourcePath: "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.02.mka"},
+				{Kind: domain.AnimeTrackKindSubtitles, Group: "Cafesubs", Language: "ru", SourcePath: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.02.ass"},
+			},
 			fonts,
 		)
 
-		targetDir := filepath.Join(string(filepath.Separator)+"media", "anime", "Frieren", "Season 01")
 		ep1Path := filepath.Join(targetDir, "Frieren - S01E01.mkv")
 		ep2FallbackPath := filepath.Join(targetDir, "Frieren - S01E02.mkv")
 
@@ -1154,7 +1184,10 @@ func TestService_AnalyzeAnime_RemuxReuseVerification(t *testing.T) {
 				ep2FallbackPath: domain.RemuxFileCorrupted,
 			},
 		}
-		svc := NewService(reader, history, checker, testAnimeParser(), Options{DefaultStrategy: domain.StrategyRemux}, nil)
+		svc := NewService(reader, history, checker, testAnimeParser(), Options{
+			DefaultStrategy:  domain.StrategyRemux,
+			EnrichedCategory: "ani-ready",
+		}, nil)
 
 		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-reuse"})
 		require.NoError(t, err)
@@ -1163,6 +1196,7 @@ func TestService_AnalyzeAnime_RemuxReuseVerification(t *testing.T) {
 		require.Equal(t, 1, res.ReusableEpisodesCount)
 		require.Equal(t, 2, res.BuildEpisodesCount)
 		require.NotEmpty(t, res.Warnings) // E02 corrupted triggers rebuild warning
+		require.Contains(t, checker.calls, "CheckDir:"+mediaRoot)
 
 		require.NotNil(t, res.Plan)
 		require.True(t, res.Plan.HasIncompleteRemuxHistory)
@@ -1199,6 +1233,169 @@ func TestService_AnalyzeAnime_RemuxReuseVerification(t *testing.T) {
 		require.False(t, reordered.Plan.Episodes[0].ReuseReady)
 		require.Equal(t, domain.AnimeEpisodeRemuxStatusNeedsRebuild, reordered.Plan.Episodes[0].RemuxStatus)
 		require.NotEmpty(t, reordered.Warnings)
+	})
+
+	t.Run("category save path change invalidates reuse and resolves current target path", func(t *testing.T) {
+		t.Parallel()
+
+		oldRoot := filepath.Join(string(filepath.Separator)+"media", "anime-old")
+		newRoot := filepath.Join(string(filepath.Separator)+"media", "anime-new")
+		oldEP1 := filepath.Join(oldRoot, "Frieren", "Season 01", "Frieren - S01E01.mkv")
+		newEP1 := filepath.Join(newRoot, "Frieren", "Season 01", "Frieren - S01E01.mkv")
+
+		fonts := []string{"Frieren TV-1/Fonts/font_a.ttf", "Frieren TV-1/Fonts/font_b.ttf"}
+		ep1FP := domain.BuildEpisodeFingerprint(
+			"Frieren - S01E01.mkv",
+			"Frieren TV-1/Frieren S1 ep.01.mkv",
+			[]domain.AnimeEpisodeTrackPlan{
+				{Kind: domain.AnimeTrackKindAudio, Group: "anilibria", Language: "ru", SourcePath: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka"},
+				{Kind: domain.AnimeTrackKindAudio, Group: "SHIZA Project", Language: "ru", SourcePath: "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.01.mka"},
+				{Kind: domain.AnimeTrackKindSubtitles, Group: "Cafesubs", Language: "ru", SourcePath: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.01.ass"},
+			},
+			fonts,
+		)
+
+		reader := &fakeTorrentReader{
+			download:         TorrentDownload{Hash: "h-cat-moved", Name: "Frieren TV-1", Progress: 1},
+			files:            baseFiles,
+			categorySavePath: map[string]string{"ani-ready": newRoot},
+		}
+		history := &fakeHistoryReader{
+			checkpoint: &domain.AnimeRemuxCheckpoint{
+				TorrentHash:      "h-cat-moved",
+				ProcessingStatus: domain.StatusFailed,
+				TargetPath:       filepath.Join(oldRoot, "Frieren", "Season 01"),
+				CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
+					{
+						EpisodeNumber:    1,
+						TargetName:       "Frieren - S01E01.mkv",
+						TargetFilePath:   oldEP1,
+						VideoPath:        "Frieren TV-1/Frieren S1 ep.01.mkv",
+						BuildFingerprint: ep1FP,
+						FileSize:         5000,
+					},
+				},
+			},
+		}
+		checker := &fakeArtifactChecker{
+			statuses: map[string]domain.RemuxFileStatus{
+				oldEP1: domain.RemuxFileIntact,
+				newEP1: domain.RemuxFileIntact, // must not reuse even if another file exists at new path
+			},
+		}
+		svc := NewService(reader, history, checker, testAnimeParser(), Options{
+			DefaultStrategy:  domain.StrategyRemux,
+			EnrichedCategory: "ani-ready",
+		}, nil)
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-cat-moved"})
+		require.NoError(t, err)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, 0, res.ReusableEpisodesCount)
+		require.Equal(t, 3, res.BuildEpisodesCount)
+		require.Equal(t, newEP1, res.Plan.Episodes[0].ExistingTargetPath)
+		require.False(t, res.Plan.Episodes[0].ReuseReady)
+		require.Equal(t, domain.AnimeEpisodeRemuxStatusNeedsRebuild, res.Plan.Episodes[0].RemuxStatus)
+		require.NotContains(t, checker.calls, "CheckMKV:"+oldEP1)
+	})
+
+	t.Run("unavailable target directory or category emits neutral warning without blocking plan or declaring files corrupted", func(t *testing.T) {
+		t.Parallel()
+
+		mediaRoot := filepath.Join(string(filepath.Separator)+"mnt", "nas-offline", "anime")
+		ep1Path := filepath.Join(mediaRoot, "Frieren", "Season 01", "Frieren - S01E01.mkv")
+		fonts := []string{"Frieren TV-1/Fonts/font_a.ttf", "Frieren TV-1/Fonts/font_b.ttf"}
+		ep1FP := domain.BuildEpisodeFingerprint(
+			"Frieren - S01E01.mkv",
+			"Frieren TV-1/Frieren S1 ep.01.mkv",
+			[]domain.AnimeEpisodeTrackPlan{
+				{Kind: domain.AnimeTrackKindAudio, Group: "anilibria", Language: "ru", SourcePath: "Frieren TV-1/RUS Sound/[anilibria]/Frieren S1 ep.01.mka"},
+				{Kind: domain.AnimeTrackKindAudio, Group: "SHIZA Project", Language: "ru", SourcePath: "Frieren TV-1/RUS Sound/[SHIZA Project]/Frieren S1 ep.01.mka"},
+				{Kind: domain.AnimeTrackKindSubtitles, Group: "Cafesubs", Language: "ru", SourcePath: "Frieren TV-1/RUS Subs/[Cafesubs]/Frieren S1 ep.01.ass"},
+			},
+			fonts,
+		)
+
+		history := &fakeHistoryReader{
+			checkpoint: &domain.AnimeRemuxCheckpoint{
+				TorrentHash:      "h-dir-down",
+				ProcessingStatus: domain.StatusFailed,
+				TargetPath:       filepath.Join(mediaRoot, "Frieren", "Season 01"),
+				CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
+					{
+						EpisodeNumber:    1,
+						TargetName:       "Frieren - S01E01.mkv",
+						TargetFilePath:   ep1Path,
+						VideoPath:        "Frieren TV-1/Frieren S1 ep.01.mkv",
+						BuildFingerprint: ep1FP,
+						FileSize:         5000,
+					},
+				},
+			},
+		}
+
+		// Case 1: CheckDir returns permission/mount error.
+		reader := &fakeTorrentReader{
+			download:         TorrentDownload{Hash: "h-dir-down", Name: "Frieren TV-1", Progress: 1},
+			files:            baseFiles,
+			categorySavePath: map[string]string{"ani-ready": mediaRoot},
+		}
+		checker := &fakeArtifactChecker{
+			dirErrs: map[string]error{mediaRoot: errors.New("permission denied")},
+		}
+		svc := NewService(reader, history, checker, testAnimeParser(), Options{
+			DefaultStrategy:  domain.StrategyRemux,
+			EnrichedCategory: "ani-ready",
+		}, nil)
+
+		res, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-dir-down"})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeAnalysisStateSuccess, res.State)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, 0, res.ReusableEpisodesCount)
+		require.Equal(t, 3, res.BuildEpisodesCount)
+		require.False(t, res.Plan.Episodes[0].ReuseReady)
+		require.Equal(t, domain.AnimeEpisodeRemuxStatusNeedsBuild, res.Plan.Episodes[0].RemuxStatus)
+		require.Len(t, res.Warnings, 1)
+		require.Contains(t, res.Warnings[0], "недоступен")
+		require.NotContains(t, res.Warnings[0], "поврежд")
+		require.NotContains(t, checker.calls, "CheckMKV:"+ep1Path)
+
+		// Case 2: CheckMKV returns transient/permission error on specific episode file.
+		checker2 := &fakeArtifactChecker{
+			errs: map[string]error{ep1Path: errors.New("input/output error")},
+		}
+		svc2 := NewService(reader, history, checker2, testAnimeParser(), Options{
+			DefaultStrategy:  domain.StrategyRemux,
+			EnrichedCategory: "ani-ready",
+		}, nil)
+		res2, err := svc2.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-dir-down"})
+		require.NoError(t, err)
+		require.NotNil(t, res2.Plan)
+		require.Equal(t, 0, res2.ReusableEpisodesCount)
+		require.False(t, res2.Plan.Episodes[0].ReuseReady)
+		require.Equal(t, domain.AnimeEpisodeRemuxStatusNeedsBuild, res2.Plan.Episodes[0].RemuxStatus)
+		require.Len(t, res2.Warnings, 1)
+		require.Contains(t, res2.Warnings[0], "недоступен")
+		require.NotContains(t, res2.Warnings[0], "поврежд")
+
+		// Case 3: GetCategorySavePath fails (category not set / qBittorrent error).
+		readerNoCat := &fakeTorrentReader{
+			download:    TorrentDownload{Hash: "h-dir-down", Name: "Frieren TV-1", Progress: 1},
+			files:       baseFiles,
+			categoryErr: domain.ErrAnalysisTargetCategoryNotSet,
+		}
+		svc3 := NewService(readerNoCat, history, &fakeArtifactChecker{}, testAnimeParser(), Options{
+			DefaultStrategy:  domain.StrategyRemux,
+			EnrichedCategory: "ani-ready",
+		}, nil)
+		res3, err := svc3.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-dir-down"})
+		require.NoError(t, err)
+		require.NotNil(t, res3.Plan)
+		require.Equal(t, 0, res3.ReusableEpisodesCount)
+		require.Equal(t, domain.AnimeEpisodeRemuxStatusNeedsBuild, res3.Plan.Episodes[0].RemuxStatus)
+		require.Len(t, res3.Warnings, 1)
+		require.NotContains(t, res3.Warnings[0], "поврежд")
 	})
 }
 

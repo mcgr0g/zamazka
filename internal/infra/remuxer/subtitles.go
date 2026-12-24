@@ -17,6 +17,8 @@ import (
 const (
 	convertedSubtitlePerms = 0600
 	defaultGroupSegment    = "track"
+	isoLangEnglish         = "eng"
+	isoLangJapanese        = "jpn"
 )
 
 var (

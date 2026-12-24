@@ -21,6 +21,8 @@ type fakeQBAnalysisClient struct {
 	files         []qbtypes.File
 	filesFn       func(ctx context.Context, hash string) ([]qbtypes.File, error)
 	filesErr      error
+	categories    map[string]qbtypes.Category
+	categoriesErr error
 	lastCategory  string
 	lastFilesHash string
 	mutations     []string
@@ -41,8 +43,11 @@ func (f *fakeQBAnalysisClient) SetCategory(_ context.Context, hash, category str
 	return nil
 }
 
-func (*fakeQBAnalysisClient) GetCategories(_ context.Context) (map[string]qbtypes.Category, error) {
-	return nil, nil
+func (f *fakeQBAnalysisClient) GetCategories(_ context.Context) (map[string]qbtypes.Category, error) {
+	if f.categoriesErr != nil {
+		return nil, f.categoriesErr
+	}
+	return f.categories, nil
 }
 
 func (*fakeQBAnalysisClient) CreateTags(_ context.Context, _ []string) error {
@@ -303,5 +308,38 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 			{Name: "Dungeon Meshi/Rus Sub/01.ass", Size: 128},
 		}, files)
 		require.Empty(t, client.mutations)
+	})
+
+	t.Run("anime adapter resolves target category save path and maps errors", func(t *testing.T) {
+		t.Parallel()
+
+		nilAdapter := newQBAnimeAnalysisAdapter(nil, "ani-raw")
+		_, err := nilAdapter.GetCategorySavePath(ctx, "ani-ready")
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
+
+		client := &fakeQBAnalysisClient{
+			categories: map[string]qbtypes.Category{
+				"ani-ready":  {Name: "ani-ready", SavePath: " /media/anime "},
+				"empty-path": {Name: "empty-path", SavePath: "   "},
+			},
+		}
+		adapter := newQBAnimeAnalysisAdapter(client, "ani-raw")
+
+		savePath, err := adapter.GetCategorySavePath(ctx, " ani-ready ")
+		require.NoError(t, err)
+		require.Equal(t, "/media/anime", savePath)
+
+		_, err = adapter.GetCategorySavePath(ctx, "  ")
+		require.ErrorIs(t, err, domain.ErrAnalysisTargetCategoryNotSet)
+
+		_, err = adapter.GetCategorySavePath(ctx, "unknown")
+		require.ErrorIs(t, err, domain.ErrAnalysisTargetCategoryNotSet)
+
+		_, err = adapter.GetCategorySavePath(ctx, "empty-path")
+		require.ErrorIs(t, err, domain.ErrAnalysisTargetCategoryNotSet)
+
+		client.categoriesErr = &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork}
+		_, err = adapter.GetCategorySavePath(ctx, "ani-ready")
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 	})
 }

@@ -13,4 +13,6 @@ var (
 	ErrAnalysisEmptyPattern = errors.New("pattern is required")
 	// ErrAnalysisMultipleMainVideos означает выбор более одного основного видеофайла.
 	ErrAnalysisMultipleMainVideos = errors.New("multiple main video files selected")
+	// ErrAnalysisTargetCategoryNotSet означает, что целевая категория аниме или её путь сохранения не заданы в qBittorrent.
+	ErrAnalysisTargetCategoryNotSet = errors.New("target category save path not set")
 )

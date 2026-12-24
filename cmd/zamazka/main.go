@@ -201,7 +201,8 @@ func run(ctx context.Context) error {
 		mkvChecker,
 		newAnimeParserFromConfig(cfg),
 		animeanalysis.Options{
-			DefaultStrategy: cfg.AnimeProcessing.Strategy,
+			DefaultStrategy:  cfg.AnimeProcessing.Strategy,
+			EnrichedCategory: cfg.QBittorrent.CategoryAnimeEnriched,
 		},
 		logger.New("animeanalysis"),
 	)

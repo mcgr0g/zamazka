@@ -16,14 +16,9 @@ import (
 
 const (
 	// Права доступа для создаваемых каталогов медиатеки (rwxr-x---).
-	targetDirPerms      = 0750
-	mkvmergeExecutable  = "mkvmerge"
-	mkvExtension        = ".mkv"
-	iso6392Length       = 3
-	isoLangRussian      = "rus"
-	isoLangEnglish      = "eng"
-	isoLangJapanese     = "jpn"
-	isoLangUndetermined = "und"
+	targetDirPerms     = 0750
+	mkvmergeExecutable = "mkvmerge"
+	mkvExtension       = ".mkv"
 )
 
 // PlanEpisodeInput задаёт параметры сборки одного эпизода по подтверждённому плану обогащения.
@@ -198,7 +193,7 @@ func (*MKVMergeRunner) buildPlanArgs(in *PlanEpisodeInput, tmpPath, tempSubDir s
 			trackPath = preparedPath
 		}
 
-		args = append(args, "--language", "0:"+mapLanguageToISO639_2(tr.Language))
+		args = append(args, "--language", "0:"+domain.NormalizeRemuxTrackLanguage(tr.Language))
 		if group := strings.TrimSpace(tr.Group); group != "" {
 			args = append(args, "--track-name", "0:"+group)
 		}
@@ -257,31 +252,6 @@ func resolveSourcePath(sourceDir, filePath string) string {
 		return trimmed
 	}
 	return filepath.Join(sourceDir, filepath.FromSlash(strings.ReplaceAll(trimmed, "\\", "/")))
-}
-
-func mapLanguageToISO639_2(lang string) string {
-	clean := strings.ToLower(strings.TrimSpace(lang))
-	switch clean {
-	case "ru", isoLangRussian, "russian":
-		return isoLangRussian
-	case "en", isoLangEnglish, "english":
-		return isoLangEnglish
-	case "ja", "jp", isoLangJapanese, "jap", "japanese":
-		return isoLangJapanese
-	}
-	if len(clean) == iso6392Length && isASCIIAlpha(clean) {
-		return clean
-	}
-	return isoLangUndetermined
-}
-
-func isASCIIAlpha(s string) bool {
-	for i := range len(s) {
-		if s[i] < 'a' || s[i] > 'z' {
-			return false
-		}
-	}
-	return true
 }
 
 func fontMIMEType(path string) (string, bool) {

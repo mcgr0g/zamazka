@@ -24,6 +24,33 @@ func NewMKVChecker() *MKVChecker {
 	return &MKVChecker{}
 }
 
+// CheckDir проверяет, что каталог существует, является директорией и доступен для чтения.
+func (*MKVChecker) CheckDir(ctx context.Context, dirPath string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("check dir context: %w", err)
+	}
+	trimmed := strings.TrimSpace(dirPath)
+	if trimmed == "" {
+		return errors.New("directory path is empty")
+	}
+
+	info, err := os.Stat(trimmed)
+	if err != nil {
+		return fmt.Errorf("stat directory %q: %w", trimmed, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("path %q is not a directory", trimmed)
+	}
+
+	//nolint:gosec // G304: read-only проверка доступности целевого каталога для чтения
+	f, err := os.Open(trimmed)
+	if err != nil {
+		return fmt.Errorf("open directory %q: %w", trimmed, err)
+	}
+	_ = f.Close()
+	return nil
+}
+
 // CheckMKV проверяет существование обычного файла, его ненулевой и ожидаемый размер и EBML-заголовок Matroska.
 func (*MKVChecker) CheckMKV(ctx context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error) {
 	if err := ctx.Err(); err != nil {

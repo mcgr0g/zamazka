@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -13,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"zamazka/internal/domain"
 	"zamazka/internal/mediaparse"
@@ -37,10 +37,11 @@ type TorrentFile struct {
 	Size int64
 }
 
-// TorrentReader задаёт минимальный read-only интерфейс чтения раздачи и её файлов из торрент-клиента.
+// TorrentReader задаёт минимальный read-only интерфейс чтения раздачи, её файлов и путей категорий из торрент-клиента.
 type TorrentReader interface {
 	GetDownload(ctx context.Context, hash string) (TorrentDownload, error)
 	GetFiles(ctx context.Context, hash string) ([]TorrentFile, error)
+	GetCategorySavePath(ctx context.Context, category string) (string, error)
 }
 
 // RemuxHistoryReader задаёт read-only чтение контрольной точки сбойной или незавершённой переупаковки.
@@ -48,14 +49,16 @@ type RemuxHistoryReader interface {
 	GetIncompleteRemux(ctx context.Context, hash string) (*domain.AnimeRemuxCheckpoint, error)
 }
 
-// RemuxArtifactChecker задаёт read-only проверку наличия и целостности готового MKV-файла на диске.
+// RemuxArtifactChecker задаёт read-only проверку доступности целевого каталога и целостности готового MKV-файла на диске.
 type RemuxArtifactChecker interface {
+	CheckDir(ctx context.Context, path string) error
 	CheckMKV(ctx context.Context, path string, expectedSize int64) (domain.RemuxFileStatus, error)
 }
 
 // Options задаёт параметры прикладного сервиса анализа аниме.
 type Options struct {
-	DefaultStrategy domain.AnimeStrategy
+	DefaultStrategy  domain.AnimeStrategy
+	EnrichedCategory string
 }
 
 // Service выполняет read-only анализ сложной аниме-загрузки, упорядочивание групп и подготовку плана.
@@ -84,6 +87,7 @@ func NewService(
 	if opts.DefaultStrategy == "" {
 		opts.DefaultStrategy = domain.StrategyFlatRename
 	}
+	opts.EnrichedCategory = strings.TrimSpace(opts.EnrichedCategory)
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -247,7 +251,7 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 		result.BuildEpisodesCount = plan.BuildEpisodesCount
 	}
 
-	applyRemuxReuseStatus(ctx, s.history, s.checker, s.log, dl.Hash, &result)
+	s.applyRemuxReuseStatus(ctx, dl.Hash, &result)
 
 	if isCleanAnimeSuccess(hasEpisodeConflict, missingEpisodes, trackData.unmatchedEntries, unrecEntries, voiceGroups, subtitleGroups, mixedSeasons, title, season, result.Plan, skippedEpisodesCount) {
 		result.State = domain.AnimeAnalysisStateSuccess
@@ -323,36 +327,6 @@ func (s *Service) BuildAnimeSnapshot(ctx context.Context, req domain.AnimeAnalys
 		MissingEpisodes:       append([]int(nil), analysis.MissingEpisodes...),
 		PlanUnavailableReason: analysis.PlanUnavailableReason,
 	}, nil
-}
-
-// BuildEpisodeFingerprint вычисляет детерминированный SHA-256 отпечаток сборки одного эпизода аниме.
-func BuildEpisodeFingerprint(targetName, videoPath string, audioPaths, subtitlePaths, fontPaths []string) string {
-	sortedFonts := append([]string(nil), fontPaths...)
-	sort.Strings(sortedFonts)
-
-	h := sha256.New()
-	writeFingerprintString(h, targetName)
-	writeFingerprintString(h, videoPath)
-	writeFingerprintSlice(h, audioPaths)
-	writeFingerprintSlice(h, subtitlePaths)
-	writeFingerprintSlice(h, sortedFonts)
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func writeFingerprintString(h interface{ Write([]byte) (int, error) }, s string) {
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s))) //nolint:gosec // длина пути/имени не превышает uint32
-	_, _ = h.Write(lenBuf[:])
-	_, _ = h.Write([]byte(s))
-}
-
-func writeFingerprintSlice(h interface{ Write([]byte) (int, error) }, items []string) {
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(items))) //nolint:gosec // количество дорожек/шрифтов не превышает uint32
-	_, _ = h.Write(lenBuf[:])
-	for _, item := range items {
-		writeFingerprintString(h, item)
-	}
 }
 
 func toSnapshotGroups(groups []domain.AnimeGroupSummary) []domain.AnimeSnapshotGroup {
@@ -1086,31 +1060,43 @@ func (s *Service) buildInputSnapshot(hash string, allFiles []domain.AnimeFileEnt
 
 func computeAnimeConfigVersion(parser *mediaparse.AnimeParser, defaultStrategy domain.AnimeStrategy) string {
 	h := sha256.New()
-	writeFingerprintString(h, string(defaultStrategy))
+	writeConfigString(h, string(defaultStrategy))
 
 	strategies := parser.Strategies()
 	writeConfigLen(h, len(strategies))
 	for i := range strategies {
-		writeFingerprintString(h, strategies[i].Name)
+		writeConfigString(h, strategies[i].Name)
 		if strategies[i].HasRootFolder {
 			_, _ = h.Write([]byte{1})
 		} else {
 			_, _ = h.Write([]byte{0})
 		}
-		writeFingerprintString(h, strategies[i].FolderPattern)
-		writeFingerprintString(h, strategies[i].FilePattern)
+		writeConfigString(h, strategies[i].FolderPattern)
+		writeConfigString(h, strategies[i].FilePattern)
 	}
 
 	ext := parser.Extensions()
-	writeFingerprintSlice(h, ext.Video)
-	writeFingerprintSlice(h, ext.Audio)
-	writeFingerprintSlice(h, ext.Subtitles)
+	writeConfigSlice(h, ext.Video)
+	writeConfigSlice(h, ext.Audio)
+	writeConfigSlice(h, ext.Subtitles)
 
 	extras := parser.ExtrasRules()
-	writeFingerprintSlice(h, extras.Directories)
-	writeFingerprintSlice(h, extras.Markers)
+	writeConfigSlice(h, extras.Directories)
+	writeConfigSlice(h, extras.Markers)
 
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func writeConfigString(h interface{ Write([]byte) (int, error) }, s string) {
+	writeConfigLen(h, len(s))
+	_, _ = h.Write([]byte(s))
+}
+
+func writeConfigSlice(h interface{ Write([]byte) (int, error) }, items []string) {
+	writeConfigLen(h, len(items))
+	for _, item := range items {
+		writeConfigString(h, item)
+	}
 }
 
 func writeConfigLen(h interface{ Write([]byte) (int, error) }, n int) {
@@ -1127,7 +1113,7 @@ func buildAnimeEnrichmentPlan(in *planBuildInput) (plan *domain.AnimeEnrichmentP
 	if strings.TrimSpace(in.title) == "" {
 		return nil, "Укажите название аниме, чтобы сформировать итоговые имена Jellyfin."
 	}
-	if !hasValidPathTitle(in.title) {
+	if domain.SanitizeAnimePathComponent(in.title) == "" {
 		return nil, "Укажите корректное название аниме без одних лишь спецсимволов пути."
 	}
 	if strings.TrimSpace(in.season) == "" || in.seasonCode == "" {
@@ -1246,8 +1232,7 @@ func buildSingleEpisodePlan(
 		return domain.AnimeEpisodePlan{}, false
 	}
 
-	audioPaths, subPaths := splitTrackPaths(tracks)
-	fingerprint := BuildEpisodeFingerprint(remuxName, g.SelectedMain, audioPaths, subPaths, fontFiles)
+	fingerprint := domain.BuildEpisodeFingerprint(remuxName, g.SelectedMain, tracks, fontFiles)
 
 	return domain.AnimeEpisodePlan{
 		EpisodeNumber:    g.EpisodeNumber,
@@ -1263,33 +1248,14 @@ func buildSingleEpisodePlan(
 	}, true
 }
 
-func splitTrackPaths(tracks []domain.AnimeEpisodeTrackPlan) (audioPaths, subPaths []string) {
-	for _, tr := range tracks {
-		switch tr.Kind {
-		case domain.AnimeTrackKindAudio:
-			audioPaths = append(audioPaths, tr.SourcePath)
-		case domain.AnimeTrackKindSubtitles:
-			subPaths = append(subPaths, tr.SourcePath)
-		}
-	}
-	return audioPaths, subPaths
-}
-
-func applyRemuxReuseStatus(
-	ctx context.Context,
-	history RemuxHistoryReader,
-	checker RemuxArtifactChecker,
-	log *slog.Logger,
-	hash string,
-	result *domain.AnimeAnalysisResult,
-) {
-	if history == nil {
+func (s *Service) applyRemuxReuseStatus(ctx context.Context, hash string, result *domain.AnimeAnalysisResult) {
+	if s.history == nil {
 		return
 	}
 
-	checkpoint, err := history.GetIncompleteRemux(ctx, hash)
+	checkpoint, err := s.history.GetIncompleteRemux(ctx, hash)
 	if err != nil {
-		log.WarnContext(ctx, "failed to read incomplete remux history", "hash", hash, "error", err)
+		s.log.WarnContext(ctx, "failed to read incomplete remux history", "hash", hash, "error", err)
 		result.Warnings = append(result.Warnings, "Не удалось прочитать историю незавершённой переупаковки — статус переиспользования MKV недоступен, потребуется полная сборка.")
 		return
 	}
@@ -1309,6 +1275,8 @@ func applyRemuxReuseStatus(
 		completedByEp[rec.EpisodeNumber] = rec
 	}
 
+	targetDir, accessWarning := s.resolveCurrentRemuxTargetDir(ctx, result.Plan.Title, result.Plan.SeasonCode)
+
 	reusableCount := 0
 	buildCount := 0
 	var rebuildEpisodes []string
@@ -1323,23 +1291,18 @@ func applyRemuxReuseStatus(
 			continue
 		}
 
-		targetPath := strings.TrimSpace(prev.TargetFilePath)
-		if targetPath == "" && strings.TrimSpace(checkpoint.TargetPath) != "" {
-			targetPath = filepath.Join(checkpoint.TargetPath, ep.RemuxTargetName)
+		epWarning, needsRebuild := s.evaluateEpisodeRemuxReuse(ctx, ep, checkpoint, &prev, targetDir, accessWarning != "")
+		if accessWarning == "" && epWarning != "" {
+			accessWarning = epWarning
 		}
-		ep.ExistingTargetPath = targetPath
-
-		if isEpisodeReusable(ctx, checker, log, ep, &prev, targetPath) {
-			ep.ReuseReady = true
-			ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusReuseReady
+		if ep.ReuseReady {
 			reusableCount++
 			continue
 		}
-
-		ep.ReuseReady = false
-		ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsRebuild
 		buildCount++
-		rebuildEpisodes = append(rebuildEpisodes, ep.EpisodeCode)
+		if needsRebuild {
+			rebuildEpisodes = append(rebuildEpisodes, ep.EpisodeCode)
+		}
 	}
 
 	result.ReusableEpisodesCount = reusableCount
@@ -1347,34 +1310,120 @@ func applyRemuxReuseStatus(
 	result.Plan.ReusableEpisodesCount = reusableCount
 	result.Plan.BuildEpisodesCount = buildCount
 
+	if accessWarning != "" {
+		result.Warnings = append(result.Warnings, accessWarning)
+	}
 	if len(rebuildEpisodes) > 0 {
 		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"Параметры сборки изменились или готовые MKV отсутствуют/повреждены для эпизодов (%s) — потребуется их пересборка.",
+			"Параметры сборки или целевой путь изменились, либо готовые MKV отсутствуют/повреждены для эпизодов (%s) — потребуется их пересборка.",
 			strings.Join(rebuildEpisodes, ", "),
 		))
 	}
 }
 
-func isEpisodeReusable(
+func (s *Service) evaluateEpisodeRemuxReuse(
 	ctx context.Context,
-	checker RemuxArtifactChecker,
-	log *slog.Logger,
 	ep *domain.AnimeEpisodePlan,
+	checkpoint *domain.AnimeRemuxCheckpoint,
 	prev *domain.AnimeCompletedEpisodeRecord,
-	targetPath string,
-) bool {
+	targetDir string,
+	rootUnavailable bool,
+) (accessWarning string, needsRebuild bool) {
+	currentTargetPath := ""
+	if targetDir != "" {
+		epName, nameErr := domain.ResolveAnimeRemuxEpisodeTargetName(ep)
+		if nameErr != nil {
+			s.log.WarnContext(ctx, "failed to resolve current remux episode target name", "episode", ep.EpisodeCode, "error", nameErr)
+		} else {
+			currentTargetPath = filepath.Join(targetDir, epName)
+			ep.ExistingTargetPath = currentTargetPath
+		}
+	}
+
 	if prev.BuildFingerprint == "" || prev.BuildFingerprint != ep.BuildFingerprint {
-		return false
+		ep.ReuseReady = false
+		ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsRebuild
+		return "", true
 	}
-	if checker == nil {
-		return false
+
+	if rootUnavailable || currentTargetPath == "" {
+		ep.ReuseReady = false
+		ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsBuild
+		if !rootUnavailable {
+			return "Не удалось определить актуальный целевой путь переупаковки — проверить сохранность готовых MKV сейчас невозможно, подтверждение плана не заблокировано.", false
+		}
+		return "", false
 	}
-	status, err := checker.CheckMKV(ctx, targetPath, prev.FileSize)
+
+	recordedPath := strings.TrimSpace(prev.TargetFilePath)
+	if recordedPath == "" && strings.TrimSpace(checkpoint.TargetPath) != "" {
+		recordedPath = filepath.Join(checkpoint.TargetPath, ep.RemuxTargetName)
+	}
+	if recordedPath == "" || filepath.Clean(recordedPath) != filepath.Clean(currentTargetPath) {
+		ep.ReuseReady = false
+		ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsRebuild
+		return "", true
+	}
+
+	status, checkErr := s.checker.CheckMKV(ctx, currentTargetPath, prev.FileSize)
+	if checkErr != nil {
+		s.log.WarnContext(ctx, "failed to check existing remux mkv", "episode", ep.EpisodeCode, "path", currentTargetPath, "error", checkErr)
+		ep.ReuseReady = false
+		ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsBuild
+		return "Целевой каталог или готовый MKV-файл временно недоступен для чтения — проверить сохранность готовых MKV сейчас невозможно, пропуск сборки не гарантируется (подтверждение плана не заблокировано).", false
+	}
+	if status == domain.RemuxFileIntact {
+		ep.ReuseReady = true
+		ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusReuseReady
+		return "", false
+	}
+
+	ep.ReuseReady = false
+	ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsRebuild
+	return "", true
+}
+
+func (s *Service) resolveCurrentRemuxTargetDir(ctx context.Context, title, seasonCode string) (targetDir, warning string) {
+	targetRoot, warning := s.resolveCurrentRemuxCategoryPath(ctx)
+	if targetRoot == "" {
+		return "", warning
+	}
+	resolvedDir, err := domain.BuildAnimeRemuxTargetDir(targetRoot, title, seasonCode)
 	if err != nil {
-		log.WarnContext(ctx, "failed to check existing remux mkv", "episode", ep.EpisodeCode, "path", targetPath, "error", err)
-		return false
+		s.log.WarnContext(ctx, "failed to resolve current remux target dir", "error", err)
+		return "", "Не удалось определить актуальный целевой каталог переупаковки — проверить сохранность готовых MKV сейчас невозможно, подтверждение плана не заблокировано."
 	}
-	return status == domain.RemuxFileIntact
+	return resolvedDir, ""
+}
+
+func (s *Service) resolveCurrentRemuxCategoryPath(ctx context.Context) (targetRoot, warning string) {
+	if strings.TrimSpace(s.opts.EnrichedCategory) == "" || s.torrents == nil {
+		return "", "Целевая категория переупаковки не настроена — проверить переиспользование готовых MKV невозможно, подтверждение плана остаётся доступным."
+	}
+
+	catSavePath, err := s.torrents.GetCategorySavePath(ctx, s.opts.EnrichedCategory)
+	if err != nil {
+		s.log.WarnContext(ctx, "failed to read target anime category save path", "category", s.opts.EnrichedCategory, "error", err)
+		if errors.Is(err, domain.ErrAnalysisTargetCategoryNotSet) {
+			return "", "Путь сохранения целевой категории аниме не задан в qBittorrent — проверить переиспользование готовых MKV невозможно, подтверждение плана остаётся доступным."
+		}
+		return "", "Не удалось получить актуальный путь целевой категории из qBittorrent — проверить переиспользование готовых MKV сейчас невозможно, подтверждение плана остаётся доступным."
+	}
+
+	trimmedPath := strings.TrimSpace(catSavePath)
+	if trimmedPath == "" {
+		return "", "Путь сохранения целевой категории аниме не задан в qBittorrent — проверить переиспользование готовых MKV невозможно, подтверждение плана остаётся доступным."
+	}
+
+	if s.checker == nil {
+		return "", "Проверщик готовых MKV недоступен — проверить переиспользование готовых MKV сейчас невозможно, подтверждение плана остаётся доступным."
+	}
+	if dirErr := s.checker.CheckDir(ctx, trimmedPath); dirErr != nil {
+		s.log.WarnContext(ctx, "target anime category directory is unavailable", "category", s.opts.EnrichedCategory, "path", trimmedPath, "error", dirErr)
+		return "", "Целевой каталог переупаковки временно недоступен для чтения — проверить сохранность готовых MKV сейчас невозможно, пропуск сборки не гарантируется (подтверждение плана не заблокировано)."
+	}
+
+	return filepath.Clean(trimmedPath), ""
 }
 
 func appendGroupTracksForEpisode(
@@ -1535,22 +1584,6 @@ func collectPaths(entries []domain.AnimeFileEntry) []string {
 		paths = append(paths, entries[i].Path)
 	}
 	return paths
-}
-
-func hasValidPathTitle(raw string) bool {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		switch {
-		case unicode.IsControl(r), strings.ContainsRune(`/\:*?"<>|`, r):
-			b.WriteByte(' ')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	collapsed := strings.Join(strings.Fields(b.String()), " ")
-	trimmed := strings.TrimRight(collapsed, ". ")
-	return trimmed != "" && trimmed != "." && trimmed != ".."
 }
 
 func normalizedSourceExt(rawPath string) string {

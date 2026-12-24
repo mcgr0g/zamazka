@@ -138,3 +138,43 @@ func TestMKVCheckerCheckMKV(t *testing.T) {
 		require.Empty(t, status)
 	})
 }
+
+func TestMKVCheckerCheckDir(t *testing.T) {
+	t.Parallel()
+
+	checker := NewMKVChecker()
+
+	t.Run("accessible directory passes", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		require.NoError(t, checker.CheckDir(t.Context(), dir))
+	})
+
+	t.Run("empty path returns error", func(t *testing.T) {
+		t.Parallel()
+		require.Error(t, checker.CheckDir(t.Context(), "   "))
+	})
+
+	t.Run("missing directory returns error", func(t *testing.T) {
+		t.Parallel()
+		missing := filepath.Join(t.TempDir(), "not-mounted")
+		require.Error(t, checker.CheckDir(t.Context(), missing))
+	})
+
+	t.Run("regular file returns not a directory error", func(t *testing.T) {
+		t.Parallel()
+		file := filepath.Join(t.TempDir(), "file.txt")
+		require.NoError(t, os.WriteFile(file, []byte("x"), 0600))
+		err := checker.CheckDir(t.Context(), file)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "not a directory")
+	})
+
+	t.Run("canceled context returns error", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := checker.CheckDir(ctx, t.TempDir())
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
