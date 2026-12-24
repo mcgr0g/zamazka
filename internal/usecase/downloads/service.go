@@ -147,7 +147,7 @@ func (s *Service) GetDeleteCandidate(ctx context.Context, contentType domain.Dow
 		if item.Hash != hash {
 			continue
 		}
-		if item.ContentType == domain.CategoryAnime && item.AnimeStatus == domain.StatusProcessing {
+		if item.ContentType == domain.CategoryAnime && (item.AnimeStatus == domain.StatusProcessing || !item.CanDelete) {
 			return *item, ErrAnimeProcessingActive
 		}
 		return *item, nil
@@ -190,22 +190,13 @@ func (s *Service) categoryFor(contentType domain.DownloadCategory) (string, erro
 }
 
 func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent) ([]Item, error) {
-	candidates := make([]Torrent, 0, len(torrents))
 	hashes := make([]string, 0, len(torrents))
 	for i := range torrents {
-		t := &torrents[i]
-		if s.hasRemuxTag(t.Tags) {
-			continue
-		}
-		candidates = append(candidates, *t)
-		hashes = append(hashes, t.Hash)
-	}
-	if len(candidates) == 0 {
-		return []Item{}, nil
+		hashes = append(hashes, torrents[i].Hash)
 	}
 
 	var states map[string]domain.AnimeHistoryState
-	if s.history != nil {
+	if s.history != nil && len(hashes) > 0 {
 		var err error
 		states, err = s.history.ListAnimeStatesByHashes(ctx, hashes)
 		if err != nil {
@@ -213,46 +204,77 @@ func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent) ([]It
 		}
 	}
 
-	items := make([]Item, 0, len(candidates))
-	for i := range candidates {
-		t := &candidates[i]
+	items := make([]Item, 0, len(torrents))
+	for i := range torrents {
+		t := &torrents[i]
 		st, hasState := states[t.Hash]
-		if hasState && (st.Applied || st.ProcessingStatus == domain.StatusCompleted) {
-			continue
+		item, keep := s.buildAnimeItem(t, st, hasState)
+		if keep {
+			items = append(items, item)
 		}
-
-		item := Item{
-			Hash:        t.Hash,
-			Name:        t.Name,
-			ContentType: domain.CategoryAnime,
-			Size:        t.Size,
-			NumFiles:    t.NumFiles,
-			State:       t.State,
-			Progress:    t.Progress,
-			CanAnalyze:  true,
-			CanDelete:   true,
-		}
-
-		if hasState {
-			switch st.ProcessingStatus {
-			case domain.StatusProcessing:
-				item.AnimeStatus = domain.StatusProcessing
-				item.CanAnalyze = false
-				item.CanRetry = false
-				item.CanDelete = false
-			case domain.StatusFailed:
-				item.AnimeStatus = domain.StatusFailed
-				item.ProcessingError = st.ProcessingError
-				item.CanAnalyze = true
-				item.CanRetry = true
-				item.CanDelete = true
-			}
-		}
-
-		items = append(items, item)
 	}
 
 	return items, nil
+}
+
+func (s *Service) buildAnimeItem(t *Torrent, st domain.AnimeHistoryState, hasState bool) (Item, bool) {
+	item := Item{
+		Hash:        t.Hash,
+		Name:        t.Name,
+		ContentType: domain.CategoryAnime,
+		Size:        t.Size,
+		NumFiles:    t.NumFiles,
+		State:       t.State,
+		Progress:    t.Progress,
+		CanAnalyze:  true,
+		CanDelete:   true,
+	}
+
+	if hasState && st.HasPreparedFinalization {
+		// Подготовленная финализация видна даже при уже установленном теге;
+		// анализ и удаление необработанной загрузки запрещены до публикации или сброса.
+		// При непустой причине сбоя проверки/восстановления выставляем StatusFailed,
+		// чтобы существующий Web UI «Загрузок» показал причину сбоя рядом с кнопкой «Повторить».
+		item.ProcessingError = strings.TrimSpace(st.ProcessingError)
+		item.AnimeStatus = st.ProcessingStatus
+		if item.ProcessingError != "" {
+			item.AnimeStatus = domain.StatusFailed
+		} else if item.AnimeStatus == "" {
+			item.AnimeStatus = domain.StatusProcessing
+		}
+		item.CanAnalyze = false
+		item.CanRetry = true
+		item.CanDelete = false
+		return item, true
+	}
+
+	if hasState && (st.Applied || st.ProcessingStatus == domain.StatusCompleted) {
+		return Item{}, false
+	}
+
+	if hasState {
+		switch st.ProcessingStatus {
+		case domain.StatusProcessing:
+			item.AnimeStatus = domain.StatusProcessing
+			item.CanAnalyze = false
+			item.CanRetry = false
+			item.CanDelete = false
+			return item, true
+		case domain.StatusFailed:
+			item.AnimeStatus = domain.StatusFailed
+			item.ProcessingError = st.ProcessingError
+			item.CanAnalyze = true
+			item.CanRetry = true
+			item.CanDelete = true
+			return item, true
+		}
+	}
+
+	if s.hasRemuxTag(t.Tags) {
+		return Item{}, false
+	}
+
+	return item, true
 }
 
 func (s *Service) hasRemuxTag(tags []string) bool {

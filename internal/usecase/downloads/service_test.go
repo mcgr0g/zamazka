@@ -361,3 +361,148 @@ func assertActiveAnimeDeleteRejected(t *testing.T) {
 		t.Fatalf("no external delete calls allowed for active processing")
 	}
 }
+
+func TestListAnimeReadsLocalStatesBeforeTagFilter(t *testing.T) {
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"ani-raw": {
+				{Hash: "h-staged-tagged", Name: "Staged With Tag", Tags: []string{"ZaMaZaNo"}},
+				{Hash: "h-staged-clean", Name: "Staged Without Error", Tags: []string{"zamazano"}},
+				{Hash: "h-failed-tagged", Name: "Failed With Tag", Tags: []string{"zamazano"}},
+				{Hash: "h-proc-tagged", Name: "Processing With Tag", Tags: []string{"zamazano"}},
+				{Hash: "h-published-tagged", Name: "Published With Tag", Tags: []string{"zamazano"}},
+				{Hash: "h-tagged-only", Name: "Tagged Without Local State", Tags: []string{"zamazano"}},
+			},
+		},
+	}
+	history := &fakeHistoryStore{
+		animeStates: map[string]domain.AnimeHistoryState{
+			"h-staged-tagged": {
+				TorrentHash:             "h-staged-tagged",
+				ProcessingStatus:        domain.StatusProcessing,
+				ProcessingError:         "  remux finalization check failed: episode 2 missing  ",
+				HasPreparedFinalization: true,
+			},
+			"h-staged-clean": {
+				TorrentHash:             "h-staged-clean",
+				HasPreparedFinalization: true,
+			},
+			"h-failed-tagged": {
+				TorrentHash:      "h-failed-tagged",
+				ProcessingStatus: domain.StatusFailed,
+				ProcessingError:  "snapshot mismatch after reset",
+			},
+			"h-proc-tagged": {
+				TorrentHash:      "h-proc-tagged",
+				ProcessingStatus: domain.StatusProcessing,
+			},
+			"h-published-tagged": {
+				TorrentHash:             "h-published-tagged",
+				ProcessingStatus:        domain.StatusCompleted,
+				Applied:                 true,
+				HasPreparedFinalization: false,
+			},
+		},
+	}
+	svc := downloads.NewService(client, history, defaultOptions())
+
+	items, err := svc.List(t.Context(), domain.CategoryAnime)
+	if err != nil {
+		t.Fatalf("List(anime): %v", err)
+	}
+	if len(history.listCalls) != 1 || len(history.listCalls[0]) != 6 {
+		t.Fatalf("expected ListAnimeStatesByHashes to be called with all 6 candidates before tag filter, got %+v", history.listCalls)
+	}
+	if len(items) != 4 {
+		t.Fatalf("expected 4 visible anime items, got %d: %+v", len(items), items)
+	}
+
+	byHash := make(map[string]downloads.Item, len(items))
+	for _, it := range items {
+		byHash[it.Hash] = it
+	}
+	assertTaggedAnimeItems(t, byHash)
+}
+
+func assertTaggedAnimeItems(t *testing.T, byHash map[string]downloads.Item) {
+	t.Helper()
+	expected := []struct {
+		hash       string
+		status     domain.AnimeProcessingStatus
+		errText    string
+		canAnalyze bool
+		canRetry   bool
+		canDelete  bool
+	}{
+		{
+			hash:       "h-staged-tagged",
+			status:     domain.StatusFailed,
+			errText:    "remux finalization check failed: episode 2 missing",
+			canAnalyze: false,
+			canRetry:   true,
+			canDelete:  false,
+		},
+		{
+			hash:       "h-staged-clean",
+			status:     domain.StatusProcessing,
+			canAnalyze: false,
+			canRetry:   true,
+			canDelete:  false,
+		},
+		{
+			hash:       "h-failed-tagged",
+			status:     domain.StatusFailed,
+			errText:    "snapshot mismatch after reset",
+			canAnalyze: true,
+			canRetry:   true,
+			canDelete:  true,
+		},
+		{
+			hash:       "h-proc-tagged",
+			status:     domain.StatusProcessing,
+			canAnalyze: false,
+			canRetry:   false,
+			canDelete:  false,
+		},
+	}
+	for _, want := range expected {
+		got, ok := byHash[want.hash]
+		if !ok || got.AnimeStatus != want.status || got.ProcessingError != want.errText || got.CanAnalyze != want.canAnalyze || got.CanRetry != want.canRetry || got.CanDelete != want.canDelete {
+			t.Fatalf("unexpected %s item: %+v", want.hash, got)
+		}
+	}
+}
+
+func TestGetDeleteCandidateAndDeleteRejectPreparedFinalization(t *testing.T) {
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"ani-raw": {{Hash: "h-staged", Name: "Staged Anime", Tags: []string{"zamazano"}}},
+		},
+	}
+	history := &fakeHistoryStore{
+		animeStates: map[string]domain.AnimeHistoryState{
+			"h-staged": {
+				TorrentHash:             "h-staged",
+				ProcessingStatus:        domain.StatusFailed,
+				ProcessingError:         "disk offline",
+				HasPreparedFinalization: true,
+			},
+		},
+	}
+	svc := downloads.NewService(client, history, defaultOptions())
+
+	cand, err := svc.GetDeleteCandidate(t.Context(), domain.CategoryAnime, "h-staged")
+	if !errors.Is(err, downloads.ErrAnimeProcessingActive) {
+		t.Fatalf("GetDeleteCandidate err = %v, want ErrAnimeProcessingActive", err)
+	}
+	if cand.CanAnalyze || cand.CanDelete || !cand.CanRetry {
+		t.Fatalf("unexpected staged candidate flags: %+v", cand)
+	}
+
+	if err := svc.Delete(t.Context(), domain.CategoryAnime, "h-staged"); !errors.Is(err, downloads.ErrAnimeProcessingActive) {
+		t.Fatalf("Delete err = %v, want ErrAnimeProcessingActive", err)
+	}
+	if len(client.deleteCalls) != 0 || len(history.deleteCalls) != 0 {
+		t.Fatalf("no delete calls allowed for prepared finalization")
+	}
+}

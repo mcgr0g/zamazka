@@ -70,7 +70,7 @@
   - _Depends: 3.1_
   - _Requirements: 1.4, 2.1, 2.2, 2.3, 3.3_
 
-- [ ] 3.3 (P) Обновить фильтрацию состояний аниме в сервисе списка загрузок
+- [x] 3.3 (P) Обновить фильтрацию состояний аниме в сервисе списка загрузок
   - Сначала читать локальные состояния всех кандидатов, затем применять фильтр по служебному тегу, чтобы подготовленная финализация и локальный сбой оставались видимыми в «Загрузках» даже при уже установленном теге.
   - Пока существует подготовленная стадия, запрещать первичный анализ и удаление загрузки как необработанной; после публикации применять обычное исключение по завершению или тегу.
   - Наблюдаемый результат: модульные тесты списка загрузок подтверждают видимость подготовленной и сбойной попыток с установленным тегом, запрет анализа/удаления поверх стадии и скрытие записи после публикации.
@@ -116,3 +116,4 @@
 - Задача 2.4: `historyActionErrorResponse` проверяет `domain.ErrHistoryTagRemoveFailed` раньше `ErrHistoryTorrentUnavailable`/`ErrHistoryTorrentOutcomeUnknown`, различая `503` (недоступность qBittorrent при снятии тега) и `502` (неизвестный исход / отказ снятия тега) без ложного сообщения о невыполненной очистке.
 - Задача 3.1: `flat-rename` при наличии `.ignore` требует подключённый `ScopeCapturer` (`historyfs.New()` в `cmd/zamazka/main.go`) без `os.Lstat`-fallback; в `fact.Scopes` записываются `PrivateDirs` строго внутри `cleanRoot` (родители `.ignore` и `targetDisplayPath`), `SharedPaths` и `scope.Paths` очищаются перед сохранением.
 - Задача 3.2: `RecoverRemuxFinalizations` требует подключённый `RemuxStageChecker`, перечитывает стадию под `tryAcquireActive` и пишет причину отказа в `processing_error` без сброса стадии (`applied=0`); `ProcessAnime` отклоняет обе стратегии поверх подготовленной стадии (`ErrHistoryRemuxStageConflict`); `applyprocessing.RetryAnimeRemux` проверяет `PlanDigest`/`InputSnapshot` только после типизированного исхода `AnimeProcessStateRemuxStageReset`. Для задачи `4.1`: в адаптере `CreateTags`/`AddTags` сохранять `context.DeadlineExceeded` / `ErrHistoryTorrentOutcomeUnknown` при `ConnectionTimeout`.
+- Задача 3.3: `downloads.Service` читает `ListAnimeStatesByHashes` для всех кандидатов до фильтра по тегу; при `HasPreparedFinalization` и непустом `ProcessingError` выставляет `AnimeStatus = domain.StatusFailed` (чтобы `internal/web/downloads.go` показал причину сбоя рядом с «Повторить»), сохраняя `CanAnalyze = false`, `CanDelete = false`, `CanRetry = true` (а `GetDeleteCandidate`/`Delete` отклоняют удаление по `!item.CanDelete`).
