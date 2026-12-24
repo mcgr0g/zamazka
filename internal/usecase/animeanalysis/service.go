@@ -50,6 +50,7 @@ type TorrentReader interface {
 type RemuxHistoryReader interface {
 	GetIncompleteRemux(ctx context.Context, hash string) (*domain.AnimeRemuxCheckpoint, error)
 	GetRemuxFinalization(ctx context.Context, hash string) (*domain.RemuxCompletion, error)
+	ListExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string) ([]domain.ExternalArtifact, error)
 }
 
 // RemuxArtifactChecker задаёт read-only проверку доступности целевого каталога и целостности готового MKV-файла на диске.
@@ -1356,64 +1357,69 @@ func (s *Service) applyRemuxReuseStatus(ctx context.Context, hash string, result
 		result.Warnings = append(result.Warnings, "Не удалось прочитать историю незавершённой переупаковки — статус переиспользования MKV недоступен, потребуется полная сборка.")
 		return
 	}
-	if checkpoint == nil || len(checkpoint.CompletedEpisodes) == 0 {
-		return
+
+	var targetDir string
+	if checkpoint != nil && len(checkpoint.CompletedEpisodes) > 0 {
+		result.HasIncompleteRemuxHistory = true
+		if result.Plan == nil {
+			return
+		}
+		result.Plan.HasIncompleteRemuxHistory = true
+
+		completedByEp := make(map[int]domain.AnimeCompletedEpisodeRecord, len(checkpoint.CompletedEpisodes))
+		for i := range checkpoint.CompletedEpisodes {
+			rec := checkpoint.CompletedEpisodes[i]
+			completedByEp[rec.EpisodeNumber] = rec
+		}
+
+		var accessWarning string
+		targetDir, accessWarning = s.resolveCurrentRemuxTargetDir(ctx, result.Plan.Title, result.Plan.SeasonCode)
+
+		reusableCount := 0
+		buildCount := 0
+		var rebuildEpisodes []string
+
+		for i := range result.Plan.Episodes {
+			ep := &result.Plan.Episodes[i]
+			prev, found := completedByEp[ep.EpisodeNumber]
+			if !found {
+				ep.ReuseReady = false
+				ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsBuild
+				buildCount++
+				continue
+			}
+
+			epWarning, needsRebuild := s.evaluateEpisodeRemuxReuse(ctx, ep, checkpoint, &prev, targetDir, accessWarning != "")
+			if accessWarning == "" && epWarning != "" {
+				accessWarning = epWarning
+			}
+			if ep.ReuseReady {
+				reusableCount++
+				continue
+			}
+			buildCount++
+			if needsRebuild {
+				rebuildEpisodes = append(rebuildEpisodes, ep.EpisodeCode)
+			}
+		}
+
+		result.ReusableEpisodesCount = reusableCount
+		result.BuildEpisodesCount = buildCount
+		result.Plan.ReusableEpisodesCount = reusableCount
+		result.Plan.BuildEpisodesCount = buildCount
+
+		appendRemuxReuseWarnings(result, accessWarning, rebuildEpisodes)
 	}
 
-	result.HasIncompleteRemuxHistory = true
 	if result.Plan == nil {
 		return
 	}
-	result.Plan.HasIncompleteRemuxHistory = true
-
-	completedByEp := make(map[int]domain.AnimeCompletedEpisodeRecord, len(checkpoint.CompletedEpisodes))
-	for i := range checkpoint.CompletedEpisodes {
-		rec := checkpoint.CompletedEpisodes[i]
-		completedByEp[rec.EpisodeNumber] = rec
-	}
-
-	targetDir, accessWarning := s.resolveCurrentRemuxTargetDir(ctx, result.Plan.Title, result.Plan.SeasonCode)
-
-	reusableCount := 0
-	buildCount := 0
-	var rebuildEpisodes []string
-
-	for i := range result.Plan.Episodes {
-		ep := &result.Plan.Episodes[i]
-		prev, found := completedByEp[ep.EpisodeNumber]
-		if !found {
-			ep.ReuseReady = false
-			ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsBuild
-			buildCount++
-			continue
-		}
-
-		epWarning, needsRebuild := s.evaluateEpisodeRemuxReuse(ctx, ep, checkpoint, &prev, targetDir, accessWarning != "")
-		if accessWarning == "" && epWarning != "" {
-			accessWarning = epWarning
-		}
-		if ep.ReuseReady {
-			reusableCount++
-			continue
-		}
-		buildCount++
-		if needsRebuild {
-			rebuildEpisodes = append(rebuildEpisodes, ep.EpisodeCode)
-		}
-	}
-
-	result.ReusableEpisodesCount = reusableCount
-	result.BuildEpisodesCount = buildCount
-	result.Plan.ReusableEpisodesCount = reusableCount
-	result.Plan.BuildEpisodesCount = buildCount
-
-	appendRemuxReuseWarnings(result, checkpoint, targetDir, accessWarning, rebuildEpisodes)
+	s.appendSupersededRemuxWarning(ctx, hash, result, targetDir)
 }
 
 func appendRemuxReuseWarnings(
 	result *domain.AnimeAnalysisResult,
-	checkpoint *domain.AnimeRemuxCheckpoint,
-	targetDir, accessWarning string,
+	accessWarning string,
 	rebuildEpisodes []string,
 ) {
 	if accessWarning != "" {
@@ -1425,73 +1431,129 @@ func appendRemuxReuseWarnings(
 			strings.Join(rebuildEpisodes, ", "),
 		))
 	}
-	if superseded := collectSupersededRemuxMKVs(checkpoint, result.Plan.Episodes, targetDir); len(superseded) > 0 {
+}
+
+func (s *Service) appendSupersededRemuxWarning(
+	ctx context.Context,
+	hash string,
+	result *domain.AnimeAnalysisResult,
+	resolvedTargetDir string,
+) {
+	artifacts, err := s.history.ListExternalArtifacts(ctx, domain.CategoryAnime, hash)
+	if err != nil {
+		s.log.WarnContext(ctx, "failed to list remux external artifacts", "hash", hash, "error", err)
+		return
+	}
+	if len(artifacts) == 0 {
+		return
+	}
+
+	targetDir := resolvedTargetDir
+	if targetDir == "" {
+		targetDir, _ = s.resolveCurrentRemuxTargetDir(ctx, result.Plan.Title, result.Plan.SeasonCode)
+	}
+
+	if superseded := collectSupersededRemuxArtifacts(artifacts, result.Plan, targetDir); len(superseded) > 0 {
 		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"Прежние готовые MKV-файлы прошлой незавершённой переупаковки (%s) не входят в текущий план и будут удалены после успешного завершения новой обработки.",
+			"Прежние файлы прошлой незавершённой переупаковки (%s) не входят в текущий план и будут удалены после успешного завершения новой обработки.",
 			strings.Join(superseded, ", "),
 		))
 	}
 }
 
-func collectSupersededRemuxMKVs(
-	checkpoint *domain.AnimeRemuxCheckpoint,
-	episodes []domain.AnimeEpisodePlan,
+func collectSupersededRemuxArtifacts(
+	artifacts []domain.ExternalArtifact,
+	plan *domain.AnimeEnrichmentPlan,
 	targetDir string,
 ) []string {
-	if checkpoint == nil || len(checkpoint.CompletedEpisodes) == 0 {
+	if len(artifacts) == 0 || plan == nil {
 		return nil
 	}
 
-	plannedByEp := make(map[int]struct{}, len(episodes))
-	plannedTargetKeys := make(map[string]struct{}, len(episodes))
-	for i := range episodes {
-		ep := &episodes[i]
-		plannedByEp[ep.EpisodeNumber] = struct{}{}
-		if targetDir == "" {
-			continue
-		}
-		if epName, err := domain.ResolveAnimeRemuxEpisodeTargetName(ep); err == nil {
-			plannedTargetKeys[normalizeAnalysisPathKey(filepath.Join(targetDir, epName))] = struct{}{}
-		}
-	}
-
+	keepKeys := buildPlannedRemuxKeepKeys(plan, targetDir)
 	seen := make(map[string]struct{})
 	var superseded []string
-	for i := range checkpoint.CompletedEpisodes {
-		prev := &checkpoint.CompletedEpisodes[i]
-		recordedPath := resolveCompletedEpisodePath(checkpoint, prev)
-		if recordedPath == "" {
+	for i := range artifacts {
+		art := &artifacts[i]
+		if !isRemuxArtifactKind(art.Kind) || !art.Identity.IsComplete() {
 			continue
 		}
-		key := normalizeAnalysisPathKey(recordedPath)
+		cleanPath := filepath.Clean(strings.TrimSpace(art.FilePath))
+		if cleanPath == "" || cleanPath == "." {
+			continue
+		}
+		key := normalizeAnalysisPathKey(cleanPath)
 		if _, dup := seen[key]; dup {
 			continue
 		}
-		if targetDir != "" {
-			if _, ok := plannedTargetKeys[key]; ok {
-				continue
-			}
-		} else if _, ok := plannedByEp[prev.EpisodeNumber]; ok {
+		if _, kept := keepKeys[key]; kept {
 			continue
 		}
-		if _, err := os.Lstat(recordedPath); err != nil {
+		if _, err := os.Lstat(cleanPath); err != nil {
 			continue
 		}
 		seen[key] = struct{}{}
-		superseded = append(superseded, filepath.Base(recordedPath))
+		superseded = append(superseded, filepath.Base(cleanPath))
 	}
+	sort.Strings(superseded)
 	return superseded
 }
 
-func resolveCompletedEpisodePath(checkpoint *domain.AnimeRemuxCheckpoint, prev *domain.AnimeCompletedEpisodeRecord) string {
-	recordedPath := strings.TrimSpace(prev.TargetFilePath)
-	if recordedPath == "" && checkpoint != nil && strings.TrimSpace(checkpoint.TargetPath) != "" && strings.TrimSpace(prev.TargetName) != "" {
-		recordedPath = filepath.Join(checkpoint.TargetPath, prev.TargetName)
+func buildPlannedRemuxKeepKeys(plan *domain.AnimeEnrichmentPlan, targetDir string) map[string]struct{} {
+	keep := make(map[string]struct{}, len(plan.Episodes)+len(plan.ExtraFiles)+1)
+	if targetDir == "" {
+		return keep
 	}
-	if recordedPath == "" {
-		return ""
+	for i := range plan.Episodes {
+		if epName, err := domain.ResolveAnimeRemuxEpisodeTargetName(&plan.Episodes[i]); err == nil {
+			keep[normalizeAnalysisPathKey(filepath.Join(targetDir, epName))] = struct{}{}
+		}
 	}
-	return filepath.Clean(recordedPath)
+	if posterSrc := strings.TrimSpace(strings.ReplaceAll(plan.PosterFile, "\\", "/")); posterSrc != "" {
+		ext := normalizedSourceExt(posterSrc)
+		if ext == "" {
+			ext = ".jpg"
+		}
+		keep[normalizeAnalysisPathKey(filepath.Join(targetDir, "poster"+ext))] = struct{}{}
+	}
+	if len(plan.ExtraFiles) > 0 {
+		extrasDir := filepath.Join(targetDir, "extras")
+		usedExtras := make(map[string]struct{}, len(plan.ExtraFiles))
+		for _, rawExtra := range plan.ExtraFiles {
+			extraSrc := strings.TrimSpace(strings.ReplaceAll(rawExtra, "\\", "/"))
+			if extraSrc == "" {
+				continue
+			}
+			baseName := domain.SanitizePathComponent(path.Base(extraSrc))
+			if baseName == "" {
+				baseName = "extra" + normalizedSourceExt(extraSrc)
+			}
+			dedupName := uniqueAnalysisTargetName(baseName, usedExtras)
+			keep[normalizeAnalysisPathKey(filepath.Join(extrasDir, dedupName))] = struct{}{}
+		}
+	}
+	return keep
+}
+
+func uniqueAnalysisTargetName(fileName string, used map[string]struct{}) string {
+	ext := path.Ext(fileName)
+	stem := strings.TrimSuffix(fileName, ext)
+	candidate := fileName
+	if _, exists := used[strings.ToLower(candidate)]; !exists {
+		used[strings.ToLower(candidate)] = struct{}{}
+		return candidate
+	}
+	for n := 2; ; n++ {
+		numbered := fmt.Sprintf("%s (%d)%s", stem, n, ext)
+		if _, exists := used[strings.ToLower(numbered)]; !exists {
+			used[strings.ToLower(numbered)] = struct{}{}
+			return numbered
+		}
+	}
+}
+
+func isRemuxArtifactKind(kind domain.ExternalArtifactKind) bool {
+	return kind == domain.ArtifactRemuxEpisode || kind == domain.ArtifactRemuxPoster || kind == domain.ArtifactRemuxExtra
 }
 
 func normalizeAnalysisPathKey(rawPath string) string {
@@ -1540,7 +1602,7 @@ func (s *Service) evaluateEpisodeRemuxReuse(
 	if recordedPath == "" && strings.TrimSpace(checkpoint.TargetPath) != "" {
 		recordedPath = filepath.Join(checkpoint.TargetPath, ep.RemuxTargetName)
 	}
-	if recordedPath == "" || filepath.Clean(recordedPath) != filepath.Clean(currentTargetPath) {
+	if recordedPath == "" || normalizeAnalysisPathKey(recordedPath) != normalizeAnalysisPathKey(currentTargetPath) {
 		ep.ReuseReady = false
 		ep.RemuxStatus = domain.AnimeEpisodeRemuxStatusNeedsRebuild
 		return "", true

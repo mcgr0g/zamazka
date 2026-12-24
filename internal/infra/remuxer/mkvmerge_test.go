@@ -429,8 +429,9 @@ func TestRemuxPlanEpisode_ExitCode1WarningHandling(t *testing.T) {
 			require.Error(t, err)
 
 			// Временный файл зачищен, прежний готовый файл не испорчен.
-			_, tmpErr := os.Stat(finalPath + ".tmp")
-			require.ErrorIs(t, tmpErr, os.ErrNotExist)
+			tmpMatches, globErr := filepath.Glob(filepath.Join(targetDir, "*.tmp"))
+			require.NoError(t, globErr)
+			require.Empty(t, tmpMatches)
 			gotFinal := mustReadTestFile(t, finalPath)
 			require.Equal(t, []byte("previous-good"), gotFinal)
 		})
@@ -463,8 +464,9 @@ func TestRemuxPlanEpisode_FailureAndCancelCleanUpTmp(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "disk full")
 
-		_, tmpErr := os.Stat(finalPath + ".tmp")
-		require.ErrorIs(t, tmpErr, os.ErrNotExist)
+		tmpMatches, globErr := filepath.Glob(filepath.Join(targetDir, "*.tmp"))
+		require.NoError(t, globErr)
+		require.Empty(t, tmpMatches)
 		gotFinal := mustReadTestFile(t, finalPath)
 		require.Equal(t, []byte("intact"), gotFinal)
 	})
@@ -517,8 +519,9 @@ func TestRemuxPlanEpisode_FailureAndCancelCleanUpTmp(t *testing.T) {
 		finalPath := filepath.Join(targetDir, "Show - S01E01.mkv")
 		_, finalErr := os.Stat(finalPath)
 		require.ErrorIs(t, finalErr, os.ErrNotExist)
-		_, tmpErr := os.Stat(finalPath + ".tmp")
-		require.ErrorIs(t, tmpErr, os.ErrNotExist)
+		tmpMatches, globErr := filepath.Glob(filepath.Join(targetDir, "*.tmp"))
+		require.NoError(t, globErr)
+		require.Empty(t, tmpMatches)
 	})
 
 	t.Run("nil input and auto temp dir with implicit mkv extension", func(t *testing.T) {

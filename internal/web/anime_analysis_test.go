@@ -1542,7 +1542,7 @@ func TestAnimeAnalysis_LargePlanMultipartAndFormLimit(t *testing.T) {
 	require.Len(t, gotPlan.FontFiles, fontCount)
 	require.Equal(t, domain.StrategyRemux, gotPlan.SelectedStrategy)
 
-	// Превышение лимита 16 MiB возвращает 413 Payload Too Large на /analysis и /analysis/apply.
+	// Превышение лимита 16 MiB возвращает 413 Payload Too Large на /analysis и /analysis/apply (urlencoded и multipart).
 	oversized := strings.Repeat("a", maxAnalysisFormBytes+1024)
 	for _, endpoint := range []string{"/zamazka/analysis", "/zamazka/analysis/apply"} {
 		overReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, strings.NewReader("type=anime&hash=h1&pattern="+oversized))
@@ -1551,6 +1551,20 @@ func TestAnimeAnalysis_LargePlanMultipartAndFormLimit(t *testing.T) {
 		h.ServeHTTP(overRec, overReq)
 		require.Equal(t, http.StatusRequestEntityTooLarge, overRec.Code, endpoint)
 		require.Contains(t, overRec.Body.String(), "16 МиБ", endpoint)
+
+		var mpBody bytes.Buffer
+		mpWriter := multipart.NewWriter(&mpBody)
+		require.NoError(t, mpWriter.WriteField("type", "anime"))
+		require.NoError(t, mpWriter.WriteField("hash", "h1"))
+		require.NoError(t, mpWriter.WriteField("plan_json", oversized))
+		require.NoError(t, mpWriter.Close())
+
+		mpReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, &mpBody)
+		mpReq.Header.Set("Content-Type", mpWriter.FormDataContentType())
+		mpRec := httptest.NewRecorder()
+		h.ServeHTTP(mpRec, mpReq)
+		require.Equal(t, http.StatusRequestEntityTooLarge, mpRec.Code, endpoint+" multipart")
+		require.Contains(t, mpRec.Body.String(), "16 МиБ", endpoint+" multipart")
 	}
 }
 
@@ -1593,6 +1607,7 @@ func TestAnimeAnalysis_PreparedFinalizationBlocksApply(t *testing.T) {
 	banner := doc.Find(`[data-state="prepared-finalization"]`)
 	require.Equal(t, 1, banner.Length())
 	require.Contains(t, banner.Text(), "Ожидает финализации переупаковки")
+	require.Equal(t, 0, doc.Find(`[data-state="conflicts"]`).Length())
 	require.Equal(t, "/zamazka/downloads?type=anime", banner.Find("a").AttrOr("href", ""))
 	require.Equal(t, 0, doc.Find(`form[action="/zamazka/analysis/apply"]`).Length())
 	require.Contains(t, doc.Text(), "Подтверждение нового плана заблокировано")

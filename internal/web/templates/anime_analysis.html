@@ -78,7 +78,7 @@
         <p class="is-size-7 mt-2">• Загрузка ещё не завершена: план собран по текущим файлам.</p>
         {{- end}}
       </section>
-      {{- else if .IsConflicts}}
+      {{- else if and .IsConflicts (or (not .HasPreparedFinalization) .Conflicts)}}
       <section class="notification is-warning is-light" data-state="conflicts" role="status">
         <p class="has-text-weight-semibold">Нестыковки</p>
         {{- if .TorrentName}}
@@ -102,7 +102,7 @@
         <p class="is-size-7 mt-2">• Загрузка ещё не завершена: план собран по текущим файлам.</p>
         {{- end}}
       </section>
-      {{- else}}
+      {{- else if not .HasPreparedFinalization}}
       <section class="notification is-danger is-light" data-state="unrecognized" role="status">
         <p class="has-text-weight-semibold">Не распознано</p>
         {{- if .TorrentName}}

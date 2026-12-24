@@ -56,11 +56,13 @@ func (f *fakeTorrentReader) GetCategorySavePath(_ context.Context, category stri
 }
 
 type fakeHistoryReader struct {
-	checkpoint *domain.AnimeRemuxCheckpoint
-	staged     *domain.RemuxCompletion
-	stageErr   error
-	err        error
-	calls      []string
+	checkpoint   *domain.AnimeRemuxCheckpoint
+	staged       *domain.RemuxCompletion
+	stageErr     error
+	artifacts    []domain.ExternalArtifact
+	artifactsErr error
+	err          error
+	calls        []string
 }
 
 func (f *fakeHistoryReader) GetIncompleteRemux(_ context.Context, hash string) (*domain.AnimeRemuxCheckpoint, error) {
@@ -77,6 +79,14 @@ func (f *fakeHistoryReader) GetRemuxFinalization(_ context.Context, hash string)
 		return nil, f.stageErr
 	}
 	return f.staged, nil
+}
+
+func (f *fakeHistoryReader) ListExternalArtifacts(_ context.Context, contentType domain.DownloadCategory, hash string) ([]domain.ExternalArtifact, error) {
+	f.calls = append(f.calls, "ListExternalArtifacts:"+string(contentType)+":"+hash)
+	if f.artifactsErr != nil {
+		return nil, f.artifactsErr
+	}
+	return f.artifacts, nil
 }
 
 type fakeArtifactChecker struct {
@@ -1836,11 +1846,18 @@ func TestAnalyzeAnime_WarnsOnSupersededCompletedMKVs(t *testing.T) {
 	ctx := context.Background()
 	mediaRoot := t.TempDir()
 	oldDir := filepath.Join(mediaRoot, "Frieren", "Season 01")
-	require.NoError(t, os.MkdirAll(oldDir, 0o750))
+	require.NoError(t, os.MkdirAll(filepath.Join(oldDir, "extras"), 0o750))
 	oldEP1 := filepath.Join(oldDir, "Frieren - S01E01.mkv")
 	oldEP2 := filepath.Join(oldDir, "Frieren - S01E02.mkv")
+	legacyEP3 := filepath.Join(oldDir, "Frieren - S01E03.mkv")
+	oldPoster := filepath.Join(oldDir, "poster.jpg")
+	oldExtra := filepath.Join(oldDir, "extras", "NCOP.mkv")
 	require.NoError(t, os.WriteFile(oldEP1, []byte("mkv-1"), 0o600))
 	require.NoError(t, os.WriteFile(oldEP2, []byte("mkv-2"), 0o600))
+	require.NoError(t, os.WriteFile(legacyEP3, []byte("mkv-3"), 0o600))
+	require.NoError(t, os.WriteFile(oldPoster, []byte("img"), 0o600))
+	require.NoError(t, os.WriteFile(oldExtra, []byte("extra"), 0o600))
+	completeID := domain.FileIdentity{Size: 5, ModTimeUnixNano: 1700000000}
 
 	reader := &fakeTorrentReader{
 		download: TorrentDownload{
@@ -1853,6 +1870,7 @@ func TestAnalyzeAnime_WarnsOnSupersededCompletedMKVs(t *testing.T) {
 			{Name: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 5000},
 			{Name: "Frieren TV-1/Frieren S1 ep.01 alt.mkv", Size: 4000},
 			{Name: "Frieren TV-1/Frieren S1 ep.02.mkv", Size: 5000},
+			{Name: "Frieren TV-1/poster.jpg", Size: 100},
 		},
 		categorySavePath: map[string]string{"ani-ready": mediaRoot},
 	}
@@ -1864,7 +1882,15 @@ func TestAnalyzeAnime_WarnsOnSupersededCompletedMKVs(t *testing.T) {
 			CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
 				{EpisodeNumber: 1, TargetName: "Frieren - S01E01.mkv", TargetFilePath: oldEP1, FileSize: 5},
 				{EpisodeNumber: 2, TargetName: "Frieren - S01E02.mkv", TargetFilePath: oldEP2, FileSize: 5},
+				// Checkpoint-only запись без записи в external_files не должна обещать автоудаление.
+				{EpisodeNumber: 3, TargetName: "Frieren - S01E03.mkv", TargetFilePath: legacyEP3, FileSize: 5},
 			},
+		},
+		artifacts: []domain.ExternalArtifact{
+			{ContentType: domain.CategoryAnime, TorrentHash: "h-superseded", Kind: domain.ArtifactRemuxEpisode, FilePath: oldEP1, Identity: completeID},
+			{ContentType: domain.CategoryAnime, TorrentHash: "h-superseded", Kind: domain.ArtifactRemuxEpisode, FilePath: oldEP2, Identity: completeID},
+			{ContentType: domain.CategoryAnime, TorrentHash: "h-superseded", Kind: domain.ArtifactRemuxPoster, FilePath: oldPoster, Identity: completeID},
+			{ContentType: domain.CategoryAnime, TorrentHash: "h-superseded", Kind: domain.ArtifactRemuxExtra, FilePath: oldExtra, Identity: completeID},
 		},
 	}
 	checker := &fakeArtifactChecker{
@@ -1878,7 +1904,7 @@ func TestAnalyzeAnime_WarnsOnSupersededCompletedMKVs(t *testing.T) {
 		EnrichedCategory: "ani-ready",
 	}, nil)
 
-	// 1. При исключении эпизода (skip) предупреждает о прежнем MKV, не входящем в план.
+	// 1. При исключении эпизода (skip) предупреждает о прежнем MKV и лишнем extra, сохраняя ep2 и poster; legacy checkpoint-only не обещает.
 	skippedRes, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
 		TorrentHash: "h-superseded",
 		EpisodeSelections: []domain.AnimeEpisodeSelection{
@@ -1893,10 +1919,14 @@ func TestAnalyzeAnime_WarnsOnSupersededCompletedMKVs(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, skippedRes.Plan)
-	require.Contains(t, strings.Join(skippedRes.Warnings, "\n"), "Frieren - S01E01.mkv")
-	require.NotContains(t, strings.Join(skippedRes.Warnings, "\n"), "Frieren - S01E02.mkv")
+	skippedWarn := strings.Join(skippedRes.Warnings, "\n")
+	require.Contains(t, skippedWarn, "Frieren - S01E01.mkv")
+	require.Contains(t, skippedWarn, "NCOP.mkv")
+	require.NotContains(t, skippedWarn, "Frieren - S01E02.mkv")
+	require.NotContains(t, skippedWarn, "Frieren - S01E03.mkv")
+	require.NotContains(t, skippedWarn, "poster.jpg")
 
-	// 2. При смене названия предупреждает об обоих прежних MKV.
+	// 2. При смене названия предупреждает обо всех замещённых артефактах, кроме legacy checkpoint-only.
 	renamedRes, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
 		TorrentHash:     "h-superseded",
 		ManualSubmitted: true,
@@ -1909,6 +1939,34 @@ func TestAnalyzeAnime_WarnsOnSupersededCompletedMKVs(t *testing.T) {
 	joined := strings.Join(renamedRes.Warnings, "\n")
 	require.Contains(t, joined, "Frieren - S01E01.mkv")
 	require.Contains(t, joined, "Frieren - S01E02.mkv")
+	require.Contains(t, joined, "poster.jpg")
+	require.Contains(t, joined, "NCOP.mkv")
+	require.NotContains(t, joined, "Frieren - S01E03.mkv")
+
+	// 3. Даже без checkpoint (например, после ResetRemuxCompletion/перезаписи) предупреждает по external_files.
+	noCheckpointSvc := NewService(reader, &fakeHistoryReader{
+		artifacts: []domain.ExternalArtifact{
+			{ContentType: domain.CategoryAnime, TorrentHash: "h-superseded", Kind: domain.ArtifactRemuxExtra, FilePath: oldExtra, Identity: completeID},
+		},
+	}, checker, testAnimeParser(), Options{
+		DefaultStrategy:  domain.StrategyRemux,
+		EnrichedCategory: "ani-ready",
+	}, nil)
+	noCheckpointRes, err := noCheckpointSvc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-superseded"})
+	require.NoError(t, err)
+	require.NotNil(t, noCheckpointRes.Plan)
+	require.Contains(t, strings.Join(noCheckpointRes.Warnings, "\n"), "NCOP.mkv")
+
+	// 4. Ошибка чтения external_files не срывает анализ (мягкая деградация).
+	errHistorySvc := NewService(reader, &fakeHistoryReader{
+		artifactsErr: errors.New("db busy"),
+	}, checker, testAnimeParser(), Options{
+		DefaultStrategy:  domain.StrategyRemux,
+		EnrichedCategory: "ani-ready",
+	}, nil)
+	errHistoryRes, err := errHistorySvc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-superseded"})
+	require.NoError(t, err)
+	require.NotNil(t, errHistoryRes.Plan)
 }
 
 func TestAnalyzeAnime_BlocksPlanWhenPreparedFinalizationExists(t *testing.T) {
