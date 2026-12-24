@@ -136,12 +136,13 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 	editablePattern := resolveEditablePattern(&req, &outcome, s.parser.DefaultAnimePattern())
 
 	result := initAnimeResult(&dl, len(files), totalSize, s.opts.DefaultStrategy, &classified, &outcome, editablePattern)
-	parserExtraEntries := buildExtraEntries(&classified, sizeByPath)
+	extraVideoEntries, extraTrackEntries := buildExtraEntries(s.parser, &classified, sizeByPath)
 	fontEntries := buildSimpleEntries(classified.FontFiles, sizeByPath, domain.AnimeFileRoleFont, "Файл шрифта субтитров")
 	nonMediaEntries := buildSimpleEntries(classified.NonMediaFiles, sizeByPath, domain.AnimeFileRoleIgnoredNonMedia, "Немедийный файл (игнорируется)")
 	posterEntries := buildPosterEntries(classified.PosterFile, sizeByPath)
 
-	result.ExtraFiles = parserExtraEntries
+	allParserExtraEntries := mergeExtraEntries(extraVideoEntries, extraTrackEntries)
+	result.ExtraFiles = allParserExtraEntries
 	result.FontFiles = fontEntries
 	result.IgnoredNonMediaFiles = nonMediaEntries
 
@@ -149,7 +150,7 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 	result.UnrecognizedMedia = unrecEntries
 
 	if len(classified.VideoFiles) == 0 || len(outcome.MatchedVideos) == 0 {
-		populateUnrecognizedResult(&result, &req, &classified, &outcome, unrecEntries, parserExtraEntries, posterEntries, fontEntries, nonMediaEntries)
+		populateUnrecognizedResult(&result, &req, &classified, &outcome, unrecEntries, allParserExtraEntries, posterEntries, fontEntries, nonMediaEntries)
 		return result, nil
 	}
 
@@ -172,11 +173,6 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 	skippedEpisodesCount := epBuild.skippedEpisodesCount
 	hasEpisodeConflict := epBuild.hasAnyConflict
 
-	allExtraEntries := make([]domain.AnimeFileEntry, 0, len(parserExtraEntries)+len(userExtraEntries))
-	allExtraEntries = append(allExtraEntries, parserExtraEntries...)
-	allExtraEntries = append(allExtraEntries, userExtraEntries...)
-	result.ExtraFiles = allExtraEntries
-
 	missingEpisodes := findMissingEpisodes(episodeGroups)
 
 	trackData := analyzeTracks(&outcome, sizeByPath, activeEpisodes)
@@ -192,7 +188,16 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 	disabledTrackPaths := make([]string, 0)
 	disabledTrackPaths = append(disabledTrackPaths, markDisabledGroupTracks(trackData.audioEntries, voiceGroups)...)
 	disabledTrackPaths = append(disabledTrackPaths, markDisabledGroupTracks(trackData.subEntries, subtitleGroups)...)
+	activeExtraTrackEntries, skippedExtraTrackPaths := partitionExtraTracksByGroups(extraTrackEntries, voiceGroups, subtitleGroups)
+	disabledTrackPaths = append(disabledTrackPaths, skippedExtraTrackPaths...)
 
+	allExtraEntries := make([]domain.AnimeFileEntry, 0, len(extraVideoEntries)+len(activeExtraTrackEntries)+len(userExtraEntries))
+	allExtraEntries = append(allExtraEntries, extraVideoEntries...)
+	allExtraEntries = append(allExtraEntries, activeExtraTrackEntries...)
+	allExtraEntries = append(allExtraEntries, userExtraEntries...)
+	result.ExtraFiles = allExtraEntries
+
+	allParserExtraEntries = mergeExtraEntries(extraVideoEntries, extraTrackEntries)
 	result.VoiceGroups = voiceGroups
 	result.SubtitleGroups = subtitleGroups
 	result.EpisodeGroups = episodeGroups
@@ -205,7 +210,7 @@ func (s *Service) AnalyzeAnime(ctx context.Context, req domain.AnimeAnalysisRequ
 		trackData.subEntries,
 		trackData.unmatchedEntries,
 		unrecEntries,
-		parserExtraEntries,
+		allParserExtraEntries,
 		posterEntries,
 		fontEntries,
 		nonMediaEntries,
@@ -927,8 +932,8 @@ func applyGroupPreferences(groups []domain.AnimeGroupSummary, prefs []domain.Ani
 	return out
 }
 
-func markDisabledGroupTracks(entries []domain.AnimeFileEntry, groups []domain.AnimeGroupSummary) []string {
-	if len(entries) == 0 || len(groups) == 0 {
+func disabledGroupSet(groups []domain.AnimeGroupSummary) map[string]struct{} {
+	if len(groups) == 0 {
 		return nil
 	}
 	disabled := make(map[string]struct{})
@@ -937,6 +942,14 @@ func markDisabledGroupTracks(entries []domain.AnimeFileEntry, groups []domain.An
 			disabled[g.Name] = struct{}{}
 		}
 	}
+	return disabled
+}
+
+func markDisabledGroupTracks(entries []domain.AnimeFileEntry, groups []domain.AnimeGroupSummary) []string {
+	if len(entries) == 0 || len(groups) == 0 {
+		return nil
+	}
+	disabled := disabledGroupSet(groups)
 	if len(disabled) == 0 {
 		return nil
 	}
@@ -950,6 +963,42 @@ func markDisabledGroupTracks(entries []domain.AnimeFileEntry, groups []domain.An
 		}
 	}
 	return skipped
+}
+
+func partitionExtraTracksByGroups(
+	entries []domain.AnimeFileEntry,
+	voiceGroups, subtitleGroups []domain.AnimeGroupSummary,
+) (active []domain.AnimeFileEntry, skipped []string) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	disabledVoice := disabledGroupSet(voiceGroups)
+	disabledSub := disabledGroupSet(subtitleGroups)
+	if len(disabledVoice) == 0 && len(disabledSub) == 0 {
+		return entries, nil
+	}
+
+	active = make([]domain.AnimeFileEntry, 0, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		isDisabled := false
+		if e.GroupName != "" {
+			switch e.TrackKind {
+			case domain.AnimeTrackKindAudio:
+				_, isDisabled = disabledVoice[e.GroupName]
+			case domain.AnimeTrackKindSubtitles:
+				_, isDisabled = disabledSub[e.GroupName]
+			}
+		}
+		if isDisabled {
+			e.Role = domain.AnimeFileRoleSkip
+			e.RoleReason = "Бонусная дорожка отключённой группы (будет пропущена)"
+			skipped = append(skipped, e.Path)
+			continue
+		}
+		active = append(active, *e)
+	}
+	return active, skipped
 }
 
 func collectAnimeIssues(
@@ -1512,26 +1561,50 @@ func isCleanAnimeSuccess(
 		plan != nil
 }
 
-func buildExtraEntries(classified *mediaparse.AnimeClassification, sizeByPath map[string]int64) []domain.AnimeFileEntry {
-	total := len(classified.ExtraVideos) + len(classified.ExtraTracks)
-	entries := make([]domain.AnimeFileEntry, 0, total)
+func buildExtraEntries(
+	parser *mediaparse.AnimeParser,
+	classified *mediaparse.AnimeClassification,
+	sizeByPath map[string]int64,
+) (videoEntries, trackEntries []domain.AnimeFileEntry) {
+	videoEntries = make([]domain.AnimeFileEntry, 0, len(classified.ExtraVideos))
 	for _, p := range classified.ExtraVideos {
-		entries = append(entries, domain.AnimeFileEntry{
+		videoEntries = append(videoEntries, domain.AnimeFileEntry{
 			Path:       p,
 			Size:       sizeByPath[p],
 			Role:       domain.AnimeFileRoleExtra,
 			RoleReason: "Бонусное видео (extra)",
 		})
 	}
+
+	commonRoot := mediaparse.DetectAnimeCommonRoot(classified)
+	trackEntries = make([]domain.AnimeFileEntry, 0, len(classified.ExtraTracks))
 	for _, p := range classified.ExtraTracks {
-		entries = append(entries, domain.AnimeFileEntry{
+		var kind domain.AnimeTrackKind
+		var group string
+		if parser != nil {
+			kind, group = parser.ClassifyExtraTrack(p, commonRoot)
+		}
+		trackEntries = append(trackEntries, domain.AnimeFileEntry{
 			Path:       p,
 			Size:       sizeByPath[p],
 			Role:       domain.AnimeFileRoleExtra,
 			RoleReason: "Бонусная дорожка (extra)",
+			TrackKind:  kind,
+			GroupName:  group,
 		})
 	}
-	return entries
+	return videoEntries, trackEntries
+}
+
+func mergeExtraEntries(videoEntries, trackEntries []domain.AnimeFileEntry) []domain.AnimeFileEntry {
+	total := len(videoEntries) + len(trackEntries)
+	if total == 0 {
+		return nil
+	}
+	merged := make([]domain.AnimeFileEntry, 0, total)
+	merged = append(merged, videoEntries...)
+	merged = append(merged, trackEntries...)
+	return merged
 }
 
 func buildPosterEntries(posterPath string, sizeByPath map[string]int64) []domain.AnimeFileEntry {

@@ -394,6 +394,46 @@ func FormatAnimeTrackTargetName(title, season, episode, lang, group, ext string)
 	return fmt.Sprintf("%s.%s.%s%s", base, cleanLang, cleanGroup, cleanExt), true
 }
 
+func (p *AnimeParser) isExtraDirSegment(seg string) bool {
+	if len(p.extraDirSet) == 0 {
+		return false
+	}
+	cleaned := strings.ToLower(strings.TrimSpace(stripOuterBrackets(seg)))
+	_, ok := p.extraDirSet[cleaned]
+	return ok
+}
+
+// DetectAnimeCommonRoot возвращает общий корневой каталог раздачи по классифицированным путям.
+func DetectAnimeCommonRoot(classified *AnimeClassification) string {
+	if classified == nil {
+		return ""
+	}
+	return detectCommonRootFolder(collectAnimeClassifiedPaths(classified))
+}
+
+// ClassifyExtraTrack определяет тип дорожки (аудио или субтитры) и имя аниме-группы
+// для бонусного файла из ExtraTracks (или пустую группу, если привязка к группе не найдена).
+func (p *AnimeParser) ClassifyExtraTrack(rawPath, commonRoot string) (kind domain.AnimeTrackKind, group string) {
+	ext := normalizedPathExt(rawPath)
+	switch {
+	case p.hasExtension(p.classifier.audioExt, ext):
+		kind = domain.AnimeTrackKindAudio
+	case p.hasExtension(p.classifier.subExt, ext):
+		kind = domain.AnimeTrackKindSubtitles
+	default:
+		return "", ""
+	}
+
+	relDirs := splitRelativeDirs(rawPath, commonRoot)
+	if dirGroup := extractGroupFromDirs(relDirs, p.isExtraDirSegment); dirGroup != "" {
+		return kind, dirGroup
+	}
+	if suffix := extractGroupFromSuffix(baseNameWithoutExt(rawPath)); suffix != "" {
+		return kind, suffix
+	}
+	return kind, ""
+}
+
 func (*AnimeParser) hasExtension(set map[string]struct{}, ext string) bool {
 	_, ok := set[ext]
 	return ok
@@ -542,14 +582,8 @@ func extractAnimeTrackGroupAndLanguage(filePath, commonRoot, capturedGroup strin
 		return cleanGroup, lang
 	}
 
-	for i := len(relDirs) - 1; i >= 0; i-- {
-		seg := strings.TrimSpace(relDirs[i])
-		if seg == "" || isContainerFolder(seg) {
-			continue
-		}
-		if clean := stripOuterBrackets(seg); clean != "" {
-			return clean, lang
-		}
+	if dirGroup := extractGroupFromDirs(relDirs, nil); dirGroup != "" {
+		return dirGroup, lang
 	}
 
 	if suffix := extractGroupFromSuffix(baseNameWithoutExt(filePath)); suffix != "" {
@@ -557,6 +591,22 @@ func extractAnimeTrackGroupAndLanguage(filePath, commonRoot, capturedGroup strin
 	}
 
 	return defaultAnimeTrackGroup, lang
+}
+
+func extractGroupFromDirs(relDirs []string, skipSegment func(string) bool) string {
+	for i := len(relDirs) - 1; i >= 0; i-- {
+		seg := strings.TrimSpace(relDirs[i])
+		if seg == "" || isContainerFolder(seg) {
+			continue
+		}
+		if skipSegment != nil && skipSegment(seg) {
+			continue
+		}
+		if clean := stripOuterBrackets(seg); clean != "" {
+			return clean
+		}
+	}
+	return ""
 }
 
 func detectTrackLanguage(relDirs []string, baseNoExt string) string {

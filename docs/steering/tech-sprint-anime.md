@@ -30,7 +30,7 @@
   - *Проблема:* любой `POST /analysis` на экране аниме передаёт `ManualSubmitted = true`, что отключает `folder_pattern` стратегии (`folderMeta = nil`), сбрасывает `MatchedStrategyName` и переводит план в `ModeManual` даже при простом снятии галочки с одной группы озвучки.
   - *Решение до кода:* уточнить в спеке `anime-analysis`, должен ли пересчёт без изменения паттерна сохранять контекст сработавшей стратегии и `ModeAuto`.
 
-- [ ] **S4. Политика бонусных дорожек `ExtraTracks` при отключении аниме-группы** (`anime-analysis` Req 2.3/3.4, `anime-processing` Req 2.3/3.7, `internal/mediaparse/anime_parser.go`)
+- [x] **S4. Политика бонусных дорожек `ExtraTracks` при отключении аниме-группы** (`anime-analysis` Req 2.3/3.4, `anime-processing` Req 2.3/3.7, `internal/mediaparse/anime_parser.go`)
   - *Проблема:* `ClassifyAnimeFiles` выносит бонусные аудио/субтитры (например, `RUS Sound/[DisabledGroup]/NCOP.mka`) в `ExtraTracks` до извлечения групп, и они безусловно попадают в `plan.ExtraFiles` и `extras/`, даже если группа отключена.
   - *Решение до кода:* продуктовое решение — фильтровать `ExtraTracks` по активным группам либо всегда переносить все `extra` без привязки к группам.
 

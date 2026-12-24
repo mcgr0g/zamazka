@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
+
+	"zamazka/internal/domain"
 )
 
 //go:embed testdata/anime_fixtures.toml
@@ -546,4 +548,50 @@ func TestFormatAnimeTargetNames(t *testing.T) {
 
 	_, ok = FormatAnimeTrackTargetName("", "1", "1", "ru", "AniPlague", ".mka")
 	require.False(t, ok)
+}
+
+func TestAnimeParser_ClassifyExtraTrack(t *testing.T) {
+	t.Parallel()
+
+	parser := testAnimeParser()
+	classified := parser.ClassifyAnimeFiles([]string{
+		"Show/Show S1 ep.01.mkv",
+		"Show/RUS Sound/[SHIZA]/NCOP.mka",
+		"Show/RUS Subs/[Crunchyroll]/Extras/NCED.ass",
+		"Show/Extras/[AniLibria]/OP1.mka",
+		"Show/Extras/NCOP.mka",
+		"Show/Bonus/NCED.rus.ass",
+		"Show/Extras/NCOP.CustomTeam.mka",
+		"Show/Extras/NCOP1.mkv",
+	})
+	commonRoot := DetectAnimeCommonRoot(&classified)
+	require.Equal(t, "Show", commonRoot)
+
+	kind, group := parser.ClassifyExtraTrack("Show/RUS Sound/[SHIZA]/NCOP.mka", commonRoot)
+	require.Equal(t, domain.AnimeTrackKindAudio, kind)
+	require.Equal(t, "SHIZA", group)
+
+	kind, group = parser.ClassifyExtraTrack("Show/RUS Subs/[Crunchyroll]/Extras/NCED.ass", commonRoot)
+	require.Equal(t, domain.AnimeTrackKindSubtitles, kind)
+	require.Equal(t, "Crunchyroll", group)
+
+	kind, group = parser.ClassifyExtraTrack("Show/Extras/[AniLibria]/OP1.mka", commonRoot)
+	require.Equal(t, domain.AnimeTrackKindAudio, kind)
+	require.Equal(t, "AniLibria", group)
+
+	kind, group = parser.ClassifyExtraTrack("Show/Extras/NCOP.mka", commonRoot)
+	require.Equal(t, domain.AnimeTrackKindAudio, kind)
+	require.Empty(t, group)
+
+	kind, group = parser.ClassifyExtraTrack("Show/Bonus/NCED.rus.ass", commonRoot)
+	require.Equal(t, domain.AnimeTrackKindSubtitles, kind)
+	require.Empty(t, group)
+
+	kind, group = parser.ClassifyExtraTrack("Show/Extras/NCOP.CustomTeam.mka", commonRoot)
+	require.Equal(t, domain.AnimeTrackKindAudio, kind)
+	require.Equal(t, "CustomTeam", group)
+
+	kind, group = parser.ClassifyExtraTrack("Show/Extras/NCOP1.mkv", commonRoot)
+	require.Empty(t, kind)
+	require.Empty(t, group)
 }

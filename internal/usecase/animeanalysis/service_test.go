@@ -1741,3 +1741,79 @@ func TestAnalyzeAnime_RefinementPreservesStrategyContextAndModeAuto(t *testing.T
 	require.NotNil(t, manualRes.Plan)
 	require.Equal(t, domain.ModeManual, manualRes.Plan.Mode)
 }
+
+func TestAnalyzeAnime_FiltersExtraTracksByDisabledGroups(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	reader := &fakeTorrentReader{
+		download: TorrentDownload{
+			Hash:     "h-extra-groups",
+			Name:     "Frieren TV-1",
+			Category: "ani-raw",
+			Progress: 1,
+		},
+		files: []TorrentFile{
+			{Name: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 5000},
+			{Name: "Frieren TV-1/RUS Sound/[AniLibria]/Frieren S1 ep.01.mka", Size: 1000},
+			{Name: "Frieren TV-1/RUS Sound/[AniLibria]/NCOP.mka", Size: 300},
+			{Name: "Frieren TV-1/RUS Sound/[SHIZA]/Frieren S1 ep.01.mka", Size: 1000},
+			{Name: "Frieren TV-1/RUS Sound/[SHIZA]/NCOP.mka", Size: 300},
+			{Name: "Frieren TV-1/RUS Subs/[SubsA]/Frieren S1 ep.01.ass", Size: 100},
+			{Name: "Frieren TV-1/RUS Subs/[SubsB]/Frieren S1 ep.01.ass", Size: 100},
+			{Name: "Frieren TV-1/RUS Subs/[SubsB]/NCED.ass", Size: 50},
+			{Name: "Frieren TV-1/RUS Sound/[SubsB]/NCOP.mka", Size: 250},
+			{Name: "Frieren TV-1/Extras/NCOP1.mkv", Size: 1500},
+			{Name: "Frieren TV-1/Extras/CommonOP.mka", Size: 200},
+		},
+	}
+	svc := newTestService(reader, Options{DefaultStrategy: domain.StrategyFlatRename})
+
+	initial, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{TorrentHash: "h-extra-groups"})
+	require.NoError(t, err)
+	require.NotNil(t, initial.Plan)
+	require.ElementsMatch(t, []string{
+		"Frieren TV-1/Extras/NCOP1.mkv",
+		"Frieren TV-1/RUS Sound/[AniLibria]/NCOP.mka",
+		"Frieren TV-1/RUS Sound/[SHIZA]/NCOP.mka",
+		"Frieren TV-1/RUS Subs/[SubsB]/NCED.ass",
+		"Frieren TV-1/RUS Sound/[SubsB]/NCOP.mka",
+		"Frieren TV-1/Extras/CommonOP.mka",
+	}, initial.Plan.ExtraFiles)
+	require.Empty(t, initial.Plan.SkippedFiles)
+
+	filtered, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+		TorrentHash: "h-extra-groups",
+		VoiceGroups: []domain.AnimeGroupPreference{
+			{Name: "AniLibria", Enabled: true, Order: 1},
+			{Name: "SHIZA", Enabled: false, Order: 2},
+		},
+		SubtitleGroups: []domain.AnimeGroupPreference{
+			{Name: "SubsA", Enabled: true, Order: 1},
+			{Name: "SubsB", Enabled: false, Order: 2},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, filtered.Plan)
+	// Бонусные видео, общие бонусные дорожки без привязки к отключённой группе,
+	// бонусы активных групп и аудио-бонус одноимённой несвязанной аудиогруппы сохраняются.
+	require.ElementsMatch(t, []string{
+		"Frieren TV-1/Extras/NCOP1.mkv",
+		"Frieren TV-1/RUS Sound/[AniLibria]/NCOP.mka",
+		"Frieren TV-1/RUS Sound/[SubsB]/NCOP.mka",
+		"Frieren TV-1/Extras/CommonOP.mka",
+	}, filtered.Plan.ExtraFiles)
+	require.Len(t, filtered.ExtraFiles, 4)
+
+	// Бонусные дорожки отключённых групп (SHIZA аудио и SubsB субтитры) попадают в SkippedFiles.
+	require.Contains(t, filtered.Plan.SkippedFiles, "Frieren TV-1/RUS Sound/[SHIZA]/NCOP.mka")
+	require.Contains(t, filtered.Plan.SkippedFiles, "Frieren TV-1/RUS Subs/[SubsB]/NCED.ass")
+
+	roleByPath := make(map[string]domain.AnimeFileRole, len(filtered.AllFiles))
+	for i := range filtered.AllFiles {
+		roleByPath[filtered.AllFiles[i].Path] = filtered.AllFiles[i].Role
+	}
+	require.Equal(t, domain.AnimeFileRoleSkip, roleByPath["Frieren TV-1/RUS Sound/[SHIZA]/NCOP.mka"])
+	require.Equal(t, domain.AnimeFileRoleSkip, roleByPath["Frieren TV-1/RUS Subs/[SubsB]/NCED.ass"])
+	require.Equal(t, domain.AnimeFileRoleExtra, roleByPath["Frieren TV-1/RUS Sound/[AniLibria]/NCOP.mka"])
+}
