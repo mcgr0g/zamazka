@@ -15,7 +15,7 @@ var (
 	ErrAnimeProcSourcePathMissing = errors.New("download source path missing")
 	// ErrAnimeProcTargetCategoryNotSet означает, что путь сохранения целевой категории не задан в qBittorrent.
 	ErrAnimeProcTargetCategoryNotSet = errors.New("target category save path not set")
-	// ErrAnimeProcTargetOverlapsSource означает совпадение или вложенность целевого каталога в исходный каталог.
+	// ErrAnimeProcTargetOverlapsSource означает совпадение или взаимную вложенность исходного и целевого каталогов.
 	ErrAnimeProcTargetOverlapsSource = errors.New("target directory overlaps source directory")
 	// ErrAnimeProcTargetPathConflict означает конфликт целевого пути с другой загрузкой или существующим файлом на диске.
 	ErrAnimeProcTargetPathConflict = errors.New("target path conflicts with existing or active artifact")

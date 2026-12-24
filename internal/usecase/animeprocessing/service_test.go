@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -861,9 +862,99 @@ func TestPathsHelpers(t *testing.T) {
 
 	dlRoot := string(filepath.Separator) + "downloads"
 	srcDir := filepath.Join(dlRoot, "ani-raw", "Frieren")
-	require.ErrorIs(t, validateDistinctTargetDir(srcDir, srcDir), domain.ErrAnimeProcTargetOverlapsSource)
-	require.ErrorIs(t, validateDistinctTargetDir(srcDir, filepath.Join(srcDir, "Season 01")), domain.ErrAnimeProcTargetOverlapsSource)
-	require.NoError(t, validateDistinctTargetDir(srcDir, filepath.Join(dlRoot, "ani-raw-library", "Frieren", "Season 01")))
+	require.ErrorIs(t, validateDistinctTargetDir(srcDir, srcDir, filepath.Join(srcDir, "Frieren", "Season 01")), domain.ErrAnimeProcTargetOverlapsSource)
+	require.ErrorIs(t, validateDistinctTargetDir(srcDir, filepath.Join(srcDir, "library"), filepath.Join(srcDir, "library", "Frieren", "Season 01")), domain.ErrAnimeProcTargetOverlapsSource)
+	require.NoError(t, validateDistinctTargetDir(srcDir, filepath.Join(dlRoot, "ani-raw-library"), filepath.Join(dlRoot, "ani-raw-library", "Frieren", "Season 01")))
+
+	require.True(t, pathsOverlap(srcDir, srcDir, false))
+	require.True(t, pathsOverlap(srcDir, filepath.Join(srcDir, "..c"), false))
+	require.False(t, pathsOverlap(filepath.Join(dlRoot, "ani-raw"), filepath.Join(dlRoot, "ani-raw-library"), false))
+	require.True(t, pathsOverlap(filepath.Join(dlRoot, "Anime"), filepath.Join(dlRoot, "anime", "raw"), true))
+	require.False(t, pathsOverlap(filepath.Join(dlRoot, "Anime"), filepath.Join(dlRoot, "anime", "raw"), false))
+}
+
+func createTestSymlink(t *testing.T, target, linkPath string) bool {
+	t.Helper()
+	if err := os.Symlink(target, linkPath); err != nil {
+		if runtime.GOOS == windowsOS {
+			return false
+		}
+		require.NoError(t, err)
+	}
+	return true
+}
+
+func TestValidateDistinctTargetDir_BidirectionalSymlinksAndCase(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	mediaRoot := filepath.Join(base, "media", "anime")
+	rawRoot := filepath.Join(mediaRoot, "raw", "Frieren")
+	require.NoError(t, os.MkdirAll(rawRoot, 0o750))
+
+	// Обратная вложенность: sourceDir внутри catSavePath (ani-raw = /media/anime/raw, ani-ready = /media/anime).
+	require.ErrorIs(
+		t,
+		validateDistinctTargetDir(rawRoot, mediaRoot, filepath.Join(mediaRoot, "Frieren", "Season 01")),
+		domain.ErrAnimeProcTargetOverlapsSource,
+	)
+
+	// Обратная вложенность: sourceDir внутри конечного targetDir.
+	readyRoot := filepath.Join(base, "ready")
+	seasonDir := filepath.Join(readyRoot, "Frieren", "Season 01")
+	nestedSource := filepath.Join(seasonDir, "raw")
+	require.NoError(t, os.MkdirAll(nestedSource, 0o750))
+	require.ErrorIs(
+		t,
+		validateDistinctTargetDir(nestedSource, readyRoot, seasonDir),
+		domain.ErrAnimeProcTargetOverlapsSource,
+	)
+
+	// Символическая ссылка на корень медиатеки, содержащий исходную загрузку (включая несуществующий подкаталог сезона).
+	symlinkRoot := filepath.Join(base, "links")
+	require.NoError(t, os.MkdirAll(symlinkRoot, 0o750))
+	readyLink := filepath.Join(symlinkRoot, "ani-ready")
+	if !createTestSymlink(t, mediaRoot, readyLink) {
+		t.Skip("symlinks require elevated privileges on windows")
+	}
+	require.ErrorIs(
+		t,
+		validateDistinctTargetDir(rawRoot, readyLink, filepath.Join(readyLink, "Frieren", "Season 01")),
+		domain.ErrAnimeProcTargetOverlapsSource,
+	)
+
+	// Относительная висячая символическая ссылка на ещё не созданный каталог категории, куда вложен sourceDir.
+	realSub := filepath.Join(base, "real-sub")
+	require.NoError(t, os.MkdirAll(realSub, 0o750))
+	subLink := filepath.Join(symlinkRoot, "sub-link")
+	require.NoError(t, os.Symlink(realSub, subLink))
+	danglingRelLink := filepath.Join(subLink, "future-ready")
+	require.NoError(t, os.Symlink(filepath.Join("..", "future-library"), danglingRelLink))
+	futureRaw := filepath.Join(base, "future-library", "raw", "Frieren")
+	require.ErrorIs(
+		t,
+		validateDistinctTargetDir(futureRaw, danglingRelLink, filepath.Join(danglingRelLink, "Frieren", "Season 01")),
+		domain.ErrAnimeProcTargetOverlapsSource,
+	)
+
+	// Раздельные каталоги через symlink не конфликтуют.
+	separateReady := filepath.Join(base, "separate-ready")
+	require.NoError(t, os.MkdirAll(separateReady, 0o750))
+	separateLink := filepath.Join(symlinkRoot, "separate-ready")
+	require.NoError(t, os.Symlink(separateReady, separateLink))
+	require.NoError(
+		t,
+		validateDistinctTargetDir(rawRoot, separateLink, filepath.Join(separateLink, "Frieren", "Season 01")),
+	)
+
+	if isCaseInsensitiveOS() {
+		upperCat := strings.ToUpper(mediaRoot)
+		require.ErrorIs(
+			t,
+			validateDistinctTargetDir(rawRoot, upperCat, filepath.Join(upperCat, "Frieren", "Season 01")),
+			domain.ErrAnimeProcTargetOverlapsSource,
+		)
+	}
 }
 
 func TestService_ProcessAnime_ValidationAndClientErrors(t *testing.T) {
@@ -1719,27 +1810,53 @@ func TestService_ProcessAnime_RemuxPreconditions(t *testing.T) {
 		base := t.TempDir()
 		rawDir := filepath.Join(base, "ani-raw")
 		nestedCat := filepath.Join(rawDir, "library")
+		parentMediaRoot := filepath.Join(base, "anime")
+		childRawDir := filepath.Join(parentMediaRoot, "raw", "Frieren")
+		readyRoot := filepath.Join(base, "ani-ready")
+		nestedUnderTargetDir := filepath.Join(readyRoot, "Frieren", "Season 01", "raw")
+		symlinkCat := filepath.Join(base, "ani-ready-link")
+		require.NoError(t, os.MkdirAll(childRawDir, 0o750))
+		symlinkOK := createTestSymlink(t, parentMediaRoot, symlinkCat)
+
 		plan := sampleRemuxPlan()
 
-		for _, catDir := range []string{rawDir, nestedCat} {
+		cases := []struct {
+			name        string
+			srcDir      string
+			catDir      string
+			dryRun      bool
+			needSymlink bool
+		}{
+			{name: "same dir", srcDir: rawDir, catDir: rawDir},
+			{name: "cat inside source", srcDir: rawDir, catDir: nestedCat},
+			{name: "source inside catSavePath", srcDir: childRawDir, catDir: parentMediaRoot},
+			{name: "source inside targetDir", srcDir: nestedUnderTargetDir, catDir: readyRoot},
+			{name: "source inside symlinked catSavePath", srcDir: childRawDir, catDir: symlinkCat, needSymlink: true},
+			{name: "dry run rejects reverse overlap", srcDir: childRawDir, catDir: parentMediaRoot, dryRun: true},
+		}
+
+		for _, tc := range cases {
+			if tc.needSymlink && !symlinkOK {
+				continue
+			}
 			qbit := &fakeTorrentClient{
-				downloads:        []TorrentDownload{{Hash: "h-frieren", Category: "ani", SavePath: rawDir, State: "uploading"}},
-				categorySavePath: map[string]string{"ani-ready": catDir},
+				downloads:        []TorrentDownload{{Hash: "h-frieren", Category: "ani", SavePath: tc.srcDir, State: "uploading"}},
+				categorySavePath: map[string]string{"ani-ready": tc.catDir},
 			}
 			history := &fakeHistoryStore{}
 			runner := &fakeRemuxRunner{}
 			disk := &fakeDiskSpaceChecker{}
 			svc := NewService(ctx, qbit, history, runner, &fakeArtifactChecker{}, disk, Options{EnrichedCategory: "ani-ready"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
-			_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
-			require.ErrorIs(t, err, domain.ErrAnimeProcTargetOverlapsSource)
+			_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux, DryRun: tc.dryRun})
+			require.ErrorIs(t, err, domain.ErrAnimeProcTargetOverlapsSource, tc.name)
 			checkCalled, inputs := runner.snapshot()
-			require.False(t, checkCalled)
-			require.Empty(t, inputs)
+			require.False(t, checkCalled, tc.name)
+			require.Empty(t, inputs, tc.name)
 			diskCalled, _, _, _ := disk.snapshot()
-			require.False(t, diskCalled)
-			_, statErr := os.Stat(filepath.Join(catDir, "Frieren", "Season 01"))
-			require.ErrorIs(t, statErr, os.ErrNotExist)
+			require.False(t, diskCalled, tc.name)
+			_, statErr := os.Stat(filepath.Join(tc.catDir, "Frieren", "Season 01"))
+			require.ErrorIs(t, statErr, os.ErrNotExist, tc.name)
 		}
 	})
 

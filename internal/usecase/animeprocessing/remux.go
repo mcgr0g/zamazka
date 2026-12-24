@@ -220,7 +220,7 @@ func (s *Service) resolveRemuxTargetDir(ctx context.Context, sourceDir string, p
 	if err != nil {
 		return "", "", err
 	}
-	if err := validateDistinctTargetDir(sourceDir, targetDir); err != nil {
+	if err := validateDistinctTargetDir(sourceDir, catSavePath, targetDir); err != nil {
 		return "", "", err
 	}
 	return filepath.Clean(strings.TrimSpace(catSavePath)), targetDir, nil

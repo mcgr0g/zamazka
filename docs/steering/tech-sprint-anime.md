@@ -22,7 +22,7 @@
   - *Проблема:* `internal/mediaparse` (`sanitizeNameComponent`) убирает только `/` и `\`, тогда как `internal/usecase/animeprocessing` (`sanitizePathComponent`) дополнительно очищает `: * ? " < > |`, управляющие символы и хвостовые точки. Для названий вроде `Re:Zero` предпросмотр анализа, `flat_rename`, `remux` и `BuildEpisodeFingerprint` расходятся.
   - *Решение до кода:* закрепить единую доменную санитизацию выходных имён для обеих стратегий (`remux` и `flat_rename`), чтобы анализ, исполнение и отпечаток всегда оперировали идентичными именами. *(Частичная защита пустого `Title` и `strings.ToLower` в `normalizedSourceExt` закрыты в локальном фиксе.)*
 
-- [ ] **S2. Двусторонняя проверка непересечения каталогов для `remux`** (`anime-processing` Req 1.4, `internal/usecase/animeprocessing/paths.go`)
+- [x] **S2. Двусторонняя проверка непересечения каталогов для `remux`** (`anime-processing` Req 1.4, `internal/usecase/animeprocessing/paths.go`)
   - *Проблема:* `validateDistinctTargetDir` запрещает только `targetDir` внутри `sourceDir`, но пропускает обратную вложенность (`sourceDir` внутри `catSavePath` / `targetDir`, например `ani-raw = /media/anime/raw`, `ani-ready = /media/anime`), а также не учитывает регистронезависимые ФС (macOS/Windows) и символические ссылки.
   - *Решение до кода:* расширить Req 1.4 на двустороннюю проверку непересечения (плюс symlink / case-insensitive ФС).
 

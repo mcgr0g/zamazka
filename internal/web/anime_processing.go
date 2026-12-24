@@ -510,7 +510,7 @@ func animeSentinelErrorMappings() []applySentinelErrorMapping {
 			target:      domain.ErrAnimeProcTargetOverlapsSource,
 			status:      http.StatusUnprocessableEntity,
 			heading:     headingNotStarted,
-			message:     "Целевой каталог медиатеки совпадает с исходным каталогом загрузки или вложен в него. Настройте раздельные каталоги для сырых загрузок и медиатеки Jellyfin в qBittorrent.",
+			message:     "Целевой каталог медиатеки пересекается с исходным каталогом загрузки (совпадает или один вложен в другой). Настройте раздельные каталоги для сырых загрузок и медиатеки Jellyfin в qBittorrent.",
 			bannerClass: dangerBannerClass,
 			actionLabel: labelBackToAnalysis,
 		},
