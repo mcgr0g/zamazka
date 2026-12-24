@@ -18,7 +18,7 @@
 
 ## Расхождения из кросс-ревью (требуют уточнения спецификаций перед кодом)
 
-- [ ] **S1. Единый контракт санитизации целевых имён Jellyfin** (`anime-analysis`, `anime-processing`, `docs/system/contracts/parsing-and-naming.md`)
+- [x] **S1. Единый контракт санитизации целевых имён Jellyfin** (`anime-analysis`, `anime-processing`, `docs/system/contracts/parsing-and-naming.md`)
   - *Проблема:* `internal/mediaparse` (`sanitizeNameComponent`) убирает только `/` и `\`, тогда как `internal/usecase/animeprocessing` (`sanitizePathComponent`) дополнительно очищает `: * ? " < > |`, управляющие символы и хвостовые точки. Для названий вроде `Re:Zero` предпросмотр анализа, `flat_rename`, `remux` и `BuildEpisodeFingerprint` расходятся.
   - *Решение до кода:* закрепить единую доменную санитизацию выходных имён для обеих стратегий (`remux` и `flat_rename`), чтобы анализ, исполнение и отпечаток всегда оперировали идентичными именами. *(Частичная защита пустого `Title` и `strings.ToLower` в `normalizedSourceExt` закрыты в локальном фиксе.)*
 

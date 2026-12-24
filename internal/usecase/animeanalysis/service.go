@@ -1113,7 +1113,7 @@ func buildAnimeEnrichmentPlan(in *planBuildInput) (plan *domain.AnimeEnrichmentP
 	if strings.TrimSpace(in.title) == "" {
 		return nil, "Укажите название аниме, чтобы сформировать итоговые имена Jellyfin."
 	}
-	if domain.SanitizeAnimePathComponent(in.title) == "" {
+	if domain.SanitizePathComponent(in.title) == "" {
 		return nil, "Укажите корректное название аниме без одних лишь спецсимволов пути."
 	}
 	if strings.TrimSpace(in.season) == "" || in.seasonCode == "" {

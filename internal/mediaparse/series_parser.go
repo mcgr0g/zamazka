@@ -3,6 +3,8 @@ package mediaparse
 import (
 	"fmt"
 	"strings"
+
+	"zamazka/internal/domain"
 )
 
 // SeriesVideoMatch хранит метаданные одного распознанного видеофайла сериала.
@@ -129,7 +131,7 @@ func (*SeriesParser) ParseSeriesWithPattern(videoFiles []string, pattern string)
 
 // FormatSeriesTargetName формирует имя итогового файла эпизода в фиксированной конвенции Jellyfin.
 func FormatSeriesTargetName(title, season, episode, ext string) (string, bool) {
-	cleanTitle := sanitizeNameComponent(title)
+	cleanTitle := domain.SanitizePathComponent(title)
 	if cleanTitle == "" {
 		return "", false
 	}

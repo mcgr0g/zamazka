@@ -414,7 +414,7 @@ func buildRemuxPlan(sourceDir, targetDir string, plan *domain.AnimeEnrichmentPla
 		if extraSrc == "" {
 			continue
 		}
-		baseName := domain.SanitizeAnimePathComponent(path.Base(extraSrc))
+		baseName := domain.SanitizePathComponent(path.Base(extraSrc))
 		if baseName == "" {
 			baseName = "extra" + normalizedSourceExt(extraSrc)
 		}

@@ -291,7 +291,7 @@ sequenceDiagram
   - При авторазборе первой активной стратегией считается первая по приоритету стратегия, чей `FilePattern` распознал хотя бы один видеофайл с номером серии `%e`. Далее **и видеофайлы, и внешние аудио/субтитры** разбираются строго этим активным `FilePattern` (либо ручным паттерном при пересчёте) по `baseNameWithExt`, без скрытого перебора остальных стратегий-кандидатов: несовпавшие дорожки отправляются в `UnrecognizedMedia` со статусом `conflicts` для ручной корректировки паттерна (`5.9`, `6.3`).
   - Для видеофайлов и внешних аудио/субтитров извлекает `title`, `season`, `episode` (и опционально `group`) через `coalesce(fileMeta[...], folderMeta[...])`.
   - Для каждой внешней аудио- и субтитровой дорожки определяет `GroupName` и `Language`: (1) из захвата `%g` при наличии; (2) иначе из самого глубокого подкаталога (после снятия общего `rootFolder`), пропуская контейнерные папки вроде `RUS Sound`, `RUS Subs`, `Audio`, `Sound`, `Subs`, `Subtitles`, `Voice`, `Dub` и очищая внешние скобки `[...]` / `(...)`; (3) иначе из последнего неслужебного суффикса имени или `"Без группы"`. Язык определяется по маркерам `eng`/`en` → `"en"`, `jpn`/`ja`/`jap` → `"ja"`, по умолчанию `"ru"`.
-- Функции форматирования:
+- Функции форматирования (используют единую доменную санитизацию `domain.SanitizePathComponent`):
   - `FormatAnimeEpisodeBaseName(title, season, episode string) (string, bool)` → `{Title} - S{Season}E{Episode}` (`%02d`).
   - `FormatAnimeRemuxTargetName(title, season, episode string) (string, bool)` → `{Title} - S{Season}E{Episode}.mkv`.
   - `FormatAnimeTrackTargetName(title, season, episode, lang, group, ext string) (string, bool)` → `{Title} - S{Season}E{Episode}.{lang}.{Group}{ext}` (для `flat_rename`).

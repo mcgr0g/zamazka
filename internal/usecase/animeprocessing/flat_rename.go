@@ -589,6 +589,9 @@ func collectFlatRenameCandidates(plan *domain.AnimeEnrichmentPlan, commonRoot st
 		if targetName == "" && strings.TrimSpace(ep.BaseTargetName) != "" {
 			targetName = strings.TrimSpace(ep.BaseTargetName) + normalizedSourceExt(src)
 		}
+		if targetName != "" {
+			targetName = domain.SanitizePathComponent(path.Base(targetName))
+		}
 		if targetName == "" {
 			return nil, fmt.Errorf("episode %d target filename is required", ep.EpisodeNumber)
 		}
@@ -603,7 +606,7 @@ func collectFlatRenameCandidates(plan *domain.AnimeEnrichmentPlan, commonRoot st
 			if src == "" {
 				return nil, fmt.Errorf("episode %d track source path is required", ep.EpisodeNumber)
 			}
-			targetName := strings.TrimSpace(tr.FlatTargetName)
+			targetName := domain.SanitizePathComponent(path.Base(strings.TrimSpace(tr.FlatTargetName)))
 			if targetName == "" {
 				return nil, fmt.Errorf("episode %d track %q flat target name is required", ep.EpisodeNumber, src)
 			}
@@ -627,7 +630,7 @@ func collectFlatRenameCandidates(plan *domain.AnimeEnrichmentPlan, commonRoot st
 		if extraSrc == "" {
 			continue
 		}
-		baseName := domain.SanitizeAnimePathComponent(path.Base(extraSrc))
+		baseName := domain.SanitizePathComponent(path.Base(extraSrc))
 		if baseName == "" {
 			baseName = "extra" + normalizedSourceExt(extraSrc)
 		}

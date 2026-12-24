@@ -575,7 +575,7 @@ func validateProcessPlan(plan *domain.AnimeEnrichmentPlan) error {
 	if strings.TrimSpace(plan.Title) == "" {
 		return fmt.Errorf("%w: anime title is required", domain.ErrApplyInvalidPlan)
 	}
-	if domain.SanitizeAnimePathComponent(plan.Title) == "" {
+	if domain.SanitizePathComponent(plan.Title) == "" {
 		return fmt.Errorf("%w: anime title is invalid", domain.ErrApplyInvalidPlan)
 	}
 	if strings.TrimSpace(plan.SeasonCode) == "" {

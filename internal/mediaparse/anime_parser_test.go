@@ -501,6 +501,23 @@ func TestFormatAnimeTargetNames(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "Fate stay night - S01E105", baseSanitized)
 
+	reZeroBase, ok := FormatAnimeEpisodeBaseName("Re:Zero.. ", "1", "1")
+	require.True(t, ok)
+	require.Equal(t, "Re Zero - S01E01", reZeroBase)
+
+	reZeroRemux, ok := FormatAnimeRemuxTargetName("Re:Zero", "1", "1")
+	require.True(t, ok)
+	require.Equal(t, "Re Zero - S01E01.mkv", reZeroRemux)
+
+	reZeroTrack, ok := FormatAnimeTrackTargetName("Re:Zero", "1", "1", "ru", "Sub:Group*..", ".ass")
+	require.True(t, ok)
+	require.Equal(t, "Re Zero - S01E01.ru.Sub Group.ass", reZeroTrack)
+
+	_, ok = FormatAnimeEpisodeBaseName(":::", "1", "1")
+	require.False(t, ok)
+	_, ok = FormatAnimeEpisodeBaseName("..", "1", "1")
+	require.False(t, ok)
+
 	_, ok = FormatAnimeEpisodeBaseName("   ", "1", "1")
 	require.False(t, ok)
 	_, ok = FormatAnimeEpisodeBaseName("Title", "", "1")

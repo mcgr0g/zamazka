@@ -184,11 +184,18 @@ func TestFormatMovieTargetName(t *testing.T) {
 			wantOK:  true,
 		},
 		{
-			name:   "title only with path separator sanitization",
-			title:  "Face/Off\\1997",
+			name:   "title only with path separator and forbidden char sanitization",
+			title:  "Face/Off: 1997..",
 			ext:    ".mkv",
 			want:   "Face Off 1997.mkv",
 			wantOK: true,
+		},
+		{
+			name:   "forbidden-only title fails",
+			title:  ":::",
+			ext:    ".mkv",
+			want:   "",
+			wantOK: false,
 		},
 		{
 			name:    "empty title fails",

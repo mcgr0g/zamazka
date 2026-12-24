@@ -64,6 +64,17 @@
   - внешние аудио и субтитры: `{Title} - S{Season}E{Episode}.{lang}.{Group}.ext` (где `{lang}` — языковой суффикс `ru`, `en` или `ja`, определяемый по пути или имени дорожки, по умолчанию `ru`).
 - **Аниме (`remux`)** (принято в `anime-analysis` для планирования; исполнение в `anime-processing`): монолитный контейнер `{Title} - S{Season}E{Episode}.mkv` в целевом каталоге категории готового аниме.
 
+## Санитизация выходных имён и каталогов Jellyfin
+
+Для исключения расхождений между предпросмотром анализа, `flat_rename`, `remux` и отпечатком сборки `BuildEpisodeFingerprint` используется единая чистая доменная функция `domain.SanitizePathComponent` (`internal/domain`):
+
+1. Управляющие символы (`unicode.IsControl`) и запрещённые символы путей (`/ \ : * ? " < > |`) заменяются на пробел.
+2. Повторяющиеся пробельные символы схлопываются в одиночный пробел.
+3. Хвостовые точки и пробелы удаляются (`strings.TrimRight(..., ". ")`).
+4. Пустая строка, `.` и `..` отклоняются (возвращается `""`).
+
+Правило применяется единообразно в `internal/mediaparse` (`FormatMovieTargetName`, `FormatSeriesTargetName`, `FormatAnimeEpisodeBaseName`, `FormatAnimeRemuxTargetName`, `FormatAnimeTrackTargetName` — к названию, компонентам имени, языку и группе дорожки) и в `internal/usecase/animeprocessing` (`remux`, `flat_rename`, имена `extra` и каталоги сезона). При разборе исходных файлов извлечённое название (`Title`) сохраняется без удаления допустимых при отображении символов вроде `:` до формирования выходных имён.
+
 ## Замечание для проектирования
 
 При проектировании `movie-analysis`, `series-analysis` и `anime-analysis` необходимо устранить текущее отклонение слоёв: `internal/mediaparse` не должен напрямую зависеть от `internal/infra/config` (см. [structure.md](../../steering/structure.md)), а словарь плейсхолдеров в пользовательской справке должен совпадать с фактически поддерживаемым набором `mediaparse`.

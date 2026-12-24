@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"zamazka/internal/domain"
+	"zamazka/internal/mediaparse"
 )
 
 type renameCall struct {
@@ -831,10 +832,10 @@ func sampleFlatPlan() domain.AnimeEnrichmentPlan {
 func TestPathsHelpers(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, "Fate stay night", domain.SanitizeAnimePathComponent("Fate/stay\\night"))
-	require.Equal(t, "Title Test", domain.SanitizeAnimePathComponent("Title: *?\"<>| Test.. "))
-	require.Equal(t, "", domain.SanitizeAnimePathComponent(".."))
-	require.Equal(t, "", domain.SanitizeAnimePathComponent("/\\"))
+	require.Equal(t, "Fate stay night", domain.SanitizePathComponent("Fate/stay\\night"))
+	require.Equal(t, "Title Test", domain.SanitizePathComponent("Title: *?\"<>| Test.. "))
+	require.Equal(t, "", domain.SanitizePathComponent(".."))
+	require.Equal(t, "", domain.SanitizePathComponent("/\\"))
 
 	require.Equal(t, "Season 01", domain.AnimeSeasonFolderName("S01"))
 	require.Equal(t, "Season 12", domain.AnimeSeasonFolderName("S12"))
@@ -3086,6 +3087,90 @@ func TestOrderRenameStepsBreaksChains(t *testing.T) {
 	require.Len(t, ordered, 2)
 	require.Equal(t, "Show/b.mkv", ordered[0].SourcePath)
 	require.Equal(t, "Show/a.mkv", ordered[1].SourcePath)
+}
+
+func TestService_ProcessAnime_UniformSanitizationBetweenAnalysisFlatRenameAndRemux(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	base := t.TempDir()
+	rawDir := filepath.Join(base, "ani-raw")
+	readyDir := filepath.Join(base, "ani-ready")
+
+	remuxName, ok := mediaparse.FormatAnimeRemuxTargetName("Re:Zero", "1", "1")
+	require.True(t, ok)
+	require.Equal(t, "Re Zero - S01E01.mkv", remuxName)
+
+	flatTrackName, ok := mediaparse.FormatAnimeTrackTargetName("Re:Zero", "1", "1", "ru", "Ani:Team", ".ass")
+	require.True(t, ok)
+	require.Equal(t, "Re Zero - S01E01.ru.Ani Team.ass", flatTrackName)
+
+	plan := domain.AnimeEnrichmentPlan{
+		TorrentHash:     "h-rezero",
+		Title:           "Re:Zero",
+		SeasonCode:      "S01",
+		DefaultStrategy: domain.StrategyRemux,
+		Episodes: []domain.AnimeEpisodePlan{
+			{
+				EpisodeNumber:   1,
+				EpisodeCode:     "E01",
+				VideoSourcePath: "ReZero/01.mkv",
+				BaseTargetName:  "Re Zero - S01E01",
+				RemuxTargetName: remuxName,
+				FlatVideoTarget: remuxName,
+				Tracks: []domain.AnimeEpisodeTrackPlan{
+					{
+						Kind:           domain.AnimeTrackKindSubtitles,
+						Group:          "Ani:Team",
+						Language:       "ru",
+						SourcePath:     "ReZero/Subs/01.ass",
+						FlatTargetName: flatTrackName,
+					},
+				},
+			},
+		},
+	}
+	expectedFP := domain.BuildEpisodeFingerprint(remuxName, "ReZero/01.mkv", plan.Episodes[0].Tracks, nil)
+	writeTestFile(t, filepath.Join(rawDir, "ReZero", "01.mkv"), 1000)
+	writeTestFile(t, filepath.Join(rawDir, "ReZero", "Subs", "01.ass"), 100)
+
+	// flat_rename uses exact sanitized targets from mediaparse/domain.
+	qbitFlat := &fakeTorrentClient{
+		downloads:        []TorrentDownload{{Hash: "h-rezero", Category: "ani-raw", SavePath: rawDir}},
+		categorySavePath: map[string]string{"ani-ready": readyDir},
+	}
+	svcFlat := newTestService(qbitFlat, &fakeHistoryStore{}, Options{EnrichedCategory: "ani-ready"})
+	flatRes, err := svcFlat.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyFlatRename})
+	require.NoError(t, err)
+	require.Equal(t, "ReZero/Re Zero - S01E01.mkv", flatRes.Operations[0].TargetPath)
+	require.Equal(t, "ReZero/Re Zero - S01E01.ru.Ani Team.ass", flatRes.Operations[1].TargetPath)
+
+	// remux uses identical sanitized folder, filename and BuildEpisodeFingerprint.
+	qbitRemux := &fakeTorrentClient{
+		downloads:        []TorrentDownload{{Hash: "h-rezero", Category: "ani-raw", SavePath: rawDir}},
+		categorySavePath: map[string]string{"ani-ready": readyDir},
+	}
+	historyRemux := &fakeHistoryStore{}
+	runnerRemux := &fakeRemuxRunner{
+		remuxFn: func(_ context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+			finalPath := filepath.Join(in.TargetDir, in.TargetName)
+			writeTestFile(t, finalPath, 1100)
+			return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 1100}, nil
+		},
+	}
+	svcRemux := NewService(ctx, qbitRemux, historyRemux, runnerRemux, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+		EnrichedCategory: "ani-ready",
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	remuxRes, err := svcRemux.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(readyDir, "Re Zero", "Season 01"), remuxRes.TargetPath)
+	svcRemux.Wait()
+
+	_, _, _, eps, _ := historyRemux.snapshot()
+	require.Len(t, eps, 1)
+	require.Equal(t, "Re Zero - S01E01.mkv", eps[0].TargetName)
+	require.Equal(t, filepath.Join(readyDir, "Re Zero", "Season 01", "Re Zero - S01E01.mkv"), eps[0].TargetFilePath)
+	require.Equal(t, expectedFP, eps[0].BuildFingerprint)
 }
 
 func TestService_ProcessAnime_RemuxSharedSeasonProtectionAndAssetReuse(t *testing.T) {

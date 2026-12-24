@@ -184,11 +184,6 @@ func toExtensionSet(exts []string) map[string]struct{} {
 	return set
 }
 
-func sanitizeNameComponent(val string) string {
-	replaced := strings.NewReplacer("/", " ", "\\", " ").Replace(val)
-	return strings.Join(strings.Fields(replaced), " ")
-}
-
 func parseNonNegativeInt(raw string) (int, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

@@ -89,8 +89,8 @@ func BuildEpisodeFingerprint(
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// SanitizeAnimePathComponent очищает имя каталога или файла аниме от запрещённых и управляющих символов.
-func SanitizeAnimePathComponent(raw string) string {
+// SanitizePathComponent очищает имя каталога или файла Jellyfin от запрещённых и управляющих символов.
+func SanitizePathComponent(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range raw {
@@ -126,7 +126,7 @@ func AnimeSeasonFolderName(seasonCode string) string {
 		return fmt.Sprintf("Season %02d", n)
 	}
 	trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(seasonCode), "S"), "s")
-	if clean := SanitizeAnimePathComponent(trimmed); clean != "" {
+	if clean := SanitizePathComponent(trimmed); clean != "" {
 		return "Season " + clean
 	}
 	return "Season 01"
@@ -138,7 +138,7 @@ func BuildAnimeRemuxTargetDir(categorySavePath, title, seasonCode string) (strin
 	if cleanBase == "" {
 		return "", ErrAnimeProcTargetCategoryNotSet
 	}
-	cleanTitle := SanitizeAnimePathComponent(title)
+	cleanTitle := SanitizePathComponent(title)
 	if cleanTitle == "" {
 		return "", errors.New("anime title is invalid")
 	}
@@ -157,7 +157,7 @@ func ResolveAnimeRemuxEpisodeTargetName(ep *AnimeEpisodePlan) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("episode %d remux target filename is required", ep.EpisodeNumber)
 	}
-	clean := SanitizeAnimePathComponent(filepath.Base(name))
+	clean := SanitizePathComponent(filepath.Base(name))
 	if clean == "" {
 		return "", fmt.Errorf("episode %d remux target filename %q is invalid", ep.EpisodeNumber, name)
 	}

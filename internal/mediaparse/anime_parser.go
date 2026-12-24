@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"zamazka/internal/domain"
 )
 
 const (
@@ -344,7 +346,7 @@ func (*AnimeParser) ParseAnimeWithPattern(classified AnimeClassification, torren
 
 // FormatAnimeEpisodeBaseName формирует общую основу целевого имени Jellyfin `{Title} - SXXEXX`.
 func FormatAnimeEpisodeBaseName(title, season, episode string) (string, bool) {
-	cleanTitle := sanitizeNameComponent(title)
+	cleanTitle := domain.SanitizePathComponent(title)
 	if cleanTitle == "" {
 		return "", false
 	}
@@ -378,12 +380,12 @@ func FormatAnimeTrackTargetName(title, season, episode, lang, group, ext string)
 		return "", false
 	}
 
-	cleanLang := strings.ToLower(sanitizeNameComponent(lang))
+	cleanLang := strings.ToLower(domain.SanitizePathComponent(lang))
 	if cleanLang == "" {
 		cleanLang = defaultTrackLanguage
 	}
 
-	cleanGroup := sanitizeNameComponent(group)
+	cleanGroup := domain.SanitizePathComponent(group)
 	if cleanGroup == "" {
 		cleanGroup = defaultAnimeTrackGroup
 	}

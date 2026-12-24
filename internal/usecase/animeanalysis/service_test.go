@@ -1618,4 +1618,17 @@ func TestAnalyzeAnime_NormalizesExtensionAndRejectsInvalidPathTitle(t *testing.T
 	require.NoError(t, err)
 	require.Nil(t, badTitleRes.Plan)
 	require.NotEmpty(t, badTitleRes.PlanUnavailableReason)
+
+	reZeroRes, err := svc.AnalyzeAnime(t.Context(), domain.AnimeAnalysisRequest{
+		TorrentHash:     "h-ext",
+		ManualSubmitted: true,
+		Pattern:         "%* S%s ep.%e%*",
+		Title:           "Re:Zero",
+		Season:          "1",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, reZeroRes.Plan)
+	require.Equal(t, "Re Zero - S01E01.mkv", reZeroRes.Plan.FirstTargetName)
+	require.Equal(t, "Re Zero - S01E01.mkv", reZeroRes.Plan.Episodes[0].RemuxTargetName)
+	require.Equal(t, "Re Zero - S01E01.mkv", reZeroRes.Plan.Episodes[0].FlatVideoTarget)
 }

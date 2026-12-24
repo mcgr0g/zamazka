@@ -121,10 +121,11 @@ func TestBuildEpisodeFingerprint(t *testing.T) {
 func TestBuildAnimeRemuxTargetPaths(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, "Fate stay night", domain.SanitizeAnimePathComponent("Fate/stay\\night"))
-	require.Equal(t, "Title Test", domain.SanitizeAnimePathComponent("Title: *?\"<>| Test.. "))
-	require.Equal(t, "", domain.SanitizeAnimePathComponent(".."))
-	require.Equal(t, "", domain.SanitizeAnimePathComponent(":::"))
+	require.Equal(t, "Fate stay night", domain.SanitizePathComponent("Fate/stay\\night"))
+	require.Equal(t, "Title Test", domain.SanitizePathComponent("Title: *?\"<>| Test.. "))
+	require.Equal(t, "Re Zero", domain.SanitizePathComponent("Re:Zero"))
+	require.Equal(t, "", domain.SanitizePathComponent(".."))
+	require.Equal(t, "", domain.SanitizePathComponent(":::"))
 
 	require.Equal(t, "Season 02", domain.AnimeSeasonFolderName("S02"))
 	require.Equal(t, "Season 00", domain.AnimeSeasonFolderName("0"))

@@ -2,6 +2,8 @@ package mediaparse
 
 import (
 	"strings"
+
+	"zamazka/internal/domain"
 )
 
 // MovieFileClassification содержит результат разделения файлов раздачи по типам.
@@ -128,13 +130,13 @@ func (*MovieParser) ParseMovieWithPattern(videoFiles []string, pattern string) M
 
 // FormatMovieTargetName формирует имя итогового файла фильма в фиксированной конвенции Jellyfin.
 func FormatMovieTargetName(title, year, version, ext string) (string, bool) {
-	cleanTitle := sanitizeNameComponent(title)
+	cleanTitle := domain.SanitizePathComponent(title)
 	if cleanTitle == "" {
 		return "", false
 	}
 
-	cleanYear := sanitizeNameComponent(year)
-	cleanVersion := sanitizeNameComponent(version)
+	cleanYear := domain.SanitizePathComponent(year)
+	cleanVersion := domain.SanitizePathComponent(version)
 	cleanExt := normalizeExt(ext)
 
 	var b strings.Builder
