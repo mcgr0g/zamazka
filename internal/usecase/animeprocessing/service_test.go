@@ -3701,6 +3701,21 @@ func TestService_Remux_SupersededArtifactsCleanup(t *testing.T) {
 			},
 		}
 
+		oldEp1Info, err := os.Stat(oldEp1)
+		require.NoError(t, err)
+		oldEp2Info, err := os.Stat(oldEp2)
+		require.NoError(t, err)
+		oldPosterInfo, err := os.Stat(oldPoster)
+		require.NoError(t, err)
+		oldExtraInfo, err := os.Stat(oldExtra)
+		require.NoError(t, err)
+		foreignInfo, err := os.Stat(foreignShared)
+		require.NoError(t, err)
+
+		// Also include a checkpoint-only episode with no external_files entry; it must NOT be added to SupersededScopes.
+		checkpointOnlyEp := filepath.Join(oldDir, "Old Title - S01E03.mkv")
+		writeTestFile(t, checkpointOnlyEp, 512)
+
 		history := &fakeHistoryStore{
 			checkpoint: &domain.AnimeRemuxCheckpoint{
 				TorrentHash:      "h-remux-sup",
@@ -3709,13 +3724,16 @@ func TestService_Remux_SupersededArtifactsCleanup(t *testing.T) {
 				CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
 					{EpisodeNumber: 1, TargetName: "Old Title - S01E01.mkv", TargetFilePath: oldEp1, FileSize: 512},
 					{EpisodeNumber: 2, TargetName: "Old Title - S01E02.mkv", TargetFilePath: oldEp2, FileSize: 512},
+					{EpisodeNumber: 3, TargetName: "Old Title - S01E03.mkv", TargetFilePath: checkpointOnlyEp, FileSize: 512},
 				},
 			},
 			artifactsByHash: map[string][]domain.ExternalArtifact{
 				"h-remux-sup": {
-					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxPoster, FilePath: oldPoster, Identity: domain.FileIdentity{Size: 512}},
-					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxExtra, FilePath: oldExtra, Identity: domain.FileIdentity{Size: 512}},
-					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxEpisode, FilePath: foreignShared, Identity: domain.FileIdentity{Size: 512}},
+					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxEpisode, FilePath: oldEp1, Identity: fileIdentityFromInfo(oldEp1Info)},
+					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxEpisode, FilePath: oldEp2, Identity: fileIdentityFromInfo(oldEp2Info)},
+					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxPoster, FilePath: oldPoster, Identity: fileIdentityFromInfo(oldPosterInfo)},
+					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxExtra, FilePath: oldExtra, Identity: fileIdentityFromInfo(oldExtraInfo)},
+					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxEpisode, FilePath: foreignShared, Identity: fileIdentityFromInfo(foreignInfo)},
 				},
 			},
 			foreignOwners: map[string]string{
@@ -3749,6 +3767,7 @@ func TestService_Remux_SupersededArtifactsCleanup(t *testing.T) {
 		require.Contains(t, joinedWarn, "poster.jpg")
 		require.Contains(t, joinedWarn, "NCOP.mkv")
 		require.NotContains(t, joinedWarn, "Old Title - S01E99.mkv")
+		require.NotContains(t, joinedWarn, "Old Title - S01E03.mkv")
 		require.Empty(t, cleaner.snapshot())
 
 		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
@@ -3796,6 +3815,8 @@ func TestService_Remux_SupersededArtifactsCleanup(t *testing.T) {
 				},
 			},
 		}
+		oldEp1Info, err := os.Stat(oldEp1)
+		require.NoError(t, err)
 		history := &fakeHistoryStore{
 			checkpoint: &domain.AnimeRemuxCheckpoint{
 				TorrentHash:      "h-flat-sup",
@@ -3803,6 +3824,11 @@ func TestService_Remux_SupersededArtifactsCleanup(t *testing.T) {
 				TargetPath:       oldDir,
 				CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
 					{EpisodeNumber: 1, TargetName: "Frieren - S01E01.mkv", TargetFilePath: oldEp1, FileSize: 512},
+				},
+			},
+			artifactsByHash: map[string][]domain.ExternalArtifact{
+				"h-flat-sup": {
+					{ContentType: domain.CategoryAnime, TorrentHash: "h-flat-sup", Kind: domain.ArtifactRemuxEpisode, FilePath: oldEp1, Identity: fileIdentityFromInfo(oldEp1Info)},
 				},
 			},
 		}
@@ -3829,4 +3855,24 @@ func TestService_Remux_SupersededArtifactsCleanup(t *testing.T) {
 		require.Len(t, scopes[0].Paths, 1)
 		require.Equal(t, oldEp1, scopes[0].Paths[0].Path)
 	})
+}
+
+func TestComputeIgnoreSubdirs_IsolatesNestedExtrasWithoutRootExtrasIgnore(t *testing.T) {
+	t.Parallel()
+
+	subdirs := computeIgnoreSubdirs("Show", []string{
+		"Show/extras/root_bonus.mka",
+		"Show/extras/[DisabledGroup]/NCOP.mka",
+		"Show/Extras/[OtherGroup]/sub/NCED.ass",
+		"Show/RUS Sound/[DisabledGroup]/01.mka",
+	}, []string{
+		"Show/Fonts/Main.ttf",
+	})
+
+	require.Equal(t, []string{
+		"Extras/[OtherGroup]",
+		"Fonts",
+		"RUS Sound",
+		"extras/[DisabledGroup]",
+	}, subdirs)
 }

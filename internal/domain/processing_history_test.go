@@ -94,6 +94,15 @@ func TestFileIdentityMatches(t *testing.T) {
 	}
 }
 
+func TestFileIdentityIsComplete(t *testing.T) {
+	t.Parallel()
+
+	require.False(t, (domain.FileIdentity{}).IsComplete())
+	require.False(t, (domain.FileIdentity{Size: 100}).IsComplete())
+	require.True(t, (domain.FileIdentity{Size: 100, ModTimeUnixNano: 5}).IsComplete())
+	require.True(t, (domain.FileIdentity{DeviceID: 7, Inode: 42, Size: 100, ModTimeUnixNano: 5}).IsComplete())
+}
+
 func TestHistoryReportValidate(t *testing.T) {
 	t.Parallel()
 

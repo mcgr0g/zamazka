@@ -198,6 +198,11 @@ func (f FileIdentity) IsZero() bool {
 	return f.DeviceID == 0 && f.Inode == 0 && f.Size == 0 && f.ModTimeUnixNano == 0
 }
 
+// IsComplete сообщает, что идентичность достаточна для безопасного сравнения и автоочистки.
+func (f FileIdentity) IsComplete() bool {
+	return !f.IsZero() && f.ModTimeUnixNano != 0
+}
+
 // Matches сравнивает зафиксированную и наблюдаемую идентичность объекта.
 // При доступной с одной стороны паре device/inode она обязательна с обеих.
 func (f FileIdentity) Matches(other FileIdentity) bool {

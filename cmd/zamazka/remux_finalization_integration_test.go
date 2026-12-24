@@ -703,3 +703,171 @@ func TestRemuxSupersededCleanupIntegration_WithHistoryFSAndRecovery(t *testing.T
 	require.NoDirExists(t, filepath.Join(readyDir, "Old Anime"))
 	require.FileExists(t, newEp1)
 }
+
+func TestSupersededCleanupViaProcessAnime_RealHistoryFS(t *testing.T) {
+	ctx := t.Context()
+	silent := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("remux re-plan removes real superseded episode via ProcessAnime", func(t *testing.T) {
+		base := t.TempDir()
+		dataDir := filepath.Join(base, "data")
+		rawDir := filepath.Join(base, "raw")
+		readyDir := filepath.Join(base, "ready")
+		require.NoError(t, os.MkdirAll(filepath.Join(rawDir, "Show"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(rawDir, "Show", "ep01.mkv"), []byte("video"), 0o600))
+
+		store, err := db.New(dataDir, silent)
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		repo := db.NewRepository(store, silent)
+		cleaner := historyfs.New()
+		mkvChecker := remuxer.NewMKVChecker()
+
+		const hash = "h-proc-sup-remux"
+		oldDir := filepath.Join(readyDir, "Old Anime", "Season 01")
+		require.NoError(t, os.MkdirAll(oldDir, 0o750))
+		oldEp1 := filepath.Join(oldDir, "Old Anime - S01E01.mkv")
+		require.NoError(t, os.WriteFile(oldEp1, append([]byte{0x1A, 0x45, 0xDF, 0xA3}, []byte("old-ep1")...), 0o600))
+
+		oldEv, err := cleaner.Capture(ctx, &domain.HistoryScope{
+			Root:      readyDir,
+			MediaRoot: readyDir,
+			Paths:     []domain.HistoryPath{{Path: oldEp1, Kind: domain.ArtifactRemuxEpisode}},
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+			ID:               domain.NewUUIDv7(),
+			TorrentHash:      hash,
+			Title:            "Old Anime",
+			Season:           1,
+			Strategy:         string(domain.StrategyRemux),
+			Mode:             string(domain.ModeAuto),
+			ProcessingStatus: string(domain.StatusFailed),
+			SavePath:         rawDir,
+			TargetPath:       oldDir,
+		}))
+		require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+			ContentType: domain.CategoryAnime,
+			TorrentHash: hash,
+			Kind:        domain.ArtifactRemuxEpisode,
+			FilePath:    oldEp1,
+			Identity:    oldEv.Items[0].Identity,
+		}))
+
+		qb := &integrationQBClient{
+			downloads:        []animeprocessing.TorrentDownload{{Hash: hash, Name: "Show", Category: "ani-raw", SavePath: rawDir}},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}
+		svc := animeprocessing.NewService(ctx, qb, repo, &integrationRemuxRunner{}, mkvChecker, integrationDiskChecker{}, animeprocessing.Options{
+			EnrichedCategory: "ani-ready",
+			RemuxTag:         "zamazano",
+		}, silent)
+		svc.SetScopeCapturer(cleaner)
+		svc.SetScopeCleaner(cleaner)
+		svc.SetRemuxStageChecker(newRemuxStageCheckerAdapter(cleaner, mkvChecker))
+
+		plan := domain.AnimeEnrichmentPlan{
+			TorrentHash:      hash,
+			Title:            "New Anime",
+			SeasonCode:       "S02",
+			DefaultStrategy:  domain.StrategyRemux,
+			SelectedStrategy: domain.StrategyRemux,
+			Episodes: []domain.AnimeEpisodePlan{{
+				EpisodeNumber:   1,
+				EpisodeCode:     "E01",
+				VideoSourcePath: "Show/ep01.mkv",
+				RemuxTargetName: "New Anime - S02E01.mkv",
+			}},
+		}
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateStarted, res.State)
+		svc.Wait()
+
+		require.NoFileExists(t, oldEp1)
+		require.NoDirExists(t, filepath.Join(readyDir, "Old Anime"))
+		require.FileExists(t, filepath.Join(readyDir, "New Anime", "Season 02", "New Anime - S02E01.mkv"))
+	})
+
+	t.Run("switch to flat_rename removes real superseded remux episode via ProcessAnime", func(t *testing.T) {
+		base := t.TempDir()
+		dataDir := filepath.Join(base, "data")
+		rawDir := filepath.Join(base, "raw")
+		readyDir := filepath.Join(base, "ready")
+		require.NoError(t, os.MkdirAll(filepath.Join(rawDir, "Show"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(rawDir, "Show", "ep01.mkv"), []byte("video"), 0o600))
+
+		store, err := db.New(dataDir, silent)
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		repo := db.NewRepository(store, silent)
+		cleaner := historyfs.New()
+
+		const hash = "h-proc-sup-flat"
+		oldDir := filepath.Join(readyDir, "Old Anime", "Season 01")
+		require.NoError(t, os.MkdirAll(oldDir, 0o750))
+		oldEp1 := filepath.Join(oldDir, "Old Anime - S01E01.mkv")
+		require.NoError(t, os.WriteFile(oldEp1, append([]byte{0x1A, 0x45, 0xDF, 0xA3}, []byte("old-ep1")...), 0o600))
+
+		oldEv, err := cleaner.Capture(ctx, &domain.HistoryScope{
+			Root:      readyDir,
+			MediaRoot: readyDir,
+			Paths:     []domain.HistoryPath{{Path: oldEp1, Kind: domain.ArtifactRemuxEpisode}},
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+			ID:               domain.NewUUIDv7(),
+			TorrentHash:      hash,
+			Title:            "Old Anime",
+			Season:           1,
+			Strategy:         string(domain.StrategyRemux),
+			Mode:             string(domain.ModeAuto),
+			ProcessingStatus: string(domain.StatusFailed),
+			SavePath:         rawDir,
+			TargetPath:       oldDir,
+		}))
+		require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+			ContentType: domain.CategoryAnime,
+			TorrentHash: hash,
+			Kind:        domain.ArtifactRemuxEpisode,
+			FilePath:    oldEp1,
+			Identity:    oldEv.Items[0].Identity,
+		}))
+
+		qb := &integrationQBClient{
+			downloads:        []animeprocessing.TorrentDownload{{Hash: hash, Name: "Show", Category: "ani-raw", SavePath: rawDir}},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}
+		svc := animeprocessing.NewService(ctx, qb, repo, &integrationRemuxRunner{}, remuxer.NewMKVChecker(), integrationDiskChecker{}, animeprocessing.Options{
+			EnrichedCategory: "ani-ready",
+			RemuxTag:         "zamazano",
+		}, silent)
+		svc.SetScopeCapturer(cleaner)
+		svc.SetScopeCleaner(cleaner)
+
+		plan := domain.AnimeEnrichmentPlan{
+			TorrentHash:      hash,
+			Title:            "Old Anime",
+			SeasonCode:       "S01",
+			DefaultStrategy:  domain.StrategyFlatRename,
+			SelectedStrategy: domain.StrategyFlatRename,
+			Episodes: []domain.AnimeEpisodePlan{{
+				EpisodeNumber:   1,
+				EpisodeCode:     "E01",
+				VideoSourcePath: "Show/ep01.mkv",
+				FlatVideoTarget: "Old Anime - S01E01.mkv",
+			}},
+		}
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyFlatRename})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateCompleted, res.State)
+		for _, w := range res.Warnings {
+			require.NotContains(t, w, "failed to clean superseded")
+		}
+
+		require.NoFileExists(t, oldEp1)
+		require.NoDirExists(t, filepath.Join(readyDir, "Old Anime"))
+	})
+}

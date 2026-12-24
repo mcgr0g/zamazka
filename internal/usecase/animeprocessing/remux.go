@@ -309,7 +309,7 @@ func (s *Service) isRemuxEpisodeReusable(
 	if strings.TrimSpace(prev.TargetFilePath) == "" {
 		return false
 	}
-	if filepath.Clean(prev.TargetFilePath) != filepath.Clean(ep.TargetFilePath) {
+	if !pathsEqual(prev.TargetFilePath, ep.TargetFilePath) {
 		return false
 	}
 	if prev.BuildFingerprint == "" || prev.BuildFingerprint != ep.Plan.BuildFingerprint {
@@ -467,7 +467,7 @@ func (s *Service) prepareRemuxOwnershipAndAssets(
 	}
 
 	supersededNames, supersededScopes := s.collectSupersededRemuxArtifacts(
-		hash, checkpoint, ownCtx.ownRemuxArts, ownCtx.foreignByKey, buildRemuxKeepKeys(built),
+		hash, ownCtx.ownRemuxArts, ownCtx.foreignByKey, buildRemuxKeepKeys(built),
 	)
 	built.supersededScopes = supersededScopes
 
@@ -1354,7 +1354,7 @@ func (s *Service) finalizeRemuxCompletion(
 	warn = joinNonEmptyWarnings(warn, cleanupWarn)
 
 	if warn != "" {
-		s.log.WarnContext(statusCtx, "remux published with qbittorrent tag warning",
+		s.log.WarnContext(statusCtx, "remux published with warnings",
 			"hash", completion.TorrentHash, "stage_id", completion.ID, "tag", completion.Tag, "tag_outcome", tagOutcome, "warning", warn)
 	} else {
 		s.log.InfoContext(statusCtx, "background remux completed",
@@ -1606,12 +1606,11 @@ func buildRemuxKeepKeys(built *remuxBuildPlan) map[string]struct{} {
 
 func (s *Service) collectSupersededRemuxArtifacts(
 	hash string,
-	checkpoint *domain.AnimeRemuxCheckpoint,
 	ownRemuxArts []domain.ExternalArtifact,
 	foreignByKey map[string]string,
 	keepKeys map[string]struct{},
 ) (supersededNames []string, scopes []domain.HistoryScope) {
-	candidates := collectRemuxArtifactCandidates(checkpoint, ownRemuxArts)
+	candidates := collectRemuxArtifactCandidates(ownRemuxArts)
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -1627,6 +1626,9 @@ func (s *Service) collectSupersededRemuxArtifacts(
 	for _, key := range keys {
 		cand := candidates[key]
 		if _, kept := keepKeys[key]; kept {
+			continue
+		}
+		if !cand.identity.IsComplete() {
 			continue
 		}
 		if foreignByKey[key] != "" || s.reservedOwner(cand.path, hash) != "" {
@@ -1684,19 +1686,17 @@ func (s *Service) collectSupersededRemuxArtifacts(
 }
 
 func collectRemuxArtifactCandidates(
-	checkpoint *domain.AnimeRemuxCheckpoint,
 	ownRemuxArts []domain.ExternalArtifact,
 ) map[string]supersededCandidate {
 	out := make(map[string]supersededCandidate)
 	addOwnRemuxArtifactCandidates(out, ownRemuxArts)
-	addCheckpointEpisodeCandidates(out, checkpoint)
 	return out
 }
 
 func addOwnRemuxArtifactCandidates(out map[string]supersededCandidate, ownRemuxArts []domain.ExternalArtifact) {
 	for i := range ownRemuxArts {
 		art := &ownRemuxArts[i]
-		if !isRemuxArtifactKind(art.Kind) {
+		if !isRemuxArtifactKind(art.Kind) || !art.Identity.IsComplete() {
 			continue
 		}
 		clean := filepath.Clean(strings.TrimSpace(art.FilePath))
@@ -1713,51 +1713,6 @@ func addOwnRemuxArtifactCandidates(out map[string]supersededCandidate, ownRemuxA
 
 func isRemuxArtifactKind(kind domain.ExternalArtifactKind) bool {
 	return kind == domain.ArtifactRemuxEpisode || kind == domain.ArtifactRemuxPoster || kind == domain.ArtifactRemuxExtra
-}
-
-func addCheckpointEpisodeCandidates(out map[string]supersededCandidate, checkpoint *domain.AnimeRemuxCheckpoint) {
-	if checkpoint == nil {
-		return
-	}
-	for i := range checkpoint.CompletedEpisodes {
-		rec := &checkpoint.CompletedEpisodes[i]
-		p := resolveCheckpointEpisodePath(checkpoint, rec)
-		if p == "" {
-			continue
-		}
-		key := normalizeTargetPathKey(p)
-		existing, exists := out[key]
-		if !exists {
-			out[key] = supersededCandidate{
-				kind:     domain.ArtifactRemuxEpisode,
-				path:     p,
-				identity: fileSizeIdentity(rec.FileSize),
-			}
-			continue
-		}
-		if existing.identity.IsZero() && rec.FileSize > 0 {
-			existing.identity = fileSizeIdentity(rec.FileSize)
-			out[key] = existing
-		}
-	}
-}
-
-func resolveCheckpointEpisodePath(checkpoint *domain.AnimeRemuxCheckpoint, rec *domain.AnimeCompletedEpisodeRecord) string {
-	p := strings.TrimSpace(rec.TargetFilePath)
-	if p == "" && strings.TrimSpace(checkpoint.TargetPath) != "" && strings.TrimSpace(rec.TargetName) != "" {
-		p = filepath.Join(checkpoint.TargetPath, rec.TargetName)
-	}
-	if p == "" {
-		return ""
-	}
-	return filepath.Clean(p)
-}
-
-func fileSizeIdentity(size int64) domain.FileIdentity {
-	if size <= 0 {
-		return domain.FileIdentity{}
-	}
-	return domain.FileIdentity{Size: size}
 }
 
 func inferRemuxScopeRoot(filePath string, kind domain.ExternalArtifactKind) (root, seasonDir string, hasExtras, ok bool) {

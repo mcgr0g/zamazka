@@ -279,6 +279,70 @@ func TestRepositoryRemuxStageReset(t *testing.T) {
 	require.NotEqual(t, stageID, newID)
 }
 
+func TestRepositoryRemuxStageResetRestoresSupersededArtifacts(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	row := testAnimeRow("anime-reset-sup", "hash-reset-sup", "New Title", string(domain.StrategyRemux))
+	require.NoError(t, repo.SaveAnime(ctx, row))
+
+	oldEp := "/media/anime/Old Title/Season 01/Old Title - S01E01.mkv"
+	oldIdentity := domain.FileIdentity{DeviceID: 1, Inode: 42, Size: 2048, ModTimeUnixNano: 1700000000}
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: row.TorrentHash,
+		Kind:        domain.ArtifactRemuxEpisode,
+		FilePath:    oldEp,
+		Identity:    oldIdentity,
+	}))
+
+	newEp := "/media/anime/New Title/Season 01/New Title - S01E01.mkv"
+	fact := testHistoryFact("New Title")
+	fact.Summary.Strategy = domain.StrategyRemux
+	fact.Files = []domain.HistoryFactFile{{
+		Kind:     domain.ArtifactRemuxEpisode,
+		Path:     newEp,
+		Identity: domain.FileIdentity{DeviceID: 1, Inode: 99, Size: 4096, ModTimeUnixNano: 1700000100},
+	}}
+	stageID, err := repo.StageRemuxCompletion(ctx, &domain.RemuxCompletion{
+		TorrentHash: row.TorrentHash,
+		Fact:        *fact,
+		SupersededScopes: []domain.HistoryScope{{
+			Root:      "/media/anime",
+			MediaRoot: "/media/anime",
+			Paths: []domain.HistoryPath{{
+				Path:     oldEp,
+				Kind:     domain.ArtifactRemuxEpisode,
+				Identity: oldIdentity,
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	// Пока стадия активна, в external_files только новый файл.
+	during, err := repo.ListExternalArtifacts(ctx, domain.CategoryAnime, row.TorrentHash)
+	require.NoError(t, err)
+	require.Len(t, during, 1)
+	require.Equal(t, newEp, during[0].FilePath)
+
+	res, err := repo.ResetRemuxCompletion(ctx, stageID)
+	require.NoError(t, err)
+	require.Equal(t, domain.RemuxResetCompleted, res.Outcome)
+
+	// После сброса замещённый файл восстановлен в external_files с полной идентичностью.
+	restored, err := repo.ListExternalArtifacts(ctx, domain.CategoryAnime, row.TorrentHash)
+	require.NoError(t, err)
+	var foundOld bool
+	for _, art := range restored {
+		if art.FilePath == oldEp {
+			foundOld = true
+			require.Equal(t, domain.ArtifactRemuxEpisode, art.Kind)
+			require.Equal(t, oldIdentity, art.Identity)
+		}
+	}
+	require.True(t, foundOld, "expected superseded artifact %s to be restored after reset", oldEp)
+}
+
 func TestRepositoryStartupRecoveryKeepsPreparedFinalization(t *testing.T) {
 	repo := openTestRepository(t)
 	ctx := t.Context()

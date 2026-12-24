@@ -103,7 +103,7 @@ func (s *Service) loadFlatSupersededRemux(ctx context.Context, hash string) ([]s
 		s.log.WarnContext(ctx, "failed to check remux external artifacts before flat rename", "hash", hash, "error", ownErr)
 		return nil, nil
 	}
-	return s.collectSupersededRemuxArtifacts(hash, checkpoint, ownCtx.ownRemuxArts, ownCtx.foreignByKey, nil)
+	return s.collectSupersededRemuxArtifacts(hash, ownCtx.ownRemuxArts, ownCtx.foreignByKey, nil)
 }
 
 func (s *Service) resolveFlatFinalSavePath(ctx context.Context, dl *TorrentDownload) (string, error) {
@@ -592,7 +592,7 @@ func buildFlatRenameOperations(plan *domain.AnimeEnrichmentPlan, finalSavePath s
 	subdirs := computeIgnoreSubdirs(commonRoot, plan.SkippedFiles, plan.FontFiles)
 	ignorePaths = make([]string, 0, len(subdirs))
 	for _, sub := range subdirs {
-		ignorePath := filepath.Join(finalSavePath, filepath.FromSlash(commonRoot), sub, ".ignore")
+		ignorePath := filepath.Join(finalSavePath, filepath.FromSlash(commonRoot), filepath.FromSlash(sub), ".ignore")
 		ignorePaths = append(ignorePaths, ignorePath)
 		ops = append(ops, domain.AnimePlannedFileOp{
 			Kind:       opKindIgnore,
@@ -799,14 +799,22 @@ func computeIgnoreSubdirs(commonRoot string, skippedFiles, fontFiles []string) [
 				continue
 			}
 			top := strings.SplitN(dir, "/", 2)[0]
-			if top == "" || top == "." || top == parentDirSegment || strings.EqualFold(top, extrasDirName) {
+			if top == "" || top == "." || top == parentDirSegment {
 				continue
 			}
-			if _, ok := seen[top]; ok {
+			ignoreDir := top
+			if strings.EqualFold(top, extrasDirName) {
+				parts := strings.SplitN(dir, "/", 3)
+				if len(parts) < 2 || parts[1] == "" || parts[1] == "." || parts[1] == parentDirSegment {
+					continue
+				}
+				ignoreDir = path.Join(top, parts[1])
+			}
+			if _, ok := seen[ignoreDir]; ok {
 				continue
 			}
-			seen[top] = struct{}{}
-			subdirs = append(subdirs, top)
+			seen[ignoreDir] = struct{}{}
+			subdirs = append(subdirs, ignoreDir)
 		}
 	}
 

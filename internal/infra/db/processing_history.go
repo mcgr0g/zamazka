@@ -990,9 +990,44 @@ func (r *Repository) ResetRemuxCompletion(
 		result.Outcome = domain.RemuxResetStale
 		return result, nil
 	}
+	if restoreErr := restoreSupersededArtifacts(ctx, tx, rowID, rawStage); restoreErr != nil {
+		return result, restoreErr
+	}
 	if err := tx.Commit(); err != nil {
 		return result, fmt.Errorf("commit remux reset: %w", err)
 	}
 	result.Outcome = domain.RemuxResetCompleted
 	return result, nil
+}
+
+// restoreSupersededArtifacts возвращает пути замещённых артефактов из сбрасываемой стадии
+// обратно в external_files, чтобы последующая пересборка не потеряла их и не оставила сиротами.
+func restoreSupersededArtifacts(ctx context.Context, tx *sql.Tx, rowID, rawStage string) error {
+	stage, parseErr := parseRemuxStage(rawStage)
+	if parseErr != nil || len(stage.SupersededScopes) == 0 {
+		return nil
+	}
+	var files []domain.HistoryFactFile
+	for i := range stage.SupersededScopes {
+		scope := &stage.SupersededScopes[i]
+		for j := range scope.Paths {
+			p := &scope.Paths[j]
+			if p.Path == "" {
+				continue
+			}
+			files = append(files, domain.HistoryFactFile{
+				Kind:     p.Kind,
+				Path:     p.Path,
+				Identity: p.Identity,
+			})
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	var hash string
+	if err := tx.QueryRowContext(ctx, `SELECT torrent_hash FROM anime WHERE id = ?`, rowID).Scan(&hash); err != nil {
+		return fmt.Errorf("failed to resolve torrent hash for reset stage: %w", err)
+	}
+	return upsertFactFiles(ctx, tx, domain.CategoryAnime, hash, files)
 }
