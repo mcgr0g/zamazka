@@ -32,8 +32,26 @@ func (*Cleaner) Capture(
 	ctx context.Context,
 	scope *domain.HistoryScope,
 ) (domain.HistoryPathEvidenceSet, error) {
+	return observeScope(ctx, scope, false, "capture history scope")
+}
+
+// Verify проверяет пути без переходов по символическим ссылкам и сверяет
+// зафиксированную идентичность каждого зарегистрированного объекта.
+func (*Cleaner) Verify(
+	ctx context.Context,
+	scope *domain.HistoryScope,
+) (domain.HistoryPathEvidenceSet, error) {
+	return observeScope(ctx, scope, true, "verify history scope")
+}
+
+func observeScope(
+	ctx context.Context,
+	scope *domain.HistoryScope,
+	requireIdentity bool,
+	op string,
+) (domain.HistoryPathEvidenceSet, error) {
 	if err := ctx.Err(); err != nil {
-		return domain.HistoryPathEvidenceSet{}, fmt.Errorf("capture history scope: %w", err)
+		return domain.HistoryPathEvidenceSet{}, fmt.Errorf("%s: %w", op, err)
 	}
 	if scope == nil {
 		return domain.HistoryPathEvidenceSet{}, fmt.Errorf("%w: scope is nil", domain.ErrHistoryCleanupFailed)
@@ -49,9 +67,9 @@ func (*Cleaner) Capture(
 	items := make([]domain.HistoryPathEvidence, 0, len(scope.Paths))
 	for i := range scope.Paths {
 		if err := ctx.Err(); err != nil {
-			return domain.HistoryPathEvidenceSet{}, fmt.Errorf("capture history scope: %w", err)
+			return domain.HistoryPathEvidenceSet{}, fmt.Errorf("%s: %w", op, err)
 		}
-		items = append(items, observePath(root, scope, &scope.Paths[i], false))
+		items = append(items, observePath(root, scope, &scope.Paths[i], requireIdentity))
 	}
 	return domain.HistoryPathEvidenceSet{Root: scope.Root, Items: items}, nil
 }

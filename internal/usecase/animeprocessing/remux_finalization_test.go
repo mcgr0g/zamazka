@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -522,4 +523,112 @@ func TestService_ProcessAnime_RejectsBothStrategiesWhenStageExists(t *testing.T)
 			require.ErrorIs(t, err, domain.ErrHistoryRemuxStageConflict)
 		})
 	}
+}
+
+type recordingAnimeGuard struct {
+	mu       sync.Mutex
+	locked   []string
+	released int
+	active   map[string]bool
+}
+
+func newRecordingAnimeGuard() *recordingAnimeGuard {
+	return &recordingAnimeGuard{active: make(map[string]bool)}
+}
+
+func (g *recordingAnimeGuard) Lock(_ context.Context, hash string) (func(), error) {
+	g.mu.Lock()
+	g.locked = append(g.locked, hash)
+	g.active[hash] = true
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		g.active[hash] = false
+		g.released++
+		g.mu.Unlock()
+	}, nil
+}
+
+func (g *recordingAnimeGuard) isLocked(hash string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.active[hash]
+}
+
+func TestService_MutationGuardLifecycle(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("remux holds per-hash guard until background job completes; DryRun does not lock", func(t *testing.T) {
+		t.Parallel()
+
+		base := t.TempDir()
+		rawDir := filepath.Join(base, "ani-raw")
+		readyDir := filepath.Join(base, "ani-ready")
+		plan := sampleRemuxPlan()
+		createSamplePlanSourceFiles(t, rawDir, &plan)
+
+		qbit := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: rawDir, State: "uploading"}},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}
+		history := &fakeHistoryStore{}
+		started := make(chan struct{})
+		releaseJob := make(chan struct{})
+		var startOnce sync.Once
+		runner := &fakeRemuxRunner{
+			remuxFn: func(_ context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+				startOnce.Do(func() { close(started) })
+				<-releaseJob
+				finalPath := filepath.Join(in.TargetDir, in.TargetName)
+				writeTestFile(t, finalPath, 1024)
+				return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 1024}, nil
+			},
+		}
+
+		guard := newRecordingAnimeGuard()
+		svc := NewService(ctx, qbit, history, runner, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			EnrichedCategory: "ani-ready",
+			RemuxTag:         "zamazano",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
+		svc.SetMutationGuard(guard)
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux, DryRun: true})
+		require.NoError(t, err)
+		require.Empty(t, guard.locked)
+
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateStarted, res.State)
+
+		<-started
+		require.True(t, guard.isLocked("h-frieren"))
+
+		close(releaseJob)
+		svc.Wait()
+		require.False(t, guard.isLocked("h-frieren"))
+		require.Equal(t, 1, guard.released)
+	})
+
+	t.Run("RecoverRemuxFinalizations acquires and releases guard per stage", func(t *testing.T) {
+		t.Parallel()
+
+		stage := &domain.RemuxCompletion{ID: "stage-rec", TorrentHash: "h-rec", Tag: "zamazano"}
+		history := &fakeHistoryStore{staged: stage}
+		qbit := &fakeTorrentClient{downloads: []TorrentDownload{{Hash: "h-rec", Tags: []string{"zamazano"}}}}
+		guard := newRecordingAnimeGuard()
+
+		svc := NewService(ctx, qbit, history, &fakeRemuxRunner{}, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetRemuxStageChecker(&fakeRemuxStageChecker{outcome: RemuxStageCheckOK})
+		svc.SetMutationGuard(guard)
+
+		recovered, err := svc.RecoverRemuxFinalizations(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, recovered)
+		require.Equal(t, []string{"h-rec"}, guard.locked)
+		require.Equal(t, 1, guard.released)
+		require.False(t, guard.isLocked("h-rec"))
+	})
 }

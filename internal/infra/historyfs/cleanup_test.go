@@ -425,3 +425,26 @@ func TestCleanupErrorUnwrapsCause(t *testing.T) {
 	require.ErrorIs(t, err, cause)
 	require.Contains(t, err.Error(), "/tmp/a")
 }
+
+func TestVerifyRequiresIdentityAndDetectsChanges(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "media", "show.mkv")
+	identity := writeFile(t, path, "original")
+
+	cleaner := historyfs.New()
+	set, err := cleaner.Verify(t.Context(), &domain.HistoryScope{
+		Root:  root,
+		Paths: []domain.HistoryPath{{Path: path, Kind: domain.ArtifactRemuxEpisode, Identity: identity}},
+	})
+	require.NoError(t, err)
+	require.Len(t, set.Items, 1)
+	require.Equal(t, domain.HistoryPathPresent, set.Items[0].State)
+
+	// Нулевая идентичность в Verify отклоняется как mismatch, в отличие от Capture.
+	setZero, err := cleaner.Verify(t.Context(), &domain.HistoryScope{
+		Root:  root,
+		Paths: []domain.HistoryPath{{Path: path, Kind: domain.ArtifactRemuxEpisode}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, domain.HistoryPathMismatch, setZero.Items[0].State)
+}

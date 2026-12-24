@@ -48,6 +48,13 @@ func (s *Service) applySync(ctx context.Context, spec *syncApplySpec) (domain.Ap
 		return res, nil
 	}
 
+	release, err := s.lockMutation(ctx, spec.hash)
+	if err != nil {
+		s.logApplyFailed(ctx, spec.contentType, spec.hash, false, err)
+		return domain.ApplyResult{}, err
+	}
+	defer release()
+
 	dl, err := s.verifyTorrentSnapshot(ctx, spec.hash, spec.snapshot)
 	if err != nil {
 		s.logApplyFailed(ctx, spec.contentType, spec.hash, false, err)

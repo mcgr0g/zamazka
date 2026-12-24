@@ -8,13 +8,14 @@ import (
 
 // TorrentDownload описывает метаданные загрузки в qBittorrent для обработки аниме.
 type TorrentDownload struct {
-	Hash     string
-	Name     string
-	Category string
-	SavePath string
-	State    string
-	AutoTMM  bool
-	Tags     []string
+	Hash        string
+	Name        string
+	Category    string
+	SavePath    string
+	ContentPath string
+	State       string
+	AutoTMM     bool
+	Tags        []string
 }
 
 // TorrentClient определяет минимальный потребительский интерфейс торрент-клиента для обработки аниме.
@@ -100,6 +101,11 @@ type RemuxArtifactChecker interface {
 // DiskSpaceChecker определяет интерфейс проверки свободного места и индексных дескрипторов.
 type DiskSpaceChecker interface {
 	CheckTargetSpace(ctx context.Context, targetDir string, requiredBytes, requiredInodes uint64) error
+}
+
+// MutationGuard задаёт потребительский интерфейс взаимного исключения мутаций одной загрузки внутри процесса.
+type MutationGuard interface {
+	Lock(ctx context.Context, hash string) (release func(), err error)
 }
 
 // Options задаёт настройки прикладного сервиса обработки аниме.

@@ -9,12 +9,13 @@ import (
 
 // TorrentDownload описывает метаданные загрузки в qBittorrent, необходимые для проверки снимка и применения плана.
 type TorrentDownload struct {
-	Hash     string
-	Name     string
-	Category string
-	SavePath string
-	State    string
-	AutoTMM  bool
+	Hash        string
+	Name        string
+	Category    string
+	SavePath    string
+	ContentPath string
+	State       string
+	AutoTMM     bool
 }
 
 // TorrentFile описывает файл загрузки в qBittorrent с относительным путём и размером.
@@ -44,6 +45,11 @@ type HistoryStore interface {
 type AnimeProcessor interface {
 	ProcessAnime(ctx context.Context, req domain.AnimeProcessRequest) (domain.AnimeProcessResult, error)
 	RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error)
+}
+
+// MutationGuard задаёт потребительский интерфейс взаимного исключения мутаций одной загрузки внутри процесса.
+type MutationGuard interface {
+	Lock(ctx context.Context, hash string) (release func(), err error)
 }
 
 // Options задаёт настройки категорий и ожидания переноса файлов при применении.

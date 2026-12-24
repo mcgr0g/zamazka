@@ -28,6 +28,7 @@ type Service struct {
 	torrents TorrentClient
 	history  HistoryStore
 	anime    AnimeProcessor
+	guard    MutationGuard
 	opts     Options
 	log      *slog.Logger
 }
@@ -57,6 +58,18 @@ func NewService(torrents TorrentClient, history HistoryStore, anime AnimeProcess
 		opts:     opts,
 		log:      log,
 	}
+}
+
+// SetMutationGuard подключает координацию взаимного исключения мутаций по хешу загрузки.
+func (s *Service) SetMutationGuard(guard MutationGuard) {
+	s.guard = guard
+}
+
+func (s *Service) lockMutation(ctx context.Context, hash string) (func(), error) {
+	if s.guard == nil {
+		return func() {}, nil
+	}
+	return s.guard.Lock(ctx, hash)
 }
 
 // ApplyMovie проверяет снимок входа и применяет подтверждённый план переименования фильма.

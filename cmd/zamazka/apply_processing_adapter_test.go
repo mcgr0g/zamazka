@@ -100,12 +100,13 @@ func TestQBApplyAdapter_GetDownloadAndFiles(t *testing.T) {
 			downloads: []qbtypes.Download{
 				{Hash: "other", Name: "Other"},
 				{
-					Hash:     "h1",
-					Name:     "Dune (2021)",
-					Category: "movies-pending",
-					SavePath: "/downloads/movies-pending",
-					State:    "uploading",
-					AutoTMM:  true,
+					Hash:        "h1",
+					Name:        "Dune (2021)",
+					Category:    "movies-pending",
+					SavePath:    "/downloads/movies-pending",
+					ContentPath: "/downloads/movies-pending/Dune (2021)/Dune (2021).mkv",
+					State:       "uploading",
+					AutoTMM:     true,
 				},
 			},
 		}
@@ -115,12 +116,13 @@ func TestQBApplyAdapter_GetDownloadAndFiles(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, client.lastListCat)
 		require.Equal(t, applyprocessing.TorrentDownload{
-			Hash:     "h1",
-			Name:     "Dune (2021)",
-			Category: "movies-pending",
-			SavePath: "/downloads/movies-pending",
-			State:    "uploading",
-			AutoTMM:  true,
+			Hash:        "h1",
+			Name:        "Dune (2021)",
+			Category:    "movies-pending",
+			SavePath:    "/downloads/movies-pending",
+			ContentPath: "/downloads/movies-pending/Dune (2021)/Dune (2021).mkv",
+			State:       "uploading",
+			AutoTMM:     true,
 		}, dl)
 	})
 

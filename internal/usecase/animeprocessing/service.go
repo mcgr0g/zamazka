@@ -33,6 +33,7 @@ type Service struct {
 	disk             DiskSpaceChecker
 	capturer         ScopeCapturer
 	stageChecker     RemuxStageChecker
+	guard            MutationGuard
 	opts             Options
 	log              *slog.Logger
 	moveWaitTimeout  time.Duration
@@ -95,6 +96,18 @@ func (s *Service) SetRemuxStageChecker(checker RemuxStageChecker) {
 	s.stageChecker = checker
 }
 
+// SetMutationGuard подключает координацию взаимного исключения мутаций по хешу загрузки.
+func (s *Service) SetMutationGuard(guard MutationGuard) {
+	s.guard = guard
+}
+
+func (s *Service) lockMutation(ctx context.Context, hash string) (func(), error) {
+	if s.guard == nil {
+		return func() {}, nil
+	}
+	return s.guard.Lock(ctx, hash)
+}
+
 // RecoverRemuxFinalizations пытается завершить только подготовленные стадии переупаковки
 // без запуска и проверки наличия mkvmerge.
 func (s *Service) RecoverRemuxFinalizations(ctx context.Context) (int, error) {
@@ -118,18 +131,33 @@ func (s *Service) RecoverRemuxFinalizations(ctx context.Context) (int, error) {
 		if stage.TorrentHash == "" || stage.ID.Empty() {
 			continue
 		}
-		_, cancel, ok := s.tryAcquireActive(stage.TorrentHash)
-		if !ok {
-			continue
+		done, lockErr := s.recoverStageWithLock(ctx, stage)
+		if lockErr != nil {
+			return completed, lockErr
 		}
-		done := s.recoverSingleRemuxStage(ctx, stage)
-		cancel()
-		s.releaseActive(stage.TorrentHash)
 		if done {
 			completed++
 		}
 	}
 	return completed, nil
+}
+
+func (s *Service) recoverStageWithLock(ctx context.Context, stage *domain.RemuxCompletion) (bool, error) {
+	release, lockErr := s.lockMutation(ctx, stage.TorrentHash)
+	if lockErr != nil {
+		return false, lockErr
+	}
+	defer release()
+
+	_, cancel, ok := s.tryAcquireActive(stage.TorrentHash)
+	if !ok {
+		return false, nil
+	}
+	defer func() {
+		cancel()
+		s.releaseActive(stage.TorrentHash)
+	}()
+	return s.recoverSingleRemuxStage(ctx, stage), nil
 }
 
 func (s *Service) recoverSingleRemuxStage(ctx context.Context, stage *domain.RemuxCompletion) bool {
@@ -197,6 +225,21 @@ func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.Anim
 	if s.history == nil {
 		return domain.AnimeProcessResult{}, errors.New("history store is required")
 	}
+	if s.isActive(trimmedHash) {
+		return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
+	}
+
+	release, lockErr := s.lockMutation(ctx, trimmedHash)
+	if lockErr != nil {
+		return domain.AnimeProcessResult{}, lockErr
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			release()
+		}
+	}()
+
 	staged, err := s.history.GetRemuxFinalization(ctx, trimmedHash)
 	if err != nil {
 		return domain.AnimeProcessResult{}, fmt.Errorf("load remux finalization: %w", err)
@@ -228,7 +271,11 @@ func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.Anim
 		return domain.AnimeProcessResult{}, domain.ErrAnimeProcSourcePathMissing
 	}
 
-	return s.startRemux(ctx, &dl, &plan, false)
+	res, err := s.startRemux(ctx, &dl, &plan, false, release)
+	if err == nil {
+		transferred = true
+	}
+	return res, err
 }
 
 func (s *Service) loadRetryRemuxPlan(ctx context.Context, hash string) (domain.AnimeEnrichmentPlan, error) {
@@ -321,11 +368,41 @@ func (s *Service) ProcessAnime(ctx context.Context, req domain.AnimeProcessReque
 	}
 
 	hash := strings.TrimSpace(req.Plan.TorrentHash)
-	if !req.DryRun {
-		if stageErr := s.ensureNoPreparedRemuxStage(ctx, hash); stageErr != nil {
-			return domain.AnimeProcessResult{}, stageErr
-		}
+	if req.DryRun {
+		return s.dispatchAnimeProcess(ctx, hash, strategy, &req, nil)
 	}
+
+	if s.isActive(hash) {
+		return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
+	}
+	release, lockErr := s.lockMutation(ctx, hash)
+	if lockErr != nil {
+		return domain.AnimeProcessResult{}, lockErr
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			release()
+		}
+	}()
+
+	if stageErr := s.ensureNoPreparedRemuxStage(ctx, hash); stageErr != nil {
+		return domain.AnimeProcessResult{}, stageErr
+	}
+	res, procErr := s.dispatchAnimeProcess(ctx, hash, strategy, &req, release)
+	if procErr == nil && strategy == domain.StrategyRemux {
+		transferred = true
+	}
+	return res, procErr
+}
+
+func (s *Service) dispatchAnimeProcess(
+	ctx context.Context,
+	hash string,
+	strategy domain.AnimeStrategy,
+	req *domain.AnimeProcessRequest,
+	release func(),
+) (domain.AnimeProcessResult, error) {
 	dl, err := s.torrents.GetDownload(ctx, hash)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
@@ -337,9 +414,9 @@ func (s *Service) ProcessAnime(ctx context.Context, req domain.AnimeProcessReque
 
 	switch strategy {
 	case domain.StrategyFlatRename:
-		return s.executeFlatRename(ctx, &dl, &req)
+		return s.executeFlatRename(ctx, &dl, req)
 	case domain.StrategyRemux:
-		return s.startRemux(ctx, &dl, &req.Plan, req.DryRun)
+		return s.startRemux(ctx, &dl, &req.Plan, req.DryRun, release)
 	default:
 		return domain.AnimeProcessResult{}, fmt.Errorf("%w: %q", domain.ErrAnimeProcInvalidStrategy, strategy)
 	}

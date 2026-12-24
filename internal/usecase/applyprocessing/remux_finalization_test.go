@@ -135,3 +135,67 @@ func TestRetryAnimeRemux_StagedFinalizationGateway(t *testing.T) {
 		require.Equal(t, 1, ap.calls)
 	})
 }
+
+type recordingMutationGuard struct {
+	locked []string
+	unlock int
+}
+
+func (g *recordingMutationGuard) Lock(_ context.Context, hash string) (func(), error) {
+	g.locked = append(g.locked, hash)
+	return func() { g.unlock++ }, nil
+}
+
+func TestService_MutationGuardUsage(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("sync apply acquires and releases guard; DryRun skips guard", func(t *testing.T) {
+		const hash = "h-guard-sync"
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, Category: "movie-pending", SavePath: "/dl/pending"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+		}
+		hs := &fakeHistoryStore{}
+		guard := &recordingMutationGuard{}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{MovieEnrichedCategory: "movie-ready"}, nil)
+		svc.SetMutationGuard(guard)
+
+		_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan, DryRun: true})
+		require.NoError(t, err)
+		require.Empty(t, guard.locked)
+
+		_, err = svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+		require.NoError(t, err)
+		require.Equal(t, []string{hash}, guard.locked)
+		require.Equal(t, 1, guard.unlock)
+	})
+
+	t.Run("anime delegation does not lock in applyprocessing", func(t *testing.T) {
+		const hash = "h-guard-anime"
+		snap := newTestSnapshot(hash)
+		plan := newTestAnimePlan(hash, &snap, domain.StrategyFlatRename)
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, SavePath: "/dl"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+		}
+		guard := &recordingMutationGuard{}
+		ap := &fakeAnimeProcessor{}
+		svc := applyprocessing.NewService(tc, &fakeHistoryStore{}, ap, applyprocessing.Options{}, nil)
+		svc.SetMutationGuard(guard)
+
+		_, err := svc.ApplyAnime(ctx, &domain.AnimeApplyRequest{Plan: plan, Strategy: domain.StrategyFlatRename})
+		require.NoError(t, err)
+		require.Empty(t, guard.locked)
+		require.Equal(t, 1, ap.processCalls)
+	})
+}

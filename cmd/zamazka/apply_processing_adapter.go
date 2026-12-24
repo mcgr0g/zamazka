@@ -45,12 +45,13 @@ func (a *qbApplyAdapter) GetDownload(ctx context.Context, hash string) (applypro
 			continue
 		}
 		return applyprocessing.TorrentDownload{
-			Hash:     d.Hash,
-			Name:     d.Name,
-			Category: d.Category,
-			SavePath: d.SavePath,
-			State:    d.State,
-			AutoTMM:  d.AutoTMM,
+			Hash:        d.Hash,
+			Name:        d.Name,
+			Category:    d.Category,
+			SavePath:    d.SavePath,
+			ContentPath: d.ContentPath,
+			State:       d.State,
+			AutoTMM:     d.AutoTMM,
 		}, nil
 	}
 

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"zamazka/internal/domain"
+	"zamazka/internal/infra/historyfs"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/infra/remuxer"
 	"zamazka/internal/usecase/animeprocessing"
@@ -114,13 +116,14 @@ func TestQBAnimeProcessingAdapter_GetDownload(t *testing.T) {
 			downloads: []qbtypes.Download{
 				{Hash: "other", Name: "Other"},
 				{
-					Hash:     "h1",
-					Name:     "Frieren",
-					Category: "ani-raw",
-					SavePath: "/downloads/ani-raw",
-					State:    "uploading",
-					AutoTMM:  true,
-					Tags:     " subs , , zamazano , ",
+					Hash:        "h1",
+					Name:        "Frieren",
+					Category:    "ani-raw",
+					SavePath:    "/downloads/ani-raw",
+					ContentPath: "/downloads/ani-raw/Frieren",
+					State:       "uploading",
+					AutoTMM:     true,
+					Tags:        " subs , , zamazano , ",
 				},
 			},
 		}
@@ -130,13 +133,14 @@ func TestQBAnimeProcessingAdapter_GetDownload(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, client.lastListCat)
 		require.Equal(t, animeprocessing.TorrentDownload{
-			Hash:     "h1",
-			Name:     "Frieren",
-			Category: "ani-raw",
-			SavePath: "/downloads/ani-raw",
-			State:    "uploading",
-			AutoTMM:  true,
-			Tags:     []string{"subs", "zamazano"},
+			Hash:        "h1",
+			Name:        "Frieren",
+			Category:    "ani-raw",
+			SavePath:    "/downloads/ani-raw",
+			ContentPath: "/downloads/ani-raw/Frieren",
+			State:       "uploading",
+			AutoTMM:     true,
+			Tags:        []string{"subs", "zamazano"},
 		}, dl)
 	})
 
@@ -397,5 +401,374 @@ func TestRemuxRunnerAdapter(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, filepath.Join(targetDir, "Show - S01E01.mkv"), out.FinalPath)
 		require.Greater(t, out.FileSize, int64(0))
+	})
+}
+
+func TestQBAnimeProcessingAdapter_TagTimeoutPreservesUnknownOutcome(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	cases := []struct {
+		name      string
+		createErr error
+		addErr    error
+		wantCtx   bool
+	}{
+		{
+			name:      "CreateTags ConnectionTimeout",
+			createErr: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionTimeout},
+		},
+		{
+			name:   "AddTags ConnectionTimeout",
+			addErr: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionTimeout},
+		},
+		{
+			name:    "AddTags DeadlineExceeded",
+			addErr:  context.DeadlineExceeded,
+			wantCtx: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			adapter := newQBAnimeProcessingAdapter(&fakeQBAnimeProcessingClient{
+				createTagsErr: tc.createErr,
+				addTagsErr:    tc.addErr,
+			})
+			err := adapter.EnsureTagAndAssign(ctx, "h1", "zamazano")
+			require.ErrorIs(t, err, domain.ErrAnimeProcQBittorrentUnavailable)
+			require.ErrorIs(t, err, domain.ErrHistoryTorrentOutcomeUnknown)
+			if tc.wantCtx {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			}
+		})
+	}
+
+	t.Run("non-timeout network error does not report unknown outcome", func(t *testing.T) {
+		t.Parallel()
+
+		adapter := newQBAnimeProcessingAdapter(&fakeQBAnimeProcessingClient{
+			addTagsErr: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork},
+		})
+		err := adapter.EnsureTagAndAssign(ctx, "h1", "zamazano")
+		require.ErrorIs(t, err, domain.ErrAnimeProcQBittorrentUnavailable)
+		require.NotErrorIs(t, err, domain.ErrHistoryTorrentOutcomeUnknown)
+	})
+}
+
+func captureStagedRemuxCompletion(t *testing.T, mediaRoot string, paths []struct {
+	kind domain.ExternalArtifactKind
+	path string
+	data []byte
+}) *domain.RemuxCompletion {
+	t.Helper()
+
+	scope := &domain.HistoryScope{
+		Root:      mediaRoot,
+		MediaRoot: mediaRoot,
+	}
+	for _, p := range paths {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p.path), 0o750))
+		require.NoError(t, os.WriteFile(p.path, p.data, 0o600))
+		scope.Paths = append(scope.Paths, domain.HistoryPath{Path: p.path, Kind: p.kind})
+	}
+
+	evidence, err := historyfs.New().Capture(t.Context(), scope)
+	require.NoError(t, err)
+
+	files := make([]domain.HistoryFactFile, 0, len(evidence.Items))
+	for i := range evidence.Items {
+		item := &evidence.Items[i]
+		require.Equal(t, domain.HistoryPathPresent, item.State)
+		files = append(files, domain.HistoryFactFile{
+			Kind:     item.Kind,
+			Path:     item.Path,
+			Identity: item.Identity,
+		})
+	}
+
+	return &domain.RemuxCompletion{
+		ID:          "stage-check-1",
+		TorrentHash: "h-stage",
+		Tag:         "zamazano",
+		Fact: domain.EnrichmentFact{
+			Files: files,
+			Scopes: []domain.HistoryScope{{
+				Root:      mediaRoot,
+				MediaRoot: mediaRoot,
+			}},
+		},
+	}
+}
+
+func TestRemuxStageCheckerAdapter_ClassifiesMKVPosterAndExtra(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	validMKV := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x01, 0x02, 0x03, 0x04}
+
+	t.Run("ok when MKV, poster, and extra match identity and EBML header", func(t *testing.T) {
+		t.Parallel()
+
+		mediaRoot := t.TempDir()
+		targetDir := filepath.Join(mediaRoot, "Frieren", "Season 01")
+		epPath := filepath.Join(targetDir, "Frieren - S01E01.mkv")
+		posterPath := filepath.Join(targetDir, "poster.jpg")
+		extraPath := filepath.Join(targetDir, "extras", "NCOP.mkv")
+
+		completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+			kind domain.ExternalArtifactKind
+			path string
+			data []byte
+		}{
+			{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV},
+			{kind: domain.ArtifactRemuxPoster, path: posterPath, data: []byte("jpeg-bytes")},
+			{kind: domain.ArtifactRemuxExtra, path: extraPath, data: []byte("non-ebml-extra-allowed")},
+		})
+
+		checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+		outcome, reason, err := checker.CheckStagedArtifacts(ctx, completion)
+		require.NoError(t, err)
+		require.Equal(t, animeprocessing.RemuxStageCheckOK, outcome)
+		require.Empty(t, reason)
+	})
+
+	t.Run("missing_or_corrupted for MKV missing, corrupted EBML, identity mismatch, and symlink", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("missing MKV", func(t *testing.T) {
+			mediaRoot := t.TempDir()
+			epPath := filepath.Join(mediaRoot, "Show", "S01", "ep01.mkv")
+			completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+				kind domain.ExternalArtifactKind
+				path string
+				data []byte
+			}{{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV}})
+			require.NoError(t, os.Remove(epPath))
+
+			checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+			outcome, reason, err := checker.CheckStagedArtifacts(ctx, completion)
+			require.NoError(t, err)
+			require.Equal(t, animeprocessing.RemuxStageCheckMissingOrCorrupted, outcome)
+			require.Contains(t, reason, epPath)
+		})
+
+		t.Run("corrupted MKV header caught by MKVChecker even when identity matches", func(t *testing.T) {
+			mediaRoot := t.TempDir()
+			epPath := filepath.Join(mediaRoot, "Show", "S01", "ep01.mkv")
+			completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+				kind domain.ExternalArtifactKind
+				path string
+				data []byte
+			}{{kind: domain.ArtifactRemuxEpisode, path: epPath, data: []byte("not-a-valid-ebml")}})
+
+			checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+			outcome, reason, err := checker.CheckStagedArtifacts(ctx, completion)
+			require.NoError(t, err)
+			require.Equal(t, animeprocessing.RemuxStageCheckMissingOrCorrupted, outcome)
+			require.Contains(t, reason, epPath)
+		})
+
+		t.Run("substituted MKV identity mismatch", func(t *testing.T) {
+			mediaRoot := t.TempDir()
+			epPath := filepath.Join(mediaRoot, "Show", "S01", "ep01.mkv")
+			completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+				kind domain.ExternalArtifactKind
+				path string
+				data []byte
+			}{{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV}})
+			require.NoError(t, os.WriteFile(epPath, append(validMKV, 0x99), 0o600))
+
+			checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+			outcome, _, err := checker.CheckStagedArtifacts(ctx, completion)
+			require.NoError(t, err)
+			require.Equal(t, animeprocessing.RemuxStageCheckMissingOrCorrupted, outcome)
+		})
+
+		t.Run("symlinked MKV rejected by historyfs", func(t *testing.T) {
+			mediaRoot := t.TempDir()
+			outside := filepath.Join(t.TempDir(), "outside.mkv")
+			require.NoError(t, os.WriteFile(outside, validMKV, 0o600))
+			epPath := filepath.Join(mediaRoot, "Show", "S01", "ep01.mkv")
+			completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+				kind domain.ExternalArtifactKind
+				path string
+				data []byte
+			}{{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV}})
+			require.NoError(t, os.Remove(epPath))
+			require.NoError(t, os.Symlink(outside, epPath))
+
+			checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+			outcome, _, err := checker.CheckStagedArtifacts(ctx, completion)
+			require.NoError(t, err)
+			require.Equal(t, animeprocessing.RemuxStageCheckMissingOrCorrupted, outcome)
+		})
+	})
+
+	t.Run("missing_or_corrupted for poster and extra missing, substituted, or symlinked", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name string
+			kind domain.ExternalArtifactKind
+			rel  string
+		}{
+			{name: "poster", kind: domain.ArtifactRemuxPoster, rel: "poster.jpg"},
+			{name: "extra", kind: domain.ArtifactRemuxExtra, rel: filepath.Join("extras", "NCOP.mkv")},
+		} {
+			t.Run(tc.name+" missing", func(t *testing.T) {
+				mediaRoot := t.TempDir()
+				epPath := filepath.Join(mediaRoot, "Show", "S01", "ep01.mkv")
+				assetPath := filepath.Join(mediaRoot, "Show", "S01", tc.rel)
+				completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+					kind domain.ExternalArtifactKind
+					path string
+					data []byte
+				}{
+					{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV},
+					{kind: tc.kind, path: assetPath, data: []byte("asset-v1")},
+				})
+				require.NoError(t, os.Remove(assetPath))
+
+				checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+				outcome, reason, err := checker.CheckStagedArtifacts(ctx, completion)
+				require.NoError(t, err)
+				require.Equal(t, animeprocessing.RemuxStageCheckMissingOrCorrupted, outcome)
+				require.Contains(t, reason, assetPath)
+			})
+
+			t.Run(tc.name+" substituted", func(t *testing.T) {
+				mediaRoot := t.TempDir()
+				epPath := filepath.Join(mediaRoot, "Show", "S01", "ep01.mkv")
+				assetPath := filepath.Join(mediaRoot, "Show", "S01", tc.rel)
+				completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+					kind domain.ExternalArtifactKind
+					path string
+					data []byte
+				}{
+					{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV},
+					{kind: tc.kind, path: assetPath, data: []byte("asset-v1")},
+				})
+				require.NoError(t, os.WriteFile(assetPath, []byte("asset-replaced-longer"), 0o600))
+
+				checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+				outcome, _, err := checker.CheckStagedArtifacts(ctx, completion)
+				require.NoError(t, err)
+				require.Equal(t, animeprocessing.RemuxStageCheckMissingOrCorrupted, outcome)
+			})
+
+			t.Run(tc.name+" symlinked", func(t *testing.T) {
+				mediaRoot := t.TempDir()
+				outside := filepath.Join(t.TempDir(), "outside-asset")
+				require.NoError(t, os.WriteFile(outside, []byte("asset-v1"), 0o600))
+				epPath := filepath.Join(mediaRoot, "Show", "S01", "ep01.mkv")
+				assetPath := filepath.Join(mediaRoot, "Show", "S01", tc.rel)
+				completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+					kind domain.ExternalArtifactKind
+					path string
+					data []byte
+				}{
+					{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV},
+					{kind: tc.kind, path: assetPath, data: []byte("asset-v1")},
+				})
+				require.NoError(t, os.Remove(assetPath))
+				require.NoError(t, os.Symlink(outside, assetPath))
+
+				checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+				outcome, _, err := checker.CheckStagedArtifacts(ctx, completion)
+				require.NoError(t, err)
+				require.Equal(t, animeprocessing.RemuxStageCheckMissingOrCorrupted, outcome)
+			})
+		}
+	})
+
+	t.Run("transient_error when media root unavailable or permission denied on MKV, poster, or extra", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("media root missing / offline", func(t *testing.T) {
+			mediaRoot := filepath.Join(t.TempDir(), "offline-mount")
+			require.NoError(t, os.MkdirAll(mediaRoot, 0o750))
+			epPath := filepath.Join(mediaRoot, "Show", "S01", "ep01.mkv")
+			completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+				kind domain.ExternalArtifactKind
+				path string
+				data []byte
+			}{{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV}})
+			require.NoError(t, os.RemoveAll(mediaRoot))
+
+			checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+			outcome, reason, err := checker.CheckStagedArtifacts(ctx, completion)
+			require.NoError(t, err)
+			require.Equal(t, animeprocessing.RemuxStageCheckTransientError, outcome)
+			require.NotEmpty(t, reason)
+		})
+
+		if runtime.GOOS == "windows" || os.Getuid() == 0 {
+			return
+		}
+
+		t.Run("permission denied on MKV file read", func(t *testing.T) {
+			mediaRoot := t.TempDir()
+			epPath := filepath.Join(mediaRoot, "Show", "S01", "ep01.mkv")
+			completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+				kind domain.ExternalArtifactKind
+				path string
+				data []byte
+			}{{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV}})
+			require.NoError(t, os.Chmod(epPath, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(epPath, 0o600) })
+
+			checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+			outcome, reason, err := checker.CheckStagedArtifacts(ctx, completion)
+			require.NoError(t, err)
+			require.Equal(t, animeprocessing.RemuxStageCheckTransientError, outcome)
+			require.Contains(t, reason, epPath)
+		})
+
+		t.Run("permission denied on poster parent dir", func(t *testing.T) {
+			mediaRoot := t.TempDir()
+			showDir := filepath.Join(mediaRoot, "Show", "S01")
+			posterPath := filepath.Join(showDir, "poster.jpg")
+			completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+				kind domain.ExternalArtifactKind
+				path string
+				data []byte
+			}{{kind: domain.ArtifactRemuxPoster, path: posterPath, data: []byte("poster")}})
+			require.NoError(t, os.Chmod(showDir, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(showDir, 0o750) }) //nolint:gosec // restore dir permissions
+
+			checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+			outcome, reason, err := checker.CheckStagedArtifacts(ctx, completion)
+			require.NoError(t, err)
+			require.Equal(t, animeprocessing.RemuxStageCheckTransientError, outcome)
+			require.Contains(t, reason, posterPath)
+		})
+
+		t.Run("permission denied on extra dir", func(t *testing.T) {
+			mediaRoot := t.TempDir()
+			showDir := filepath.Join(mediaRoot, "Show", "S01")
+			epPath := filepath.Join(showDir, "ep01.mkv")
+			extrasDir := filepath.Join(showDir, "extras")
+			extraPath := filepath.Join(extrasDir, "NCOP.mkv")
+			completion := captureStagedRemuxCompletion(t, mediaRoot, []struct {
+				kind domain.ExternalArtifactKind
+				path string
+				data []byte
+			}{
+				{kind: domain.ArtifactRemuxEpisode, path: epPath, data: validMKV},
+				{kind: domain.ArtifactRemuxExtra, path: extraPath, data: []byte("extra")},
+			})
+			require.NoError(t, os.Chmod(extrasDir, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(extrasDir, 0o750) }) //nolint:gosec // restore dir permissions
+
+			checker := newRemuxStageCheckerAdapter(historyfs.New(), remuxer.NewMKVChecker())
+			outcome, reason, err := checker.CheckStagedArtifacts(ctx, completion)
+			require.NoError(t, err)
+			require.Equal(t, animeprocessing.RemuxStageCheckTransientError, outcome)
+			require.Contains(t, reason, extraPath)
+		})
 	})
 }

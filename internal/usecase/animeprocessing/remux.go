@@ -72,6 +72,7 @@ func (s *Service) startRemux(
 	dl *TorrentDownload,
 	plan *domain.AnimeEnrichmentPlan,
 	dryRun bool,
+	release func(),
 ) (domain.AnimeProcessResult, error) {
 	hash := strings.TrimSpace(plan.TorrentHash)
 	if !dryRun {
@@ -151,7 +152,7 @@ func (s *Service) startRemux(
 
 	job := newRemuxJob(hash, dl.Category, dl.SavePath, mediaRoot, targetDir, s.opts.RemuxTag, plan, &builtPlan)
 	s.wg.Add(1)
-	go s.runRemuxJob(jobCtx, cancel, job)
+	go s.runRemuxJob(jobCtx, cancel, release, job)
 
 	result.State = domain.AnimeProcessStateStarted
 	return result, nil
@@ -592,9 +593,12 @@ func newRemuxJob(
 	return job
 }
 
-func (s *Service) runRemuxJob(ctx context.Context, cancel context.CancelFunc, job *remuxJob) {
+func (s *Service) runRemuxJob(ctx context.Context, cancel context.CancelFunc, release func(), job *remuxJob) {
 	defer s.wg.Done()
 	defer cancel()
+	if release != nil {
+		defer release()
+	}
 	defer s.releaseActive(job.hash)
 
 	s.log.InfoContext(ctx, "starting background remux", "hash", job.hash, "target_path", job.targetDir, "episodes", len(job.episodes))
