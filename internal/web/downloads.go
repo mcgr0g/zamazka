@@ -50,6 +50,9 @@ type downloadsViewData struct {
 	StylesheetURL    string
 	OverviewURL      string
 	DownloadsURL     string
+	HistoryURL       string
+	ShowHistoryNav   bool
+	NavCols          int
 	ContentTypeLabel string
 	RetryURL         string
 	ErrorMessage     string
@@ -76,6 +79,7 @@ type downloadDeleteViewData struct {
 type handoffUnavailableViewData struct {
 	StylesheetURL string
 	BackURL       string
+	BackLabel     string
 	HeaderTitle   string
 	Heading       string
 	Message       string
@@ -306,10 +310,17 @@ func (h *appHandler) renderAnimeRetryUnavailable(w http.ResponseWriter, r *http.
 }
 
 func (h *appHandler) baseDownloadsViewData(active domain.DownloadCategory) downloadsViewData {
+	navCols := 2
+	if h.history != nil {
+		navCols = 3
+	}
 	return downloadsViewData{
 		StylesheetURL:    h.prefix + staticBulmaSuffix,
 		OverviewURL:      h.prefix + "/",
 		DownloadsURL:     h.prefix + "/downloads",
+		HistoryURL:       h.prefix + "/history",
+		ShowHistoryNav:   h.history != nil,
+		NavCols:          navCols,
 		ContentTypeLabel: contentTypeLabel(active),
 		RetryURL:         h.downloadsListURL(active),
 		Tabs: []contentTypeTab{

@@ -28,7 +28,7 @@
         {{- if .DetailValue}}
         <p class="is-size-7 has-text-grey mb-4">{{.DetailLabel}}: {{.DetailValue}}</p>
         {{- end}}
-        <a class="button is-light is-fullwidth" href="{{.BackURL}}">Вернуться к загрузкам</a>
+        <a class="button is-light is-fullwidth" href="{{.BackURL}}">{{if .BackLabel}}{{.BackLabel}}{{else}}Вернуться к загрузкам{{end}}</a>
       </section>
     </div>
   </main>

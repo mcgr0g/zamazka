@@ -25,6 +25,7 @@ import (
 	"zamazka/internal/usecase/applyprocessing"
 	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/movieanalysis"
+	"zamazka/internal/usecase/processinghistory"
 	"zamazka/internal/usecase/seriesanalysis"
 	"zamazka/internal/web"
 )
@@ -159,7 +160,21 @@ func run(ctx context.Context) error {
 	}
 
 	info := buildWelcomeInfo(appVersion, cfg, connection, "")
+	if connection.Client == nil {
+		// При неудачном стартовом входе включается режим «Только Обзор»:
+		// фоновые задачи, восстановление финализации и остальные сценарии не запускаются.
+		return runWebServer(ctx, cfg.Web, web.Dependencies{
+			Overview:     info,
+			OverviewOnly: true,
+			Logger:       logger.New("web"),
+		}, appLogger)
+	}
+
 	repo := db.NewRepository(store, logger.New("repository"))
+	guard := newTorrentMutationGuard()
+	historyCleaner := historyfs.New()
+	mkvChecker := remuxer.NewMKVChecker()
+
 	downloadsSvc := downloads.NewService(
 		newQBDownloadsAdapter(connection.Client),
 		repo,
@@ -180,7 +195,6 @@ func run(ctx context.Context) error {
 		newQBSeriesAnalysisAdapter(connection.Client, cfg.QBittorrent.CategorySeriesPending),
 		newSeriesParserFromConfig(cfg),
 	)
-	mkvChecker := remuxer.NewMKVChecker()
 	animeAnalysisSvc := animeanalysis.NewService(
 		newQBAnimeAnalysisAdapter(connection.Client, cfg.QBittorrent.CategoryAnimePending),
 		repo,
@@ -208,7 +222,9 @@ func run(ctx context.Context) error {
 		logger.New("animeprocessing"),
 	)
 	// Wait runs before store.Close() (LIFO defer order) so active remux tasks finish writing status.
-	animeProcessingSvc.SetScopeCapturer(historyfs.New())
+	animeProcessingSvc.SetScopeCapturer(historyCleaner)
+	animeProcessingSvc.SetRemuxStageChecker(newRemuxStageCheckerAdapter(historyCleaner, mkvChecker))
+	animeProcessingSvc.SetMutationGuard(guard)
 	defer waitAnimeProcessing(animeProcessingSvc, animeProcessingShutdownTimeout, appLogger)
 
 	if _, recErr := animeProcessingSvc.RecoverStaleProcessing(ctx); recErr != nil {
@@ -217,6 +233,13 @@ func run(ctx context.Context) error {
 			return nil
 		}
 		return fmt.Errorf("failed to recover stale anime processing: %w", recErr)
+	}
+	if _, finErr := animeProcessingSvc.RecoverRemuxFinalizations(ctx); finErr != nil {
+		if ctx.Err() != nil {
+			appLogger.Info("shutting down gracefully")
+			return nil
+		}
+		return fmt.Errorf("failed to recover remux finalizations: %w", finErr)
 	}
 
 	applyProcessingSvc := applyprocessing.NewService(
@@ -231,6 +254,18 @@ func run(ctx context.Context) error {
 		},
 		logger.New("applyprocessing"),
 	)
+	applyProcessingSvc.SetMutationGuard(guard)
+
+	historySvc, err := processinghistory.NewService(
+		repo,
+		newQBHistoryAdapter(connection.Client),
+		historyCleaner,
+		guard,
+		logger.New("processinghistory"),
+	)
+	if err != nil {
+		return fmt.Errorf("failed to initialize processing history service: %w", err)
+	}
 
 	return runWebServer(ctx, cfg.Web, web.Dependencies{
 		Overview:        info,
@@ -240,6 +275,7 @@ func run(ctx context.Context) error {
 		AnimeAnalysis:   animeAnalysisSvc,
 		AnimeProcessing: animeProcessingSvc,
 		ApplyProcessing: applyProcessingSvc,
+		History:         historySvc,
 		Logger:          logger.New("web"),
 	}, appLogger)
 }

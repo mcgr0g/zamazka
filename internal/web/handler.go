@@ -82,6 +82,7 @@ type HistoryService interface {
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview           environment.Info
+	OverviewOnly       bool
 	Downloads          DownloadsService
 	MovieAnalysis      MovieAnalysisService
 	SeriesAnalysis     SeriesAnalysisService
@@ -115,6 +116,7 @@ type pageTemplates struct {
 type appHandler struct {
 	prefix             string
 	overview           environment.Info
+	overviewOnly       bool
 	downloads          DownloadsService
 	movieAnalysis      MovieAnalysisService
 	seriesAnalysis     SeriesAnalysisService
@@ -227,6 +229,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 	h := &appHandler{
 		prefix:             prefix,
 		overview:           deps.Overview,
+		overviewOnly:       deps.OverviewOnly || deps.Overview.ConnectionStatus == environment.ConnectionFailed,
 		downloads:          deps.Downloads,
 		movieAnalysis:      deps.MovieAnalysis,
 		seriesAnalysis:     deps.SeriesAnalysis,
@@ -270,6 +273,11 @@ func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 		}
 		mux.HandleFunc("GET "+h.prefix, handleRedirect)
 		mux.HandleFunc("HEAD "+h.prefix, handleRedirect)
+	}
+
+	if h.overviewOnly {
+		h.registerOverviewOnlyRoutes(mux)
+		return
 	}
 
 	if h.downloads != nil {
@@ -323,11 +331,65 @@ func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 	}
 }
 
+func (h *appHandler) registerOverviewOnlyRoutes(mux *http.ServeMux) {
+	routes := []struct {
+		method string
+		suffix string
+	}{
+		{http.MethodGet, "/downloads"},
+		{http.MethodHead, "/downloads"},
+		{http.MethodGet, "/downloads/delete"},
+		{http.MethodHead, "/downloads/delete"},
+		{http.MethodPost, "/downloads/delete"},
+		{http.MethodGet, "/anime/retry"},
+		{http.MethodHead, "/anime/retry"},
+		{http.MethodPost, "/anime/retry"},
+		{http.MethodGet, "/analysis"},
+		{http.MethodHead, "/analysis"},
+		{http.MethodPost, "/analysis"},
+		{http.MethodGet, "/analysis/snapshot"},
+		{http.MethodHead, "/analysis/snapshot"},
+		{http.MethodPost, "/analysis/apply"},
+		{http.MethodGet, "/history"},
+		{http.MethodHead, "/history"},
+		{http.MethodGet, "/history/{type}/{id}"},
+		{http.MethodHead, "/history/{type}/{id}"},
+		{http.MethodGet, "/history/{type}/{id}/report"},
+		{http.MethodHead, "/history/{type}/{id}/report"},
+		{http.MethodGet, "/history/{type}/{id}/confirm/{action}"},
+		{http.MethodHead, "/history/{type}/{id}/confirm/{action}"},
+		{http.MethodPost, "/history/{type}/{id}/confirm/{action}"},
+	}
+	for _, rt := range routes {
+		mux.HandleFunc(rt.method+" "+h.prefix+rt.suffix, h.handleOverviewOnlyUnavailable)
+	}
+}
+
+func (h *appHandler) handleOverviewOnlyUnavailable(w http.ResponseWriter, r *http.Request) {
+	if h.pages == nil || h.pages.handoffUnavailable == nil {
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	data := handoffUnavailableViewData{
+		StylesheetURL: h.prefix + staticBulmaSuffix,
+		BackURL:       h.prefix + "/",
+		BackLabel:     "Вернуться к обзору",
+		HeaderTitle:   "Только Обзор",
+		Heading:       "Раздел недоступен в режиме «Только Обзор»",
+		Message:       "Начальный вход в qBittorrent не удался. Остальные сценарии отключены до перезапуска приложения после восстановления подключения.",
+	}
+	if h.overview.ConnectionFailure != "" {
+		data.DetailLabel = "Причина отказа"
+		data.DetailValue = h.overview.ConnectionFailure
+	}
+	h.renderTemplate(w, r, http.StatusServiceUnavailable, h.pages.handoffUnavailable, data, "handoff_unavailable")
+}
+
 func (h *appHandler) handleOverview(w http.ResponseWriter, r *http.Request) {
-	showNav := h.downloads != nil || h.history != nil
+	showNav := !h.overviewOnly && (h.downloads != nil || h.history != nil)
 	data := buildWelcomeViewData(h.prefix, &h.overview, showNav)
-	data.ShowDownloadsNav = h.downloads != nil
-	data.ShowHistoryNav = h.history != nil
+	data.ShowDownloadsNav = !h.overviewOnly && h.downloads != nil
+	data.ShowHistoryNav = !h.overviewOnly && h.history != nil
 	data.NavCols = 1
 	if data.ShowDownloadsNav {
 		data.NavCols++

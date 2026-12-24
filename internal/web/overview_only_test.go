@@ -1,0 +1,291 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/PuerkitoBio/goquery"
+	"github.com/stretchr/testify/require"
+
+	"zamazka/internal/domain"
+	"zamazka/internal/usecase/downloads"
+	"zamazka/internal/usecase/environment"
+)
+
+type panicOnCallServices struct {
+	t *testing.T
+}
+
+func (p *panicOnCallServices) List(context.Context, domain.DownloadCategory) ([]downloads.Item, error) {
+	p.t.Helper()
+	p.t.Fatal("downloads.List must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicOnCallServices) GetDeleteCandidate(context.Context, domain.DownloadCategory, string) (downloads.Item, error) {
+	p.t.Helper()
+	p.t.Fatal("downloads.GetDeleteCandidate must not be called in overview-only mode")
+	return downloads.Item{}, nil
+}
+
+func (p *panicOnCallServices) Delete(context.Context, domain.DownloadCategory, string) error {
+	p.t.Helper()
+	p.t.Fatal("downloads.Delete must not be called in overview-only mode")
+	return nil
+}
+
+func (p *panicOnCallServices) AnalyzeMovie(context.Context, domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
+	p.t.Helper()
+	p.t.Fatal("movieAnalysis.AnalyzeMovie must not be called in overview-only mode")
+	return domain.MovieAnalysisResult{}, nil
+}
+
+func (p *panicOnCallServices) BuildMovieSnapshot(context.Context, domain.MovieAnalysisRequest) (domain.MovieDiagnosticSnapshot, error) {
+	p.t.Helper()
+	p.t.Fatal("movieAnalysis.BuildMovieSnapshot must not be called in overview-only mode")
+	return domain.MovieDiagnosticSnapshot{}, nil
+}
+
+func (p *panicOnCallServices) AnalyzeSeries(context.Context, domain.SeriesAnalysisRequest) (domain.SeriesAnalysisResult, error) {
+	p.t.Helper()
+	p.t.Fatal("seriesAnalysis.AnalyzeSeries must not be called in overview-only mode")
+	return domain.SeriesAnalysisResult{}, nil
+}
+
+func (p *panicOnCallServices) BuildSeriesSnapshot(context.Context, domain.SeriesAnalysisRequest) (domain.SeriesDiagnosticSnapshot, error) {
+	p.t.Helper()
+	p.t.Fatal("seriesAnalysis.BuildSeriesSnapshot must not be called in overview-only mode")
+	return domain.SeriesDiagnosticSnapshot{}, nil
+}
+
+func (p *panicOnCallServices) AnalyzeAnime(context.Context, domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+	p.t.Helper()
+	p.t.Fatal("animeAnalysis.AnalyzeAnime must not be called in overview-only mode")
+	return domain.AnimeAnalysisResult{}, nil
+}
+
+func (p *panicOnCallServices) BuildAnimeSnapshot(context.Context, domain.AnimeAnalysisRequest) (domain.AnimeDiagnosticSnapshot, error) {
+	p.t.Helper()
+	p.t.Fatal("animeAnalysis.BuildAnimeSnapshot must not be called in overview-only mode")
+	return domain.AnimeDiagnosticSnapshot{}, nil
+}
+
+func (p *panicOnCallServices) ProcessAnime(context.Context, domain.AnimeProcessRequest) (domain.AnimeProcessResult, error) {
+	p.t.Helper()
+	p.t.Fatal("animeProcessing.ProcessAnime must not be called in overview-only mode")
+	return domain.AnimeProcessResult{}, nil
+}
+
+func (p *panicOnCallServices) ApplyMovie(context.Context, *domain.MovieApplyRequest) (domain.ApplyResult, error) {
+	p.t.Helper()
+	p.t.Fatal("applyProcessing.ApplyMovie must not be called in overview-only mode")
+	return domain.ApplyResult{}, nil
+}
+
+func (p *panicOnCallServices) ApplySeries(context.Context, *domain.SeriesApplyRequest) (domain.ApplyResult, error) {
+	p.t.Helper()
+	p.t.Fatal("applyProcessing.ApplySeries must not be called in overview-only mode")
+	return domain.ApplyResult{}, nil
+}
+
+func (p *panicOnCallServices) ApplyAnime(context.Context, *domain.AnimeApplyRequest) (domain.AnimeProcessResult, error) {
+	p.t.Helper()
+	p.t.Fatal("applyProcessing.ApplyAnime must not be called in overview-only mode")
+	return domain.AnimeProcessResult{}, nil
+}
+
+func (p *panicOnCallServices) RetryAnimeRemux(context.Context, string) (domain.AnimeProcessResult, error) {
+	p.t.Helper()
+	p.t.Fatal("RetryAnimeRemux must not be called in overview-only mode")
+	return domain.AnimeProcessResult{}, nil
+}
+
+type panicHistoryService struct {
+	t *testing.T
+}
+
+func (p *panicHistoryService) List(context.Context, domain.DownloadCategory) ([]domain.HistorySummary, error) {
+	p.t.Helper()
+	p.t.Fatal("history.List must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicHistoryService) Detail(context.Context, domain.HistoryKey) (domain.HistorySummary, error) {
+	p.t.Helper()
+	p.t.Fatal("history.Detail must not be called in overview-only mode")
+	return domain.HistorySummary{}, nil
+}
+
+func (p *panicHistoryService) Report(context.Context, domain.HistoryKey) (*domain.HistoryReport, error) {
+	p.t.Helper()
+	p.t.Fatal("history.Report must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicHistoryService) Confirmation(context.Context, domain.HistoryKey, domain.HistoryAction) (domain.HistoryConfirmation, error) {
+	p.t.Helper()
+	p.t.Fatal("history.Confirmation must not be called in overview-only mode")
+	return domain.HistoryConfirmation{}, nil
+}
+
+func (p *panicHistoryService) Execute(context.Context, domain.HistoryCommand) (domain.HistoryOutcome, error) {
+	p.t.Helper()
+	p.t.Fatal("history.Execute must not be called in overview-only mode")
+	return domain.HistoryOutcome{}, nil
+}
+
+func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutCallingServices(t *testing.T) {
+	guard := &panicOnCallServices{t: t}
+	histGuard := &panicHistoryService{t: t}
+
+	cases := []struct {
+		name         string
+		basePath     string
+		overviewOnly bool
+		connStatus   environment.ConnectionStatus
+	}{
+		{
+			name:         "explicit OverviewOnly with prefixed basePath",
+			basePath:     "/zamazka",
+			overviewOnly: true,
+			connStatus:   environment.ConnectionConnected,
+		},
+		{
+			name:         "ConnectionFailed triggers OverviewOnly on root basePath",
+			basePath:     "/",
+			overviewOnly: false,
+			connStatus:   environment.ConnectionFailed,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info := sampleWelcomeInfo()
+			info.ConnectionStatus = tc.connStatus
+			info.ConnectionFailure = "qBittorrent network connection failed"
+
+			h, err := NewHandler(tc.basePath, Dependencies{
+				Overview:        info,
+				OverviewOnly:    tc.overviewOnly,
+				Downloads:       guard,
+				MovieAnalysis:   guard,
+				SeriesAnalysis:  guard,
+				AnimeAnalysis:   guard,
+				AnimeProcessing: guard,
+				ApplyProcessing: guard,
+				History:         histGuard,
+				AnalysisHandler: func(http.ResponseWriter, *http.Request, domain.DownloadSelection) {
+					t.Fatal("AnalysisHandler must not be called in overview-only mode")
+				},
+				AnimeRetryHandler: func(http.ResponseWriter, *http.Request, string) {
+					t.Fatal("AnimeRetryHandler must not be called in overview-only mode")
+				},
+			})
+			require.NoError(t, err)
+
+			prefix := strings.TrimRight(tc.basePath, "/")
+			if prefix == "/" {
+				prefix = ""
+			}
+
+			// Обзор и статика доступны и скрывают переходы.
+			ovRec := doWelcomeRequest(t, h, http.MethodGet, prefix+"/")
+			require.Equal(t, http.StatusOK, ovRec.Code)
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(ovRec.Body.String()))
+			require.NoError(t, err)
+			require.Zero(t, doc.Find(`nav[aria-label="Основная навигация"]`).Length())
+			require.Zero(t, doc.Find(`a[href$="/downloads"]`).Length())
+			require.Zero(t, doc.Find(`a[href$="/history"]`).Length())
+
+			if tc.connStatus == environment.ConnectionFailed {
+				require.Contains(t, ovRec.Body.String(), "перезапуск")
+				require.Contains(t, ovRec.Body.String(), "qBittorrent network connection failed")
+			}
+
+			cssRec := doWelcomeRequest(t, h, http.MethodGet, prefix+"/static/bulma.min.css")
+			require.Equal(t, http.StatusOK, cssRec.Code)
+
+			if prefix != "" {
+				redirRec := doWelcomeRequest(t, h, http.MethodGet, prefix)
+				require.Equal(t, http.StatusFound, redirRec.Code)
+			}
+
+			// Неизвестные маршруты по-прежнему 404, POST на / — 405.
+			require.Equal(t, http.StatusNotFound, doWelcomeRequest(t, h, http.MethodGet, prefix+"/unknown").Code)
+			require.Equal(t, http.StatusMethodNotAllowed, doWelcomeRequest(t, h, http.MethodPost, prefix+"/").Code)
+
+			// Все прямые GET/HEAD/POST запросы остальных сценариев получают 503 без вызова сервисов.
+			for _, route := range []struct {
+				method string
+				path   string
+			}{
+				{http.MethodGet, prefix + "/downloads"},
+				{http.MethodHead, prefix + "/downloads?type=anime"},
+				{http.MethodGet, prefix + "/downloads/delete?type=kino&hash=h1"},
+				{http.MethodPost, prefix + "/downloads/delete"},
+				{http.MethodGet, prefix + "/anime/retry?hash=h1"},
+				{http.MethodPost, prefix + "/anime/retry"},
+				{http.MethodGet, prefix + "/analysis?type=serial&hash=h1"},
+				{http.MethodPost, prefix + "/analysis"},
+				{http.MethodGet, prefix + "/analysis/snapshot?type=kino&hash=h1"},
+				{http.MethodPost, prefix + "/analysis/apply"},
+				{http.MethodGet, prefix + "/history"},
+				{http.MethodHead, prefix + "/history?type=anime"},
+				{http.MethodGet, prefix + "/history/serial/uuid-1"},
+				{http.MethodGet, prefix + "/history/serial/uuid-1/report"},
+				{http.MethodGet, prefix + "/history/serial/uuid-1/confirm/forget"},
+				{http.MethodPost, prefix + "/history/serial/uuid-1/confirm/forget"},
+			} {
+				var rec *httptest.ResponseRecorder
+				if route.method == http.MethodPost {
+					rec = doPostForm(t, h, route.path, url.Values{"confirm": {"1"}, "revision": {"rev-1"}})
+				} else {
+					rec = doWelcomeRequest(t, h, route.method, route.path)
+				}
+				require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s %s", route.method, route.path)
+				if route.method == http.MethodHead {
+					require.Empty(t, rec.Body.Bytes(), "%s %s", route.method, route.path)
+				} else {
+					require.Contains(t, rec.Body.String(), "Только Обзор", "%s %s", route.method, route.path)
+					require.Contains(t, rec.Body.String(), `href="`+prefix+`/"`, "%s %s", route.method, route.path)
+					require.Contains(t, rec.Body.String(), "Вернуться к обзору", "%s %s", route.method, route.path)
+					require.NotContains(t, rec.Body.String(), "Вернуться к загрузкам", "%s %s", route.method, route.path)
+				}
+			}
+		})
+	}
+}
+
+func TestDownloadsPageIncludesHistoryNavOnlyWhenHistoryAttached(t *testing.T) {
+	info := sampleWelcomeInfo()
+	svc := &stubDownloadsService{}
+
+	withoutHistory, err := NewHandler("/zamazka", Dependencies{
+		Overview:  info,
+		Downloads: svc,
+	})
+	require.NoError(t, err)
+	recNoHist := doWelcomeRequest(t, withoutHistory, http.MethodGet, "/zamazka/downloads")
+	require.Equal(t, http.StatusOK, recNoHist.Code)
+	docNoHist, err := goquery.NewDocumentFromReader(strings.NewReader(recNoHist.Body.String()))
+	require.NoError(t, err)
+	require.Equal(t, 2, docNoHist.Find(`nav[aria-label="Основная навигация"] a`).Length())
+	require.Zero(t, docNoHist.Find(`nav[aria-label="Основная навигация"] a[href="/zamazka/history"]`).Length())
+
+	withHistory, err := NewHandler("/zamazka", Dependencies{
+		Overview:  info,
+		Downloads: svc,
+		History:   &stubHistoryService{},
+	})
+	require.NoError(t, err)
+	recWithHist := doWelcomeRequest(t, withHistory, http.MethodGet, "/zamazka/downloads")
+	require.Equal(t, http.StatusOK, recWithHist.Code)
+	docWithHist, err := goquery.NewDocumentFromReader(strings.NewReader(recWithHist.Body.String()))
+	require.NoError(t, err)
+	require.Equal(t, 3, docWithHist.Find(`nav[aria-label="Основная навигация"] a`).Length())
+	require.Equal(t, 1, docWithHist.Find(`nav[aria-label="Основная навигация"] a[href="/zamazka/history"]`).Length())
+}

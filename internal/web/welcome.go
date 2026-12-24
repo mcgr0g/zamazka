@@ -118,7 +118,7 @@ func buildWelcomeViewData(basePrefix string, info *environment.Info, showNavigat
 		data.ConnectionBannerClass = dangerBannerClass
 		data.HasConnectionFailure = true
 		data.ConnectionFailure = nonEmptyOr(info.ConnectionFailure, "Причина не указана")
-		data.ConnectionNote = "Действующие настройки доступны для проверки несмотря на ошибку подключения."
+		data.ConnectionNote = "Доступен только «Обзор»; остальные сценарии отключены до перезапуска приложения после восстановления подключения. Действующие настройки доступны для проверки."
 	default:
 		data.ConnectionLabel = "исход неизвестен"
 		data.ConnectionBannerClass = lightTagClass
