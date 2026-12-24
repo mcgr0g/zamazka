@@ -552,3 +552,10 @@ func TestRemuxPlanEpisode_FailureAndCancelCleanUpTmp(t *testing.T) {
 		require.NoError(t, statErr)
 	})
 }
+
+func TestResolveSourcePathNormalizesBackslashes(t *testing.T) {
+	t.Parallel()
+
+	got := resolveSourcePath(filepath.Join("tmp", "raw"), `Show\RUS Subs\01.ass`)
+	require.Equal(t, filepath.Join("tmp", "raw", "Show", "RUS Subs", "01.ass"), got)
+}

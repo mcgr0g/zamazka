@@ -827,6 +827,14 @@ func TestAnimeAnalysisPost_RecalculateGroupsRolesAndValidation422(t *testing.T) 
 		require.Equal(t, "main", doc.Find(`select[name="ep_0_role_0"] option[selected]`).AttrOr("value", ""))
 		require.Equal(t, "main", doc.Find(`select[name="ep_0_role_1"] option[selected]`).AttrOr("value", ""))
 		require.Equal(t, "extra", doc.Find(`select[name="ep_0_role_2"] option[selected]`).AttrOr("value", ""))
+
+		snapshotHref := doc.Find(`a:contains("Скачать диагностический снимок")`).AttrOr("href", "")
+		require.NotEmpty(t, snapshotHref)
+		snapReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, snapshotHref, nil)
+		snapRec := httptest.NewRecorder()
+		h.ServeHTTP(snapRec, snapReq)
+		require.Equal(t, http.StatusOK, snapRec.Code)
+		require.Contains(t, snapRec.Header().Get("Content-Type"), "application/json")
 	})
 }
 

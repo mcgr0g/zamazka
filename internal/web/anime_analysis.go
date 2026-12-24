@@ -369,11 +369,15 @@ func (h *appHandler) renderAnimeValidationError(w http.ResponseWriter, r *http.R
 		}
 	}
 
+	snapshotReq := reanalyzeReq
+	snapshotReq.VoiceGroups = req.VoiceGroups
+	snapshotReq.SubtitleGroups = req.SubtitleGroups
+
 	data := h.buildAnimeAnalysisViewData(&res, validationMsg)
 	data.HasPlan = false
 	data.PlanJSON = ""
 	data.ManualSubmitted = req.ManualSubmitted
-	data.SnapshotURL = h.animeSnapshotURLForRequest(req)
+	data.SnapshotURL = h.animeSnapshotURLForRequest(&snapshotReq)
 	applyAnimeGroupPreferencesToViewData(data.VoiceGroups, req.VoiceGroups)
 	applyAnimeGroupPreferencesToViewData(data.SubtitleGroups, req.SubtitleGroups)
 	applyAnimeEpisodeSelectionsToViewData(&data, req.EpisodeSelections)

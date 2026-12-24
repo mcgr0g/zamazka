@@ -644,7 +644,7 @@ func assignFlatRenameTargets(candidates []flatRenameCandidate, usedTargets map[s
 		c := &candidates[i]
 		desired := joinRelPath(c.dir, c.fileName)
 		key := strings.ToLower(desired)
-		if strings.EqualFold(c.src, desired) {
+		if c.src == desired {
 			if _, exists := usedTargets[key]; !exists {
 				usedTargets[key] = struct{}{}
 				assigned[i] = c.src

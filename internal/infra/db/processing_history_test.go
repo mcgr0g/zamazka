@@ -208,9 +208,24 @@ func TestRepositoryRemuxStagePublicationAndReset(t *testing.T) {
 	require.Equal(t, stageID, staged.ID)
 	require.Equal(t, "zamazano", staged.Tag)
 
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, row.TorrentHash, domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber:    1,
+		TargetName:       "Anime - S01E01.mkv",
+		TargetFilePath:   "/media/anime/Anime/Season 01/Anime - S01E01.mkv",
+		VideoPath:        "Show/ep01.mkv",
+		BuildFingerprint: "fp-ep1",
+		FileSize:         1024,
+	}))
+
 	key, err := repo.PublishRemuxCompletion(ctx, stageID, domain.RemuxTagAssigned)
 	require.NoError(t, err)
 	require.Equal(t, "anime-1", key.ID)
+
+	var epCount int
+	require.NoError(t, repo.store.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM anime_remux_episodes WHERE torrent_hash = ?`, row.TorrentHash,
+	).Scan(&epCount))
+	require.Zero(t, epCount)
 
 	published, err := repo.GetRemuxFinalization(ctx, row.TorrentHash)
 	require.NoError(t, err)

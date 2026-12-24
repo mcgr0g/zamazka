@@ -3,6 +3,7 @@ package animeprocessing
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -673,6 +674,25 @@ func TestService_MutationGuardLifecycle(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		require.Empty(t, history.publishCalls)
 		require.Empty(t, qbit.getTagCalls())
+	})
+
+	t.Run("canceled context during EnsureTagAndAssign keeps stage unpublished", func(t *testing.T) {
+		t.Parallel()
+
+		stage := &domain.RemuxCompletion{ID: "stage-cancel-tag", TorrentHash: "h-cancel-tag", Tag: "zamazano"}
+		history := &fakeHistoryStore{staged: stage}
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "h-cancel-tag"}},
+			tagErr:    fmt.Errorf("%w: %w", domain.ErrAnimeProcQBittorrentUnavailable, context.Canceled),
+		}
+
+		svc := NewService(ctx, qbit, history, &fakeRemuxRunner{}, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			RemuxTag: "zamazano",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+		_, _, err := svc.finalizeRemuxCompletion(ctx, stage)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, history.publishCalls)
 	})
 
 	t.Run("runRemuxJob records recovery failure when PublishRemuxCompletion fails", func(t *testing.T) {

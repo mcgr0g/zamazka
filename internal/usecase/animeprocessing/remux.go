@@ -1045,6 +1045,12 @@ func (s *Service) resolveAndAssignRemuxTag(ctx context.Context, hash, tag string
 		return "", "", ctxErr
 	}
 	if tagErr := s.torrents.EnsureTagAndAssign(ctx, hash, trimmedTag); tagErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", "", ctxErr
+		}
+		if errors.Is(tagErr, context.Canceled) {
+			return "", "", tagErr
+		}
 		if errors.Is(tagErr, context.DeadlineExceeded) || errors.Is(tagErr, domain.ErrHistoryTorrentOutcomeUnknown) {
 			return domain.RemuxTagUnknown, fmt.Sprintf("warning: assign remux tag %q: %v", trimmedTag, tagErr), nil
 		}
