@@ -1137,11 +1137,15 @@ func TestService_ProcessAnime_FlatRenameDryRun(t *testing.T) {
 	require.Equal(t, filepath.Join(readyDir, "Frieren TV-1"), res.TargetPath)
 	require.Equal(t, "ani-ready", res.TargetCategory)
 
-	// Никаких мутаций qBittorrent, ФС и БД.
+	// Никаких мутаций qBittorrent, ФС и БД (только read-only проверка прошлых артефактов remux).
 	require.Empty(t, qbit.renames)
 	require.Empty(t, qbit.categories)
 	require.Empty(t, qbit.tagCalls)
-	require.Empty(t, history.calls)
+	require.Equal(t, []string{
+		"GetIncompleteRemux:h-frieren",
+		"ListExternalArtifacts:h-frieren",
+		"ListAnimeTargetPathOwners:h-frieren",
+	}, history.calls)
 
 	_, statErr := os.Stat(filepath.Join(readyDir, "Frieren TV-1", "Fonts", ".ignore"))
 	require.ErrorIs(t, statErr, os.ErrNotExist)
@@ -1265,7 +1269,13 @@ func TestService_ProcessAnime_FlatRenameExecutionAndIgnoreIsolation(t *testing.T
 		require.Equal(t, "h-frieren", restoredPlan.TorrentHash)
 		require.Len(t, restoredPlan.Episodes, 2)
 
-		require.Equal(t, []string{"GetRemuxFinalization:h-frieren", "SaveCompletedFlatRename:h-frieren"}, history.calls)
+		require.Equal(t, []string{
+			"GetRemuxFinalization:h-frieren",
+			"GetIncompleteRemux:h-frieren",
+			"ListExternalArtifacts:h-frieren",
+			"ListAnimeTargetPathOwners:h-frieren",
+			"SaveCompletedFlatRename:h-frieren",
+		}, history.calls)
 		require.Empty(t, history.checkpoint.CompletedEpisodes)
 		require.Equal(t, []string{"h-frieren"}, history.deletedRemuxHash)
 		require.Equal(t, domain.CategoryAnime, history.replacedType)
@@ -3620,5 +3630,203 @@ func TestService_ProcessAnime_RemuxSharedSeasonProtectionAndAssetReuse(t *testin
 			replaced[3].FilePath,
 			replaced[4].FilePath,
 		})
+	})
+}
+
+type fakeScopeCleaner struct {
+	mu     sync.Mutex
+	scopes []domain.HistoryScope
+	err    error
+}
+
+func (f *fakeScopeCleaner) Cleanup(_ context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if scope != nil {
+		cp := *scope
+		cp.Paths = append([]domain.HistoryPath(nil), scope.Paths...)
+		cp.PrivateDirs = append([]string(nil), scope.PrivateDirs...)
+		f.scopes = append(f.scopes, cp)
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	return nil, nil
+}
+
+func (f *fakeScopeCleaner) snapshot() []domain.HistoryScope {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]domain.HistoryScope(nil), f.scopes...)
+}
+
+func TestService_Remux_SupersededArtifactsCleanup(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("warns in DryRun and cleans superseded episode, poster, and extra after remux publication without blocking on cleanup error", func(t *testing.T) {
+		t.Parallel()
+
+		base := t.TempDir()
+		rawDir := filepath.Join(base, "ani-raw")
+		readyDir := filepath.Join(base, "ani-ready")
+		writeTestFile(t, filepath.Join(rawDir, "Frieren TV-1", "Frieren S1 ep.01.mkv"), 2000)
+
+		oldDir := filepath.Join(readyDir, "Old Title", "Season 01")
+		oldEp1 := filepath.Join(oldDir, "Old Title - S01E01.mkv")
+		oldEp2 := filepath.Join(oldDir, "Old Title - S01E02.mkv")
+		oldPoster := filepath.Join(oldDir, "poster.jpg")
+		oldExtra := filepath.Join(oldDir, "extras", "NCOP.mkv")
+		foreignShared := filepath.Join(oldDir, "Old Title - S01E99.mkv")
+		for _, p := range []string{oldEp1, oldEp2, oldPoster, oldExtra, foreignShared} {
+			writeTestFile(t, p, 512)
+		}
+
+		plan := domain.AnimeEnrichmentPlan{
+			TorrentHash:            "h-remux-sup",
+			Title:                  "New Title",
+			SeasonCode:             "S02",
+			DefaultStrategy:        domain.StrategyRemux,
+			SelectedStrategy:       domain.StrategyRemux,
+			SelectedVoiceGroups:    []string{"anilibria"},
+			SelectedSubtitleGroups: []string{"Cafesubs"},
+			Episodes: []domain.AnimeEpisodePlan{
+				{
+					EpisodeNumber:   1,
+					EpisodeCode:     "E01",
+					VideoSourcePath: "Frieren TV-1/Frieren S1 ep.01.mkv",
+					RemuxTargetName: "New Title - S02E01.mkv",
+				},
+			},
+		}
+
+		history := &fakeHistoryStore{
+			checkpoint: &domain.AnimeRemuxCheckpoint{
+				TorrentHash:      "h-remux-sup",
+				ProcessingStatus: domain.StatusFailed,
+				TargetPath:       oldDir,
+				CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
+					{EpisodeNumber: 1, TargetName: "Old Title - S01E01.mkv", TargetFilePath: oldEp1, FileSize: 512},
+					{EpisodeNumber: 2, TargetName: "Old Title - S01E02.mkv", TargetFilePath: oldEp2, FileSize: 512},
+				},
+			},
+			artifactsByHash: map[string][]domain.ExternalArtifact{
+				"h-remux-sup": {
+					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxPoster, FilePath: oldPoster, Identity: domain.FileIdentity{Size: 512}},
+					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxExtra, FilePath: oldExtra, Identity: domain.FileIdentity{Size: 512}},
+					{ContentType: domain.CategoryAnime, TorrentHash: "h-remux-sup", Kind: domain.ArtifactRemuxEpisode, FilePath: foreignShared, Identity: domain.FileIdentity{Size: 512}},
+				},
+			},
+			foreignOwners: map[string]string{
+				foreignShared: "h-other",
+			},
+		}
+		qbit := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-remux-sup", Category: "ani-raw", SavePath: rawDir, State: "uploading"}},
+			categorySavePath: map[string]string{"ani-ready": readyDir},
+		}
+		runner := &fakeRemuxRunner{
+			remuxFn: func(_ context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+				finalPath := filepath.Join(in.TargetDir, in.TargetName)
+				writeTestFile(t, finalPath, 1024)
+				return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 1024}, nil
+			},
+		}
+		cleaner := &fakeScopeCleaner{err: errors.New("cleanup permission error")}
+		svc := NewService(ctx, qbit, history, runner, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
+		svc.SetScopeCleaner(cleaner)
+
+		dryRes, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux, DryRun: true})
+		require.NoError(t, err)
+		require.NotEmpty(t, dryRes.Warnings)
+		joinedWarn := strings.Join(dryRes.Warnings, "\n")
+		require.Contains(t, joinedWarn, "Old Title - S01E01.mkv")
+		require.Contains(t, joinedWarn, "Old Title - S01E02.mkv")
+		require.Contains(t, joinedWarn, "poster.jpg")
+		require.Contains(t, joinedWarn, "NCOP.mkv")
+		require.NotContains(t, joinedWarn, "Old Title - S01E99.mkv")
+		require.Empty(t, cleaner.snapshot())
+
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateStarted, res.State)
+		svc.Wait()
+
+		// Even with cleanup error, remux still publishes completed status!
+		require.NotEmpty(t, history.publishCalls)
+		cleanedScopes := cleaner.snapshot()
+		require.Len(t, cleanedScopes, 1)
+		require.Equal(t, readyDir, cleanedScopes[0].Root)
+		var cleanedPaths []string
+		for _, p := range cleanedScopes[0].Paths {
+			cleanedPaths = append(cleanedPaths, p.Path)
+			require.False(t, p.Identity.IsZero())
+		}
+		require.ElementsMatch(t, []string{oldEp1, oldEp2, oldPoster, oldExtra}, cleanedPaths)
+	})
+
+	t.Run("warns in DryRun and cleans superseded remux files when switching to flat_rename", func(t *testing.T) {
+		t.Parallel()
+
+		base := t.TempDir()
+		rawDir := filepath.Join(base, "ani-raw")
+		readyDir := filepath.Join(base, "ani-ready")
+		writeTestFile(t, filepath.Join(rawDir, "Frieren TV-1", "Frieren S1 ep.01.mkv"), 2000)
+
+		oldDir := filepath.Join(readyDir, "Frieren", "Season 01")
+		oldEp1 := filepath.Join(oldDir, "Frieren - S01E01.mkv")
+		writeTestFile(t, oldEp1, 512)
+
+		plan := domain.AnimeEnrichmentPlan{
+			TorrentHash:      "h-flat-sup",
+			Title:            "Frieren",
+			SeasonCode:       "S01",
+			DefaultStrategy:  domain.StrategyFlatRename,
+			SelectedStrategy: domain.StrategyFlatRename,
+			Episodes: []domain.AnimeEpisodePlan{
+				{
+					EpisodeNumber:   1,
+					EpisodeCode:     "E01",
+					VideoSourcePath: "Frieren TV-1/Frieren S1 ep.01.mkv",
+					FlatVideoTarget: "Frieren - S01E01.mkv",
+				},
+			},
+		}
+		history := &fakeHistoryStore{
+			checkpoint: &domain.AnimeRemuxCheckpoint{
+				TorrentHash:      "h-flat-sup",
+				ProcessingStatus: domain.StatusFailed,
+				TargetPath:       oldDir,
+				CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
+					{EpisodeNumber: 1, TargetName: "Frieren - S01E01.mkv", TargetFilePath: oldEp1, FileSize: 512},
+				},
+			},
+		}
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "h-flat-sup", Category: "ani-raw", SavePath: rawDir, State: "uploading"}},
+		}
+		cleaner := &fakeScopeCleaner{}
+		svc := NewService(ctx, qbit, history, &fakeRemuxRunner{}, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
+		svc.SetScopeCleaner(cleaner)
+
+		dryRes, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyFlatRename, DryRun: true})
+		require.NoError(t, err)
+		require.Contains(t, strings.Join(dryRes.Warnings, "\n"), "Frieren - S01E01.mkv")
+		require.Empty(t, cleaner.snapshot())
+
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyFlatRename})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateCompleted, res.State)
+		scopes := cleaner.snapshot()
+		require.Len(t, scopes, 1)
+		require.Len(t, scopes[0].Paths, 1)
+		require.Equal(t, oldEp1, scopes[0].Paths[0].Path)
 	})
 }

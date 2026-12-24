@@ -72,6 +72,11 @@ type ScopeCapturer interface {
 	Capture(ctx context.Context, scope *domain.HistoryScope) (domain.HistoryPathEvidenceSet, error)
 }
 
+// ScopeCleaner безопасно удаляет подтверждённо принадлежащие загрузке замещённые внешние файлы и пустые частные каталоги.
+type ScopeCleaner interface {
+	Cleanup(ctx context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error)
+}
+
 // RemuxEpisodeInput задаёт параметры сборки одного эпизода через внешнюю утилиту переупаковки.
 type RemuxEpisodeInput struct {
 	SourceDir  string

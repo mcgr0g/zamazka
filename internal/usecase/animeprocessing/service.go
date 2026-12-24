@@ -33,6 +33,7 @@ type Service struct {
 	checker          RemuxArtifactChecker
 	disk             DiskSpaceChecker
 	capturer         ScopeCapturer
+	cleaner          ScopeCleaner
 	stageChecker     RemuxStageChecker
 	guard            MutationGuard
 	opts             Options
@@ -92,6 +93,11 @@ func NewService(
 // SetScopeCapturer подключает адаптер фиксации идентичности созданных внешних файлов.
 func (s *Service) SetScopeCapturer(capturer ScopeCapturer) {
 	s.capturer = capturer
+}
+
+// SetScopeCleaner подключает адаптер безопасного удаления замещённых внешних артефактов.
+func (s *Service) SetScopeCleaner(cleaner ScopeCleaner) {
+	s.cleaner = cleaner
 }
 
 // SetRemuxStageChecker подключает проверку подготовленных артефактов переупаковки перед публикацией.

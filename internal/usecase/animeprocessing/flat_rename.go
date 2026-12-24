@@ -47,9 +47,12 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 		return domain.AnimeProcessResult{}, err
 	}
 
+	hash := strings.TrimSpace(req.Plan.TorrentHash)
+	supersededNames, supersededScopes := s.loadFlatSupersededRemux(ctx, hash)
+
 	targetDisplayPath := filepath.Join(finalSavePath, filepath.FromSlash(commonRoot))
 	result := domain.AnimeProcessResult{
-		TorrentHash:        strings.TrimSpace(req.Plan.TorrentHash),
+		TorrentHash:        hash,
 		Title:              req.Plan.Title,
 		SeasonCode:         req.Plan.SeasonCode,
 		Strategy:           domain.StrategyFlatRename,
@@ -60,13 +63,15 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 		BuildEpisodesCount: len(req.Plan.Episodes),
 		Operations:         ops,
 	}
+	if warn := formatSupersededArtifactsWarning(supersededNames); warn != "" {
+		result.Warnings = append(result.Warnings, warn)
+	}
 
 	if req.DryRun {
 		result.State = domain.AnimeProcessStateDryRun
 		return result, nil
 	}
 
-	hash := result.TorrentHash
 	executedSteps, err := s.applyFlatRenameChanges(ctx, hash, dl, finalSavePath, ops, ignorePaths)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
@@ -76,10 +81,29 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
+	if cleanupWarn := s.cleanupSupersededScopes(ctx, hash, supersededScopes); cleanupWarn != "" {
+		result.Warnings = append(result.Warnings, cleanupWarn)
+	}
 
 	result.State = domain.AnimeProcessStateCompleted
 	result.HistoryID = historyKey.ID
 	return result, nil
+}
+
+func (s *Service) loadFlatSupersededRemux(ctx context.Context, hash string) ([]string, []domain.HistoryScope) {
+	if s.history == nil || hash == "" {
+		return nil, nil
+	}
+	checkpoint, err := s.history.GetIncompleteRemux(ctx, hash)
+	if err != nil {
+		s.log.WarnContext(ctx, "failed to check incomplete remux before flat rename", "hash", hash, "error", err)
+	}
+	ownCtx, ownErr := s.loadRemuxOwnershipContext(ctx, hash, checkpoint)
+	if ownErr != nil {
+		s.log.WarnContext(ctx, "failed to check remux external artifacts before flat rename", "hash", hash, "error", ownErr)
+		return nil, nil
+	}
+	return s.collectSupersededRemuxArtifacts(hash, checkpoint, ownCtx.ownRemuxArts, ownCtx.foreignByKey, nil)
 }
 
 func (s *Service) resolveFlatFinalSavePath(ctx context.Context, dl *TorrentDownload) (string, error) {

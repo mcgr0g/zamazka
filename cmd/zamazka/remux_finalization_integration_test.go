@@ -17,6 +17,7 @@ import (
 	"zamazka/internal/infra/db"
 	"zamazka/internal/infra/historyfs"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
+	"zamazka/internal/infra/remuxer"
 	"zamazka/internal/usecase/animeprocessing"
 	"zamazka/internal/usecase/applyprocessing"
 	"zamazka/internal/usecase/downloads"
@@ -560,4 +561,145 @@ func TestDeleteRemuxOnlyTagCaseMismatchAvoidsDownloadsLimbo(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, after, 1)
 	require.Equal(t, hash, after[0].Hash)
+}
+
+func TestRemuxSupersededCleanupIntegration_WithHistoryFSAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	rawDir := t.TempDir()
+	readyDir := t.TempDir()
+	silent := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	store, err := db.New(dataDir, silent)
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	repo := db.NewRepository(store, silent)
+	cleaner := historyfs.New()
+	mkvChecker := remuxer.NewMKVChecker()
+	guard := newTorrentMutationGuard()
+
+	const hash = "h-superseded-recover"
+	oldDir := filepath.Join(readyDir, "Old Anime", "Season 01")
+	require.NoError(t, os.MkdirAll(filepath.Join(oldDir, "extras"), 0o750))
+	oldEp1 := filepath.Join(oldDir, "Old Anime - S01E01.mkv")
+	oldExtra := filepath.Join(oldDir, "extras", "NCOP.mkv")
+	require.NoError(t, os.WriteFile(oldEp1, append([]byte{0x1A, 0x45, 0xDF, 0xA3}, []byte("old-ep1")...), 0o600))
+	require.NoError(t, os.WriteFile(oldExtra, []byte("old-extra"), 0o600))
+
+	newDir := filepath.Join(readyDir, "New Anime", "Season 01")
+	require.NoError(t, os.MkdirAll(newDir, 0o750))
+	newEp1 := filepath.Join(newDir, "New Anime - S01E01.mkv")
+	require.NoError(t, os.WriteFile(newEp1, append([]byte{0x1A, 0x45, 0xDF, 0xA3}, []byte("new-ep1")...), 0o600))
+
+	// Capture old artifacts into DB as previous failed remux.
+	oldScope := domain.HistoryScope{
+		Root:      readyDir,
+		MediaRoot: readyDir,
+		Paths: []domain.HistoryPath{
+			{Path: oldEp1, Kind: domain.ArtifactRemuxEpisode},
+			{Path: oldExtra, Kind: domain.ArtifactRemuxExtra},
+		},
+	}
+	oldEv, err := cleaner.Capture(ctx, &oldScope)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.SaveAnime(ctx, &domain.Anime{
+		ID:               domain.NewUUIDv7(),
+		TorrentHash:      hash,
+		Title:            "Old Anime",
+		Season:           1,
+		Strategy:         string(domain.StrategyRemux),
+		Mode:             string(domain.ModeAuto),
+		ProcessingStatus: string(domain.StatusFailed),
+		SavePath:         rawDir,
+		TargetPath:       oldDir,
+	}))
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, hash, domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber:  1,
+		TargetName:     "Old Anime - S01E01.mkv",
+		TargetFilePath: oldEp1,
+		FileSize:       oldEv.Items[0].Identity.Size,
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: hash,
+		Kind:        domain.ArtifactRemuxEpisode,
+		FilePath:    oldEp1,
+		Identity:    oldEv.Items[0].Identity,
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime,
+		TorrentHash: hash,
+		Kind:        domain.ArtifactRemuxExtra,
+		FilePath:    oldExtra,
+		Identity:    oldEv.Items[1].Identity,
+	}))
+
+	// Stage a new completion with SupersededScopes referencing old files, then recover it on startup.
+	newScope := domain.HistoryScope{
+		Root:        readyDir,
+		MediaRoot:   readyDir,
+		PrivateDirs: []string{filepath.Join(readyDir, "New Anime"), newDir},
+		Paths:       []domain.HistoryPath{{Path: newEp1, Kind: domain.ArtifactRemuxEpisode}},
+	}
+	newEv, err := cleaner.Capture(ctx, &newScope)
+	require.NoError(t, err)
+	newScope.Paths = nil
+
+	supersededScope := domain.HistoryScope{
+		Root:        readyDir,
+		MediaRoot:   readyDir,
+		PrivateDirs: []string{filepath.Join(readyDir, "Old Anime"), oldDir, filepath.Join(oldDir, "extras")},
+		Paths: []domain.HistoryPath{
+			{Path: oldEp1, Kind: domain.ArtifactRemuxEpisode, Identity: oldEv.Items[0].Identity},
+			{Path: oldExtra, Kind: domain.ArtifactRemuxExtra, Identity: oldEv.Items[1].Identity},
+		},
+	}
+
+	_, err = repo.StageRemuxCompletion(ctx, &domain.RemuxCompletion{
+		ID:          domain.RemuxFinalizationID(domain.NewUUIDv7()),
+		TorrentHash: hash,
+		Tag:         "zamazano",
+		Fact: domain.EnrichmentFact{
+			Category:   "ani-raw",
+			Tag:        "zamazano",
+			TargetPath: newDir,
+			Summary: domain.HistorySummaryData{
+				Title:    "New Anime",
+				Subtitle: "S01",
+				Strategy: domain.StrategyRemux,
+				RemuxTag: "zamazano",
+			},
+			Files: []domain.HistoryFactFile{{
+				Kind:     domain.ArtifactRemuxEpisode,
+				Path:     newEp1,
+				Identity: newEv.Items[0].Identity,
+			}},
+			Scopes: []domain.HistoryScope{newScope},
+		},
+		SupersededScopes: []domain.HistoryScope{supersededScope},
+	})
+	require.NoError(t, err)
+
+	qb := &integrationQBClient{
+		downloads: []animeprocessing.TorrentDownload{{Hash: hash, Name: "Anime", Category: "ani-raw"}},
+	}
+	svc := animeprocessing.NewService(ctx, qb, repo, &integrationRemuxRunner{}, mkvChecker, integrationDiskChecker{}, animeprocessing.Options{
+		EnrichedCategory: "ani-ready",
+		RemuxTag:         "zamazano",
+	}, silent)
+	svc.SetScopeCapturer(cleaner)
+	svc.SetScopeCleaner(cleaner)
+	svc.SetRemuxStageChecker(newRemuxStageCheckerAdapter(cleaner, mkvChecker))
+	svc.SetMutationGuard(guard)
+
+	recovered, err := svc.RecoverRemuxFinalizations(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, recovered)
+
+	// Old files and emptied old dirs are removed; new file remains intact.
+	require.NoFileExists(t, oldEp1)
+	require.NoFileExists(t, oldExtra)
+	require.NoDirExists(t, filepath.Join(readyDir, "Old Anime"))
+	require.FileExists(t, newEp1)
 }

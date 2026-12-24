@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1816,4 +1818,85 @@ func TestAnalyzeAnime_FiltersExtraTracksByDisabledGroups(t *testing.T) {
 	require.Equal(t, domain.AnimeFileRoleSkip, roleByPath["Frieren TV-1/RUS Sound/[SHIZA]/NCOP.mka"])
 	require.Equal(t, domain.AnimeFileRoleSkip, roleByPath["Frieren TV-1/RUS Subs/[SubsB]/NCED.ass"])
 	require.Equal(t, domain.AnimeFileRoleExtra, roleByPath["Frieren TV-1/RUS Sound/[AniLibria]/NCOP.mka"])
+}
+
+func TestAnalyzeAnime_WarnsOnSupersededCompletedMKVs(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	mediaRoot := t.TempDir()
+	oldDir := filepath.Join(mediaRoot, "Frieren", "Season 01")
+	require.NoError(t, os.MkdirAll(oldDir, 0o750))
+	oldEP1 := filepath.Join(oldDir, "Frieren - S01E01.mkv")
+	oldEP2 := filepath.Join(oldDir, "Frieren - S01E02.mkv")
+	require.NoError(t, os.WriteFile(oldEP1, []byte("mkv-1"), 0o600))
+	require.NoError(t, os.WriteFile(oldEP2, []byte("mkv-2"), 0o600))
+
+	reader := &fakeTorrentReader{
+		download: TorrentDownload{
+			Hash:     "h-superseded",
+			Name:     "Frieren TV-1",
+			Category: "ani-raw",
+			Progress: 1,
+		},
+		files: []TorrentFile{
+			{Name: "Frieren TV-1/Frieren S1 ep.01.mkv", Size: 5000},
+			{Name: "Frieren TV-1/Frieren S1 ep.01 alt.mkv", Size: 4000},
+			{Name: "Frieren TV-1/Frieren S1 ep.02.mkv", Size: 5000},
+		},
+		categorySavePath: map[string]string{"ani-ready": mediaRoot},
+	}
+	history := &fakeHistoryReader{
+		checkpoint: &domain.AnimeRemuxCheckpoint{
+			TorrentHash:      "h-superseded",
+			ProcessingStatus: domain.StatusFailed,
+			TargetPath:       oldDir,
+			CompletedEpisodes: []domain.AnimeCompletedEpisodeRecord{
+				{EpisodeNumber: 1, TargetName: "Frieren - S01E01.mkv", TargetFilePath: oldEP1, FileSize: 5},
+				{EpisodeNumber: 2, TargetName: "Frieren - S01E02.mkv", TargetFilePath: oldEP2, FileSize: 5},
+			},
+		},
+	}
+	checker := &fakeArtifactChecker{
+		statuses: map[string]domain.RemuxFileStatus{
+			oldEP1: domain.RemuxFileIntact,
+			oldEP2: domain.RemuxFileIntact,
+		},
+	}
+	svc := NewService(reader, history, checker, testAnimeParser(), Options{
+		DefaultStrategy:  domain.StrategyRemux,
+		EnrichedCategory: "ani-ready",
+	}, nil)
+
+	// 1. При исключении эпизода (skip) предупреждает о прежнем MKV, не входящем в план.
+	skippedRes, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+		TorrentHash: "h-superseded",
+		EpisodeSelections: []domain.AnimeEpisodeSelection{
+			{
+				EpisodeNumber: 1,
+				Videos: []domain.AnimeVideoSelection{
+					{Path: "Frieren TV-1/Frieren S1 ep.01.mkv", Role: domain.AnimeVideoRoleSkip},
+					{Path: "Frieren TV-1/Frieren S1 ep.01 alt.mkv", Role: domain.AnimeVideoRoleSkip},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, skippedRes.Plan)
+	require.Contains(t, strings.Join(skippedRes.Warnings, "\n"), "Frieren - S01E01.mkv")
+	require.NotContains(t, strings.Join(skippedRes.Warnings, "\n"), "Frieren - S01E02.mkv")
+
+	// 2. При смене названия предупреждает об обоих прежних MKV.
+	renamedRes, err := svc.AnalyzeAnime(ctx, domain.AnimeAnalysisRequest{
+		TorrentHash:     "h-superseded",
+		ManualSubmitted: true,
+		Pattern:         "%* S%s ep.%e%*",
+		Title:           "Sousou no Frieren",
+		Season:          "1",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, renamedRes.Plan)
+	joined := strings.Join(renamedRes.Warnings, "\n")
+	require.Contains(t, joined, "Frieren - S01E01.mkv")
+	require.Contains(t, joined, "Frieren - S01E02.mkv")
 }

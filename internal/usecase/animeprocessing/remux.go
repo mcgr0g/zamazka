@@ -44,12 +44,13 @@ type remuxAssetPlan struct {
 }
 
 type remuxBuildPlan struct {
-	episodes    []remuxPlannedEpisode
-	poster      *remuxAssetPlan
-	extras      []remuxAssetPlan
-	ops         []domain.AnimePlannedFileOp
-	reusedCount int
-	buildCount  int
+	episodes         []remuxPlannedEpisode
+	poster           *remuxAssetPlan
+	extras           []remuxAssetPlan
+	ops              []domain.AnimePlannedFileOp
+	reusedCount      int
+	buildCount       int
+	supersededScopes []domain.HistoryScope
 }
 
 type remuxJob struct {
@@ -66,6 +67,7 @@ type remuxJob struct {
 	poster            *remuxAssetPlan
 	skippedPosterPath string
 	extras            []remuxAssetPlan
+	supersededScopes  []domain.HistoryScope
 }
 
 func (s *Service) startRemux(
@@ -439,6 +441,7 @@ type remuxOwnershipContext struct {
 	ownEpKeys      map[string]struct{}
 	ownPosterByKey map[string]domain.ExternalArtifact
 	ownExtraByKey  map[string]domain.ExternalArtifact
+	ownRemuxArts   []domain.ExternalArtifact
 	foreignByKey   map[string]string
 }
 
@@ -462,10 +465,20 @@ func (s *Service) prepareRemuxOwnershipAndAssets(
 	if err != nil {
 		return nil, err
 	}
-	if posterWarning == "" {
-		return nil, nil
+
+	supersededNames, supersededScopes := s.collectSupersededRemuxArtifacts(
+		hash, checkpoint, ownCtx.ownRemuxArts, ownCtx.foreignByKey, buildRemuxKeepKeys(built),
+	)
+	built.supersededScopes = supersededScopes
+
+	var warnings []string
+	if posterWarning != "" {
+		warnings = append(warnings, posterWarning)
 	}
-	return []string{posterWarning}, nil
+	if warn := formatSupersededArtifactsWarning(supersededNames); warn != "" {
+		warnings = append(warnings, warn)
+	}
+	return warnings, nil
 }
 
 func (s *Service) loadRemuxOwnershipContext(
@@ -501,10 +514,13 @@ func (s *Service) loadRemuxOwnershipContext(
 		switch art.Kind {
 		case domain.ArtifactRemuxEpisode:
 			res.ownEpKeys[key] = struct{}{}
+			res.ownRemuxArts = append(res.ownRemuxArts, art)
 		case domain.ArtifactRemuxPoster:
 			res.ownPosterByKey[key] = art
+			res.ownRemuxArts = append(res.ownRemuxArts, art)
 		case domain.ArtifactRemuxExtra:
 			res.ownExtraByKey[key] = art
+			res.ownRemuxArts = append(res.ownRemuxArts, art)
 		}
 	}
 
@@ -860,17 +876,18 @@ func newRemuxJob(
 	built *remuxBuildPlan,
 ) *remuxJob {
 	job := &remuxJob{
-		hash:           hash,
-		title:          plan.Title,
-		seasonCode:     plan.SeasonCode,
-		sourceCategory: sourceCategory,
-		sourceDir:      sourceDir,
-		mediaRoot:      mediaRoot,
-		targetDir:      targetDir,
-		remuxTag:       remuxTag,
-		episodes:       append([]remuxPlannedEpisode(nil), built.episodes...),
-		fontFiles:      append([]string(nil), plan.FontFiles...),
-		extras:         append([]remuxAssetPlan(nil), built.extras...),
+		hash:             hash,
+		title:            plan.Title,
+		seasonCode:       plan.SeasonCode,
+		sourceCategory:   sourceCategory,
+		sourceDir:        sourceDir,
+		mediaRoot:        mediaRoot,
+		targetDir:        targetDir,
+		remuxTag:         remuxTag,
+		episodes:         append([]remuxPlannedEpisode(nil), built.episodes...),
+		fontFiles:        append([]string(nil), plan.FontFiles...),
+		extras:           append([]remuxAssetPlan(nil), built.extras...),
+		supersededScopes: append([]domain.HistoryScope(nil), built.supersededScopes...),
 	}
 	if built.poster != nil {
 		if built.poster.SkipCopy {
@@ -977,6 +994,9 @@ func (s *Service) executeRemuxEpisodes(ctx context.Context, tempSubDir string, j
 			Kind:        domain.ArtifactRemuxEpisode,
 			FilePath:    finalPath,
 			SourcePath:  ep.Plan.VideoSourcePath,
+		}
+		if info, statErr := os.Lstat(finalPath); statErr == nil {
+			art.Identity = fileIdentityFromInfo(info)
 		}
 		if err := s.history.UpsertExternalArtifact(ctx, art); err != nil {
 			return nil, fmt.Errorf("save remux episode %d artifact: %w", ep.Plan.EpisodeNumber, err)
@@ -1113,10 +1133,11 @@ func (s *Service) stageRemuxCompletion(
 
 	fact := buildRemuxEnrichmentFact(job, factFiles, scopes)
 	completion := &domain.RemuxCompletion{
-		ID:          domain.RemuxFinalizationID(newUUIDv7()),
-		TorrentHash: job.hash,
-		Tag:         job.remuxTag,
-		Fact:        fact,
+		ID:               domain.RemuxFinalizationID(newUUIDv7()),
+		TorrentHash:      job.hash,
+		Tag:              job.remuxTag,
+		Fact:             fact,
+		SupersededScopes: append([]domain.HistoryScope(nil), job.supersededScopes...),
 	}
 
 	statusCtx, statusCancel := context.WithTimeout(context.WithoutCancel(ctx), statusUpdateTimeout)
@@ -1328,6 +1349,9 @@ func (s *Service) finalizeRemuxCompletion(
 			"hash", completion.TorrentHash, "stage_id", completion.ID, "tag_outcome", tagOutcome, "error", pubErr)
 		return domain.HistoryKey{}, warn, fmt.Errorf("publish remux completion: %w", pubErr)
 	}
+
+	cleanupWarn := s.cleanupSupersededScopes(statusCtx, completion.TorrentHash, completion.SupersededScopes)
+	warn = joinNonEmptyWarnings(warn, cleanupWarn)
 
 	if warn != "" {
 		s.log.WarnContext(statusCtx, "remux published with qbittorrent tag warning",
@@ -1558,6 +1582,236 @@ func copyFileAtomic(ctx context.Context, srcPath, dstPath string) error {
 
 	cleanupTmp = false
 	return nil
+}
+
+type supersededCandidate struct {
+	kind     domain.ExternalArtifactKind
+	path     string
+	identity domain.FileIdentity
+}
+
+func buildRemuxKeepKeys(built *remuxBuildPlan) map[string]struct{} {
+	keep := make(map[string]struct{}, len(built.episodes)+len(built.extras)+1)
+	for i := range built.episodes {
+		keep[normalizeTargetPathKey(built.episodes[i].TargetFilePath)] = struct{}{}
+	}
+	if built.poster != nil && !built.poster.SkipCopy {
+		keep[normalizeTargetPathKey(built.poster.targetAbs)] = struct{}{}
+	}
+	for i := range built.extras {
+		keep[normalizeTargetPathKey(built.extras[i].targetAbs)] = struct{}{}
+	}
+	return keep
+}
+
+func (s *Service) collectSupersededRemuxArtifacts(
+	hash string,
+	checkpoint *domain.AnimeRemuxCheckpoint,
+	ownRemuxArts []domain.ExternalArtifact,
+	foreignByKey map[string]string,
+	keepKeys map[string]struct{},
+) (supersededNames []string, scopes []domain.HistoryScope) {
+	candidates := collectRemuxArtifactCandidates(checkpoint, ownRemuxArts)
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	keys := make([]string, 0, len(candidates))
+	for k := range candidates {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	scopesByRoot := make(map[string]*domain.HistoryScope)
+	privateDirsByRoot := make(map[string]map[string]struct{})
+	for _, key := range keys {
+		cand := candidates[key]
+		if _, kept := keepKeys[key]; kept {
+			continue
+		}
+		if foreignByKey[key] != "" || s.reservedOwner(cand.path, hash) != "" {
+			continue
+		}
+		if _, err := os.Lstat(cand.path); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+
+		root, seasonDir, hasExtras, ok := inferRemuxScopeRoot(cand.path, cand.kind)
+		if !ok {
+			continue
+		}
+		scope := scopesByRoot[root]
+		if scope == nil {
+			scope = &domain.HistoryScope{
+				Root:      root,
+				MediaRoot: root,
+			}
+			scopesByRoot[root] = scope
+			privateDirsByRoot[root] = make(map[string]struct{})
+		}
+		scope.Paths = append(scope.Paths, domain.HistoryPath{
+			Path:     cand.path,
+			Kind:     cand.kind,
+			Identity: cand.identity,
+		})
+		for _, dir := range collectRemuxPrivateDirs(root, seasonDir, hasExtras) {
+			privateDirsByRoot[root][dir] = struct{}{}
+		}
+		supersededNames = append(supersededNames, filepath.Base(cand.path))
+	}
+
+	if len(scopesByRoot) == 0 {
+		return nil, nil
+	}
+	roots := make([]string, 0, len(scopesByRoot))
+	for root := range scopesByRoot {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+
+	scopes = make([]domain.HistoryScope, 0, len(roots))
+	for _, root := range roots {
+		scope := scopesByRoot[root]
+		dirs := make([]string, 0, len(privateDirsByRoot[root]))
+		for dir := range privateDirsByRoot[root] {
+			dirs = append(dirs, dir)
+		}
+		sort.Strings(dirs)
+		scope.PrivateDirs = dirs
+		scopes = append(scopes, *scope)
+	}
+	return supersededNames, scopes
+}
+
+func collectRemuxArtifactCandidates(
+	checkpoint *domain.AnimeRemuxCheckpoint,
+	ownRemuxArts []domain.ExternalArtifact,
+) map[string]supersededCandidate {
+	out := make(map[string]supersededCandidate)
+	addOwnRemuxArtifactCandidates(out, ownRemuxArts)
+	addCheckpointEpisodeCandidates(out, checkpoint)
+	return out
+}
+
+func addOwnRemuxArtifactCandidates(out map[string]supersededCandidate, ownRemuxArts []domain.ExternalArtifact) {
+	for i := range ownRemuxArts {
+		art := &ownRemuxArts[i]
+		if !isRemuxArtifactKind(art.Kind) {
+			continue
+		}
+		clean := filepath.Clean(strings.TrimSpace(art.FilePath))
+		if clean == "" || clean == "." {
+			continue
+		}
+		out[normalizeTargetPathKey(clean)] = supersededCandidate{
+			kind:     art.Kind,
+			path:     clean,
+			identity: art.Identity,
+		}
+	}
+}
+
+func isRemuxArtifactKind(kind domain.ExternalArtifactKind) bool {
+	return kind == domain.ArtifactRemuxEpisode || kind == domain.ArtifactRemuxPoster || kind == domain.ArtifactRemuxExtra
+}
+
+func addCheckpointEpisodeCandidates(out map[string]supersededCandidate, checkpoint *domain.AnimeRemuxCheckpoint) {
+	if checkpoint == nil {
+		return
+	}
+	for i := range checkpoint.CompletedEpisodes {
+		rec := &checkpoint.CompletedEpisodes[i]
+		p := resolveCheckpointEpisodePath(checkpoint, rec)
+		if p == "" {
+			continue
+		}
+		key := normalizeTargetPathKey(p)
+		existing, exists := out[key]
+		if !exists {
+			out[key] = supersededCandidate{
+				kind:     domain.ArtifactRemuxEpisode,
+				path:     p,
+				identity: fileSizeIdentity(rec.FileSize),
+			}
+			continue
+		}
+		if existing.identity.IsZero() && rec.FileSize > 0 {
+			existing.identity = fileSizeIdentity(rec.FileSize)
+			out[key] = existing
+		}
+	}
+}
+
+func resolveCheckpointEpisodePath(checkpoint *domain.AnimeRemuxCheckpoint, rec *domain.AnimeCompletedEpisodeRecord) string {
+	p := strings.TrimSpace(rec.TargetFilePath)
+	if p == "" && strings.TrimSpace(checkpoint.TargetPath) != "" && strings.TrimSpace(rec.TargetName) != "" {
+		p = filepath.Join(checkpoint.TargetPath, rec.TargetName)
+	}
+	if p == "" {
+		return ""
+	}
+	return filepath.Clean(p)
+}
+
+func fileSizeIdentity(size int64) domain.FileIdentity {
+	if size <= 0 {
+		return domain.FileIdentity{}
+	}
+	return domain.FileIdentity{Size: size}
+}
+
+func inferRemuxScopeRoot(filePath string, kind domain.ExternalArtifactKind) (root, seasonDir string, hasExtras, ok bool) {
+	cleanPath := filepath.Clean(filePath)
+	if kind == domain.ArtifactRemuxExtra {
+		extrasDir := filepath.Dir(cleanPath)
+		seasonDir = filepath.Dir(extrasDir)
+		hasExtras = true
+	} else {
+		seasonDir = filepath.Dir(cleanPath)
+	}
+	titleDir := filepath.Dir(seasonDir)
+	root = filepath.Dir(titleDir)
+	if root == "" || root == "." || titleDir == root || seasonDir == titleDir {
+		return "", "", false, false
+	}
+	return root, seasonDir, hasExtras, true
+}
+
+func formatSupersededArtifactsWarning(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"Прежние файлы прошлой незавершённой переупаковки (%s) не входят в текущий план и будут удалены после успешного завершения новой обработки.",
+		strings.Join(names, ", "),
+	)
+}
+
+func (s *Service) cleanupSupersededScopes(ctx context.Context, hash string, scopes []domain.HistoryScope) string {
+	if len(scopes) == 0 || s.cleaner == nil {
+		return ""
+	}
+	var errs []string
+	for i := range scopes {
+		if _, err := s.cleaner.Cleanup(ctx, &scopes[i]); err != nil {
+			s.log.WarnContext(ctx, "failed to clean superseded remux artifacts", "hash", hash, "root", scopes[i].Root, "error", err)
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("warning: failed to clean superseded remux artifacts: %s", strings.Join(errs, "; "))
+}
+
+func joinNonEmptyWarnings(parts ...string) string {
+	var nonEmpty []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			nonEmpty = append(nonEmpty, p)
+		}
+	}
+	return strings.Join(nonEmpty, "; ")
 }
 
 func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) error {

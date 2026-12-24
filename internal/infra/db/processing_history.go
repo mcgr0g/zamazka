@@ -696,9 +696,10 @@ func findRemuxStage(
 
 // remuxFinalizationStage хранится в anime.remux_finalization_json до публикации.
 type remuxFinalizationStage struct {
-	ID   domain.RemuxFinalizationID `json:"id"`
-	Tag  string                     `json:"tag,omitempty"`
-	Fact domain.EnrichmentFact      `json:"fact"`
+	ID               domain.RemuxFinalizationID `json:"id"`
+	Tag              string                     `json:"tag,omitempty"`
+	Fact             domain.EnrichmentFact      `json:"fact"`
+	SupersededScopes []domain.HistoryScope      `json:"superseded_scopes,omitempty"`
 }
 
 func parseRemuxStage(raw string) (remuxFinalizationStage, error) {
@@ -733,7 +734,13 @@ func (r *Repository) GetRemuxFinalization(ctx context.Context, hash string) (*do
 	if err != nil {
 		return nil, err
 	}
-	return &domain.RemuxCompletion{ID: stage.ID, TorrentHash: hash, Tag: stage.Tag, Fact: stage.Fact}, nil
+	return &domain.RemuxCompletion{
+		ID:               stage.ID,
+		TorrentHash:      hash,
+		Tag:              stage.Tag,
+		Fact:             stage.Fact,
+		SupersededScopes: stage.SupersededScopes,
+	}, nil
 }
 
 // ListRemuxFinalizations возвращает все подготовленные стадии финализации.
@@ -759,7 +766,11 @@ func (r *Repository) ListRemuxFinalizations(ctx context.Context) ([]domain.Remux
 			return nil, err
 		}
 		stages = append(stages, domain.RemuxCompletion{
-			ID: stage.ID, TorrentHash: hash, Tag: stage.Tag, Fact: stage.Fact,
+			ID:               stage.ID,
+			TorrentHash:      hash,
+			Tag:              stage.Tag,
+			Fact:             stage.Fact,
+			SupersededScopes: stage.SupersededScopes,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -780,7 +791,12 @@ func (r *Repository) StageRemuxCompletion(
 	if id.Empty() {
 		id = domain.RemuxFinalizationID(domain.NewUUIDv7())
 	}
-	stage := remuxFinalizationStage{ID: id, Tag: completion.Tag, Fact: completion.Fact}
+	stage := remuxFinalizationStage{
+		ID:               id,
+		Tag:              completion.Tag,
+		Fact:             completion.Fact,
+		SupersededScopes: completion.SupersededScopes,
+	}
 	raw, err := json.Marshal(stage)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal remux stage: %w", err)

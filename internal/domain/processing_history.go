@@ -365,10 +365,11 @@ func (o RemuxTagOutcome) Valid() bool {
 
 // RemuxCompletion описывает подготовленный результат переупаковки до публикации.
 type RemuxCompletion struct {
-	ID          RemuxFinalizationID `json:"id"`
-	TorrentHash string              `json:"torrent_hash"`
-	Tag         string              `json:"tag,omitempty"`
-	Fact        EnrichmentFact      `json:"fact"`
+	ID               RemuxFinalizationID `json:"id"`
+	TorrentHash      string              `json:"torrent_hash"`
+	Tag              string              `json:"tag,omitempty"`
+	Fact             EnrichmentFact      `json:"fact"`
+	SupersededScopes []HistoryScope      `json:"superseded_scopes,omitempty"`
 }
 
 // RemuxResetOutcome описывает типизированный исход сброса подготовленной стадии.

@@ -224,6 +224,7 @@ func run(ctx context.Context) error {
 	)
 	// Wait runs before store.Close() (LIFO defer order) so active remux tasks finish writing status.
 	animeProcessingSvc.SetScopeCapturer(historyCleaner)
+	animeProcessingSvc.SetScopeCleaner(historyCleaner)
 	animeProcessingSvc.SetRemuxStageChecker(newRemuxStageCheckerAdapter(historyCleaner, mkvChecker))
 	animeProcessingSvc.SetMutationGuard(guard)
 	defer waitAnimeProcessing(animeProcessingSvc, animeProcessingShutdownTimeout, appLogger)
