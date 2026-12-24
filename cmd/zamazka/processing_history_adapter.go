@@ -66,7 +66,7 @@ func (a *qbHistoryAdapter) RemoveTag(ctx context.Context, hash, tag string) erro
 		return nil
 	}
 	if err := a.client.RemoveTags(ctx, hash, []string{tag}); err != nil {
-		return fmt.Errorf("%w: %w", domain.ErrHistoryTagRemoveFailed, safeQBHistoryError{err: err})
+		return fmt.Errorf("%w: %w", domain.ErrHistoryTagRemoveFailed, mapQBHistoryDeleteError(err))
 	}
 	return nil
 }

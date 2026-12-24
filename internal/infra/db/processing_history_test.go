@@ -315,6 +315,10 @@ func TestRepositoryRemoveCompletedRemovesDependents(t *testing.T) {
 	entry, err := repo.GetCompleted(ctx, key)
 	require.NoError(t, err)
 
+	byPathBefore, err := repo.FindAnimeByPath(ctx, row.SavePath)
+	require.NoError(t, err)
+	require.NotNil(t, byPathBefore)
+
 	err = repo.RemoveCompleted(ctx, key, "stale-revision")
 	require.ErrorIs(t, err, domain.ErrHistoryRevisionConflict)
 
@@ -323,6 +327,10 @@ func TestRepositoryRemoveCompletedRemovesDependents(t *testing.T) {
 	items, err := repo.ListCompleted(ctx, domain.CategoryAnime)
 	require.NoError(t, err)
 	require.Empty(t, items)
+
+	byPathAfter, err := repo.FindAnimeByPath(ctx, row.SavePath)
+	require.NoError(t, err)
+	require.Nil(t, byPathAfter)
 
 	_, err = repo.GetCompleted(ctx, key)
 	require.ErrorIs(t, err, domain.ErrHistoryNotFound)

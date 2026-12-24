@@ -2,7 +2,7 @@
 
 ## Статус
 
-`proposed`
+`accepted` — реализовано в контуре `processing-history` (`internal/domain`, `applyprocessing`, `animeprocessing`, `processinghistory`, `internal/infra/db`, `internal/infra/historyfs`, `internal/web`, `cmd/zamazka`).
 
 ## Контекст
 
