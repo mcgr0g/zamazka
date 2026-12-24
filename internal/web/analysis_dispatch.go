@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,10 +11,39 @@ import (
 	"zamazka/internal/domain"
 )
 
+const maxAnalysisFormBytes = 16 << 20
+
+func parseAnalysisForm(w http.ResponseWriter, r *http.Request) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxAnalysisFormBytes)
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		return r.ParseMultipartForm(maxAnalysisFormBytes)
+	}
+	return r.ParseForm()
+}
+
+func (h *appHandler) renderAnalysisFormError(w http.ResponseWriter, r *http.Request, err error, badRequestMsg string) {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		data := movieAnalysisViewData{
+			StylesheetURL: h.prefix + staticBulmaSuffix,
+			BackURL:       h.downloadsListURL(domain.CategoryKino),
+			ErrorMessage:  "Размер передаваемых данных формы превышает допустимый предел (16 МиБ).",
+		}
+		h.renderTemplate(w, r, http.StatusRequestEntityTooLarge, h.pages.movieAnalysis, data, "analysis_too_large")
+		return
+	}
+	h.renderMovieAnalysisBadRequest(w, r, badRequestMsg)
+}
+
 func (h *appHandler) handleAnalysisPost(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
-	if err := r.ParseForm(); err != nil {
-		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные формы анализа.")
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+	if err := parseAnalysisForm(w, r); err != nil {
+		h.renderAnalysisFormError(w, r, err, "Некорректные данные формы анализа.")
 		return
 	}
 
@@ -65,9 +95,13 @@ func (h *appHandler) handleAnalysisSnapshotGet(w http.ResponseWriter, r *http.Re
 }
 
 func (h *appHandler) handleAnalysisApplyPost(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
-	if err := r.ParseForm(); err != nil {
-		h.renderMovieAnalysisBadRequest(w, r, "Некорректные данные подтверждения плана.")
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+	if err := parseAnalysisForm(w, r); err != nil {
+		h.renderAnalysisFormError(w, r, err, "Некорректные данные подтверждения плана.")
 		return
 	}
 

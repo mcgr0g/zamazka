@@ -229,7 +229,7 @@
 
       {{- if .IsDryRun}}
       <section class="box mb-4">
-        <form method="post" action="{{.ApplyActionURL}}">
+        <form method="post" action="{{.ApplyActionURL}}" enctype="multipart/form-data">
           <input type="hidden" name="type" value="anime">
           <input type="hidden" name="hash" value="{{.TorrentHash}}">
           <input type="hidden" name="strategy" value="{{.StrategyCode}}">

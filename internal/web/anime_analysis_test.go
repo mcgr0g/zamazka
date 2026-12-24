@@ -1,10 +1,12 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -704,22 +706,26 @@ func TestAnimeAnalysisPost_RecalculateGroupsRolesAndValidation422(t *testing.T) 
 		_, shizaChecked := recalcForm.Find(`input[name="voice_group_enabled_1"]`).Attr("checked")
 		require.False(t, shizaChecked)
 
-		// Apply form hidden fields match updated manual parameters, groups, and conflict roles
+		// Apply form uses multipart/form-data with plan_json and omits duplicate hidden fields
 		applyForm := doc.Find(`form[action="/zamazka/analysis/apply"]`)
 		require.Equal(t, 1, applyForm.Length())
-		require.Equal(t, "1", applyForm.Find(`input[name="manual"]`).AttrOr("value", ""))
-		require.Equal(t, "%t - S%sE%e [%g]", applyForm.Find(`input[name="pattern"]`).AttrOr("value", ""))
-		require.Equal(t, "One Punch Man Custom", applyForm.Find(`input[name="title"]`).AttrOr("value", ""))
-		require.Equal(t, "3", applyForm.Find(`input[name="season"]`).AttrOr("value", ""))
-		require.Equal(t, "AniPlague", applyForm.Find(`input[name="voice_group_name_0"]`).AttrOr("value", ""))
-		require.Equal(t, "1", applyForm.Find(`input[name="voice_group_enabled_0"]`).AttrOr("value", ""))
-		require.Equal(t, "1", applyForm.Find(`input[name="voice_group_order_0"]`).AttrOr("value", ""))
-		require.Equal(t, "SHIZA Project", applyForm.Find(`input[name="voice_group_name_1"]`).AttrOr("value", ""))
-		require.Equal(t, "0", applyForm.Find(`input[name="voice_group_enabled_1"]`).AttrOr("value", ""))
-		require.Equal(t, "2", applyForm.Find(`input[name="voice_group_order_1"]`).AttrOr("value", ""))
-		require.Equal(t, "extra", applyForm.Find(`input[name="ep_0_role_0"]`).AttrOr("value", ""))
-		require.Equal(t, "main", applyForm.Find(`input[name="ep_0_role_1"]`).AttrOr("value", ""))
-		require.Equal(t, "skip", applyForm.Find(`input[name="ep_0_role_2"]`).AttrOr("value", ""))
+		require.Equal(t, "multipart/form-data", applyForm.AttrOr("enctype", ""))
+		rawPlan := applyForm.Find(`input[name="plan_json"]`).AttrOr("value", "")
+		require.NotEmpty(t, rawPlan)
+		var applyPlan domain.AnimeEnrichmentPlan
+		require.NoError(t, json.Unmarshal([]byte(rawPlan), &applyPlan))
+		require.Equal(t, "One Punch Man Custom", applyPlan.Title)
+		require.Equal(t, "S03", applyPlan.SeasonCode)
+		require.Equal(t, "%t - S%sE%e [%g]", applyPlan.MatchedPattern)
+		require.Equal(t, []string{"AniPlague"}, applyPlan.SelectedVoiceGroups)
+		require.Equal(t, []string{"Crunchyroll"}, applyPlan.SelectedSubtitleGroups)
+		require.Equal(t, []string{"ep.01[BDRemux].mkv"}, applyPlan.ExtraFiles)
+		require.Equal(t, "ep.01 alt.mkv", applyPlan.Episodes[0].VideoSourcePath)
+		require.Equal(t, 0, applyForm.Find(`input[name="manual"]`).Length())
+		require.Equal(t, 0, applyForm.Find(`input[name="pattern"]`).Length())
+		require.Equal(t, 0, applyForm.Find(`input[name="voice_group_name_0"]`).Length())
+		require.Equal(t, 0, applyForm.Find(`input[name="sub_group_name_0"]`).Length())
+		require.Equal(t, 0, applyForm.Find(`input[name="ep_0_role_0"]`).Length())
 
 		// Snapshot URL carries manual params, groups, and video roles
 		snapHref := doc.Find(`a[href*="/zamazka/analysis/snapshot"]`).AttrOr("href", "")
@@ -1399,7 +1405,7 @@ func TestAnimeAnalysis_StrategyRefinementVsManualPattern(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, postDoc.Text(), "Папка задаёт название")
 	require.Equal(t, "0", postDoc.Find(`form[action="/zamazka/analysis"] input[name="manual"]`).AttrOr("value", ""))
-	require.Equal(t, "0", postDoc.Find(`form[action="/zamazka/analysis/apply"] input[name="manual"]`).AttrOr("value", ""))
+	require.Equal(t, 0, postDoc.Find(`form[action="/zamazka/analysis/apply"] input[name="manual"]`).Length())
 
 	var planInForm domain.AnimeEnrichmentPlan
 	require.NoError(t, json.Unmarshal([]byte(postDoc.Find(`form[action="/zamazka/analysis/apply"] input[name="plan_json"]`).AttrOr("value", "")), &planInForm))
@@ -1459,7 +1465,9 @@ func TestAnimeAnalysis_StrategyRefinementVsManualPattern(t *testing.T) {
 	overrideDoc, err := goquery.NewDocumentFromReader(overrideRec.Body)
 	require.NoError(t, err)
 	require.Equal(t, "1", overrideDoc.Find(`form[action="/zamazka/analysis"] input[name="manual"]`).AttrOr("value", ""))
-	require.Equal(t, "1", overrideDoc.Find(`form[action="/zamazka/analysis/apply"] input[name="manual"]`).AttrOr("value", ""))
+	var manualPlan domain.AnimeEnrichmentPlan
+	require.NoError(t, json.Unmarshal([]byte(overrideDoc.Find(`form[action="/zamazka/analysis/apply"] input[name="plan_json"]`).AttrOr("value", "")), &manualPlan))
+	require.Equal(t, domain.ModeManual, manualPlan.Mode)
 
 	// 5. Если изначально ни одна стратегия не сработала (matched_pattern пуст), пересчёт переводит в ManualSubmitted=true.
 	unmatchedForm := url.Values{
@@ -1477,4 +1485,71 @@ func TestAnimeAnalysis_StrategyRefinementVsManualPattern(t *testing.T) {
 	h.ServeHTTP(unmatchedRec, unmatchedReq)
 	require.Equal(t, http.StatusOK, unmatchedRec.Code)
 	require.True(t, lastReq.ManualSubmitted)
+}
+
+func TestAnimeAnalysis_LargePlanMultipartAndFormLimit(t *testing.T) {
+	t.Parallel()
+
+	var gotPlan domain.AnimeEnrichmentPlan
+	var gotDryRun bool
+	h := newAnimeTestHandler(t, &fakeAnimeAnalysisService{}, func(w http.ResponseWriter, _ *http.Request, plan domain.AnimeEnrichmentPlan, dryRun bool) {
+		gotPlan = plan
+		gotDryRun = dryRun
+		w.WriteHeader(http.StatusAccepted)
+	})
+
+	// Формируем крупный план > 1.5 MiB (тысячи файлов/шрифтов, который не помещался в прежний лимит 1 MiB).
+	const fontCount = 9000
+	fonts := make([]string, 0, fontCount)
+	snapFiles := make([]domain.InputSnapshotFile, 0, fontCount)
+	for i := range fontCount {
+		p := fmt.Sprintf("Show/Fonts/VeryLongFontDirectoryNameForSeasonPack/SubFamily_%04d_Regular.ttf", i)
+		fonts = append(fonts, p)
+		snapFiles = append(snapFiles, domain.InputSnapshotFile{Path: p, Size: 12345, Kind: "font"})
+	}
+	largePlan := domain.AnimeEnrichmentPlan{
+		TorrentHash:     "h-large-season",
+		Title:           "Large Anime",
+		SeasonCode:      "S01",
+		DefaultStrategy: domain.StrategyRemux,
+		FontFiles:       fonts,
+		Episodes: []domain.AnimeEpisodePlan{
+			{EpisodeNumber: 1, EpisodeCode: "E01", VideoSourcePath: "Show/01.mkv", RemuxTargetName: "Large Anime - S01E01.mkv"},
+		},
+		Snapshot: domain.BuildInputSnapshot("h-large-season", snapFiles, "anime-v1", "cfg-1"),
+	}
+	rawPlan, err := json.Marshal(largePlan)
+	require.NoError(t, err)
+	require.Greater(t, len(rawPlan), 1<<20+512*1024)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	require.NoError(t, mw.WriteField("type", "anime"))
+	require.NoError(t, mw.WriteField("hash", "h-large-season"))
+	require.NoError(t, mw.WriteField("strategy", "remux"))
+	require.NoError(t, mw.WriteField("dry_run", "0"))
+	require.NoError(t, mw.WriteField("plan_json", string(rawPlan)))
+	require.NoError(t, mw.Close())
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	require.False(t, gotDryRun)
+	require.Equal(t, "h-large-season", gotPlan.TorrentHash)
+	require.Len(t, gotPlan.FontFiles, fontCount)
+	require.Equal(t, domain.StrategyRemux, gotPlan.SelectedStrategy)
+
+	// Превышение лимита 16 MiB возвращает 413 Payload Too Large на /analysis и /analysis/apply.
+	oversized := strings.Repeat("a", maxAnalysisFormBytes+1024)
+	for _, endpoint := range []string{"/zamazka/analysis", "/zamazka/analysis/apply"} {
+		overReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, strings.NewReader("type=anime&hash=h1&pattern="+oversized))
+		overReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		overRec := httptest.NewRecorder()
+		h.ServeHTTP(overRec, overReq)
+		require.Equal(t, http.StatusRequestEntityTooLarge, overRec.Code, endpoint)
+		require.Contains(t, overRec.Body.String(), "16 МиБ", endpoint)
+	}
 }

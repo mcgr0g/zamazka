@@ -245,14 +245,13 @@ func (h *appHandler) buildAnimeResultViewData(
 
 	var hiddenFields []resultHiddenField
 	if isDryRun {
-		hiddenFields = buildAnimeDryRunHiddenFields(analysisReq)
-		if plan != nil {
-			if rawPlan := marshalAnimePlanJSON(plan, h.logger); rawPlan != "" {
-				hiddenFields = append(hiddenFields, resultHiddenField{
-					Name:  "plan_json",
-					Value: rawPlan,
-				})
-			}
+		if rawPlan := marshalAnimePlanJSON(plan, h.logger); rawPlan != "" {
+			hiddenFields = append(hiddenFields, resultHiddenField{
+				Name:  "plan_json",
+				Value: rawPlan,
+			})
+		} else {
+			hiddenFields = buildAnimeDryRunHiddenFields(analysisReq)
 		}
 	}
 

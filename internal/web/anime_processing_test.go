@@ -207,6 +207,12 @@ func TestAnimeProcessingWeb_ApplyDryRunRemuxAndRoundTrip(t *testing.T) {
 	// Step 2: extract every hidden input and submit button from the DryRun apply form and submit it.
 	applyForm := doc.Find(`form[action="/zamazka/analysis/apply"]`)
 	require.Equal(t, 1, applyForm.Length())
+	require.Equal(t, "multipart/form-data", applyForm.AttrOr("enctype", ""))
+	require.Equal(t, 0, applyForm.Find(`input[name="voice_group_name_0"]`).Length())
+	require.Equal(t, 0, applyForm.Find(`input[name="sub_group_name_0"]`).Length())
+	require.Equal(t, 0, applyForm.Find(`input[name="ep_num_0"]`).Length())
+	require.Equal(t, 0, applyForm.Find(`input[name="manual"]`).Length())
+	require.Equal(t, 0, applyForm.Find(`input[name="pattern"]`).Length())
 	submitBtn := applyForm.Find(`button[type="submit"][name="dry_run"][value="0"]`)
 	require.Equal(t, 1, submitBtn.Length())
 	require.Contains(t, submitBtn.Text(), "Применить")

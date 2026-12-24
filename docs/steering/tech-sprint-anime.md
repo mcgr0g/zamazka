@@ -38,7 +38,7 @@
   - *Проблема:* если после сбойного `remux` пользователь при повторном анализе исключил ранее собранный эпизод или сменил название/сезон, старые MKV остаются на диске вне актуального `external_files` и не удаляются при `DeleteRemuxOnly`.
   - *Решение до кода:* определить политику — предупреждать пользователя, удалять замещённые артефакты текущей загрузки при публикации нового `remux`, либо передавать их в `orphan-handling`.
 
-- [ ] **S6. Лимит размера POST-формы `plan_json` для крупных аниме-раздач** (`anime-analysis`, `apply-processing`, `internal/web/analysis_dispatch.go`, `internal/web/templates/anime_analysis.html`)
+- [x] **S6. Лимит размера POST-формы `plan_json` для крупных аниме-раздач** (`anime-analysis`, `apply-processing`, `internal/web/analysis_dispatch.go`, `internal/web/templates/anime_analysis.html`)
   - *Проблема:* `maxMovieFormBytes = 1 MiB`, при этом `anime_analysis.html` одновременно отправляет URL-кодированный `plan_json` (включая весь `Snapshot.Files`) и дублирующие hidden-поля (`voice_group_*`, `sub_group_*`, `ep_*`). На крупных сезонах с сотнями шрифтов и дорожек форма может упереться в лимит `1 MiB`.
   - *Решение до кода:* убрать дублирующие hidden-поля при активном `plan_json`, пересмотреть лимит или способ передачи крупного плана.
 
