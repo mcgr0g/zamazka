@@ -96,7 +96,7 @@
   - _Depends: 2.4, 3.3, 4.1_
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 2.1, 2.2, 2.3, 3.1, 3.2, 3.3, 4.1, 4.2, 4.3, 5.1, 5.2, 5.3, 6.1, 6.2, 6.3, 6.4_
 
-- [ ] 5. Сквозная проверка и финальный шлюз качества
+- [x] 5. Сквозная проверка и финальный шлюз качества
   - Обновить `cmd/zamazka/main_test.go` и `cmd/zamazka/downloads_browser_test.go`, разделив отказ стартового входа (режим «Только Обзор») и потерю связи после успешного старта, и добавить изолированный браузерный smoke-тест `cmd/zamazka/processing_history_browser_test.go` под префиксом `basePath` (применение → карточка → выгрузка отчёта → подтверждение и отмена → потеря связи → «Забыть» → пустой список).
   - Выполнить полный шлюз `mise run check` и некешированный прогон `mise exec -- go test -race -count=1 ./...`.
   - Наблюдаемый результат: все проверки `mise run check`, некешированные тесты с `-race` и изолированные браузерные/интеграционные сценарии истории и режима «Только Обзор» завершаются с кодом `0`.
@@ -119,3 +119,4 @@
 - Задача 3.3: `downloads.Service` читает `ListAnimeStatesByHashes` для всех кандидатов до фильтра по тегу; при `HasPreparedFinalization` и непустом `ProcessingError` выставляет `AnimeStatus = domain.StatusFailed` (чтобы `internal/web/downloads.go` показал причину сбоя рядом с «Повторить»), сохраняя `CanAnalyze = false`, `CanDelete = false`, `CanRetry = true` (а `GetDeleteCandidate`/`Delete` отклоняют удаление по `!item.CanDelete`).
 - Задача 4.1: общий экземпляр `newTorrentMutationGuard()` подключается в `cmd/zamazka/main.go` (задача 4.2) к `processinghistory.NewService`, `applyprocessing.Service.SetMutationGuard` и `animeprocessing.Service.SetMutationGuard`; составной проверщик стадии переупаковки `newRemuxStageCheckerAdapter(historyfs.New(), mkvChecker)` подключается через `animeprocessing.Service.SetRemuxStageChecker`.
 - Задача 4.2: в `internal/web/handler.go` режим «Только Обзор» включается при `deps.OverviewOnly || deps.Overview.ConnectionStatus == environment.ConnectionFailed` (сохраняя изоляцию unit-тестов с нулевым `Overview`); `handoffUnavailableViewData.BackLabel` задаёт подпись кнопки возврата (`Вернуться к обзору` на `503` в режиме «Только Обзор»); обновление сквозных тестовых наборов запуска и браузера вынесено в задачу `5`.
+- Задача 5: при перезапуске бинарника в `cmd/zamazka/downloads_browser_test.go` перед стартом повторного процесса удаляется `LOG_FILE` (открывается с `os.O_APPEND`), чтобы ожидание `"msg":"application ready"` срабатывало только на новый процесс; все переходы по `chromedp.Click` ждут уникальные селекторы целевой страницы (`aria-current="page"` / `main.app-shell-history`). Полный шлюз `mise run check`, `go test -race -count=1 ./...` и `ZAMAZKA_BROWSER_TEST=1` пройдены с кодом `0`.

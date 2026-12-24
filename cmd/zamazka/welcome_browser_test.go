@@ -466,6 +466,7 @@ func assertCommonWelcomeDOM(
 	}
 }
 
+//nolint:unparam // параметр basePath сохранён для переиспользования хелпера в e2e-тестах
 func assertOnlyPrefixLoopbackRequests(t *testing.T, port int, basePath string, requests []string) {
 	t.Helper()
 	origin := fmt.Sprintf("http://%s:%d", webListenHost, port)

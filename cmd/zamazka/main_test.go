@@ -210,26 +210,32 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 		name          string
 		authenticated bool
 	}{
-		{name: "connected startup", authenticated: true},
-		{name: "failed login startup", authenticated: false},
+		{name: "connected startup and post-start disconnect", authenticated: true},
+		{name: "failed login startup enters overview-only mode", authenticated: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logins atomic.Int32
+			var logins, unexpectedRequests atomic.Int32
 			qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != testQBLoginPath {
-					t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.Path)
-					w.WriteHeader(http.StatusNotFound)
+				if r.Method == http.MethodPost && r.URL.Path == testQBLoginPath {
+					logins.Add(1)
+					if tc.authenticated {
+						http.SetCookie(w, &http.Cookie{Name: "welcome-sid", Value: "secret-sid", Path: "/"})
+						_, _ = io.WriteString(w, "Ok.")
+						return
+					}
+					w.WriteHeader(http.StatusForbidden)
 					return
 				}
-				logins.Add(1)
-				if tc.authenticated {
-					http.SetCookie(w, &http.Cookie{Name: "welcome-sid", Value: "secret-sid", Path: "/"})
-					_, _ = io.WriteString(w, "Ok.")
-					return
-				}
-				w.WriteHeader(http.StatusForbidden)
+				unexpectedRequests.Add(1)
+				t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
 			}))
-			defer qbServer.Close()
+			qbClosed := false
+			defer func() {
+				if !qbClosed {
+					qbServer.Close()
+				}
+			}()
 
 			fixture := newCLIConfigFixture(t, qbServer.URL, false)
 			port := reserveLoopbackPort(t)
@@ -256,10 +262,14 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 
 			if tc.authenticated {
 				require.Contains(t, body, "подтверждён при запуске")
+				require.Equal(t, 2, doc.Find(`a[href="/zamazka/downloads"]`).Length()) // CTA «К загрузкам» и нижняя навигация
+				require.Equal(t, 1, doc.Find(`a[href="/zamazka/history"]`).Length())
 			} else {
 				require.Contains(t, body, "не выполнен")
 				require.Contains(t, body, "qBittorrent authentication failed")
+				require.Contains(t, body, "перезапуск")
 				require.NotContains(t, body, "подтверждён при запуске")
+				require.Zero(t, doc.Find(`a[href$="/downloads"], a[href$="/history"]`).Length())
 			}
 
 			cssStatus, cssHeaders, cssBody := fetchHTTPText(t, baseURL+"/static/bulma.min.css")
@@ -271,6 +281,34 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 			secondStatus, _, _ := fetchHTTPText(t, baseURL+"/")
 			require.Equal(t, http.StatusOK, secondStatus)
 			require.Equal(t, int32(1), logins.Load())
+
+			if tc.authenticated {
+				// Потеря связи после успешного старта не включает режим «Только Обзор»:
+				// «Загрузки» сообщают сетевую ошибку, а локальная «История» остаётся доступной.
+				qbServer.Close()
+				qbClosed = true
+
+				dlStatus, _, dlBody := fetchHTTPText(t, baseURL+"/downloads?type=kino")
+				require.Equal(t, http.StatusOK, dlStatus)
+				require.Contains(t, dlBody, "Не удалось подключиться к qBittorrent")
+				require.NotContains(t, dlBody, "Только Обзор")
+
+				histStatus, _, histBody := fetchHTTPText(t, baseURL+"/history")
+				require.Equal(t, http.StatusOK, histStatus)
+				require.Contains(t, histBody, "История")
+			} else {
+				// Отказ стартового входа фиксирует режим «Только Обзор»: прямые маршруты возвращают 503 без вызовов qBittorrent.
+				for _, path := range []string{"/downloads", "/history"} {
+					unavailStatus, _, unavailBody := fetchHTTPText(t, baseURL+path)
+					require.Equal(t, http.StatusServiceUnavailable, unavailStatus, "GET %s", path)
+					require.Contains(t, unavailBody, "Только Обзор", "GET %s", path)
+					require.Contains(t, unavailBody, "Вернуться к обзору", "GET %s", path)
+				}
+				postStatus, postBody := postHTTPForm(t, baseURL+"/analysis/apply", url.Values{"dry_run": {"1"}})
+				require.Equal(t, http.StatusServiceUnavailable, postStatus)
+				require.Contains(t, postBody, "Только Обзор")
+			}
+			require.Zero(t, unexpectedRequests.Load())
 
 			cancel()
 			require.NoError(t, waitFinished())
