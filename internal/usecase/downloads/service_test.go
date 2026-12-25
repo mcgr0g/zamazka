@@ -470,7 +470,7 @@ func assertTaggedAnimeItems(t *testing.T, byHash map[string]downloads.Item) {
 			hash:       "h-staged-clean",
 			status:     domain.StatusProcessing,
 			canAnalyze: false,
-			canRetry:   true,
+			canRetry:   false,
 			canDelete:  false,
 		},
 		{

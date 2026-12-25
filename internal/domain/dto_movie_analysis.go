@@ -26,6 +26,7 @@ const (
 type MovieAnalysisRequest struct {
 	TorrentHash       string
 	ManualSubmitted   bool
+	MetadataSubmitted bool
 	Pattern           string
 	Title             string
 	Year              string
@@ -74,6 +75,7 @@ type MovieAnalysisResult struct {
 	Category              string
 	TotalSize             int64
 	TotalFiles            int
+	IsIncomplete          bool
 	Title                 string
 	Year                  string
 	Version               string

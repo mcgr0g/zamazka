@@ -132,6 +132,8 @@ func (a *qbMovieAnalysisAdapter) GetDownload(ctx context.Context, hash string) (
 		Name:     d.Name,
 		Category: d.Category,
 		Size:     d.Size,
+		Progress: d.Progress,
+		State:    d.State,
 	}, nil
 }
 

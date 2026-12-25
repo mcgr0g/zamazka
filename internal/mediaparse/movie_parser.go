@@ -184,18 +184,31 @@ func matchVideoWithStrategy(filePath string, st ParseStrategy) (MovieVideoMatch,
 	filePat := strings.TrimSpace(st.FilePattern)
 	folderPat := strings.TrimSpace(st.FolderPattern)
 
-	baseNoExt := baseNameWithoutExt(filePath)
+	var folderMeta map[string]string
+	var folderOK bool
+	if st.HasRootFolder {
+		rootFolder, directChild := splitRootFolder(filePath)
+		if rootFolder == "" {
+			return MovieVideoMatch{}, false
+		}
+		if folderPat != "" {
+			if filePat == "" && !directChild {
+				return MovieVideoMatch{}, false
+			}
+			folderMeta, _, folderOK = ExtractMetadata(rootFolder, folderPat)
+			if !folderOK {
+				return MovieVideoMatch{}, false
+			}
+		}
+	}
+
 	var fileMeta map[string]string
 	var fileOK bool
 	if filePat != "" {
+		baseNoExt := baseNameWithoutExt(filePath)
 		fileMeta, _, fileOK = ExtractMetadata(baseNoExt, filePat)
-	}
-
-	var folderMeta map[string]string
-	var folderOK bool
-	if st.HasRootFolder && folderPat != "" {
-		if rootFolder, directChild := splitRootFolder(filePath); rootFolder != "" && (fileOK || (filePat == "" && directChild)) {
-			folderMeta, _, folderOK = ExtractMetadata(rootFolder, folderPat)
+		if !fileOK {
+			return MovieVideoMatch{}, false
 		}
 	}
 

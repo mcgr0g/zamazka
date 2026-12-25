@@ -59,7 +59,7 @@
     - `handleMovieApplyPost` делает `strings.TrimSpace` на `main_file`, ломая пути с ведущим/хвостовым пробелом; форма применения в `movie_analysis.html` не использует `enctype="multipart/form-data"` (URL-раздувание `snapshot_json` на крупных Blu-ray раздачах).
   - *Решение:* формировать `InputSnapshot` до `buildRenamePlan` и проверять `Changes` через `domain.ValidateRenamePairsAgainstSnapshot`; валидировать `Year` (`^\d{4}$` или пусто) и `SanitizePathComponent(title) == ""`; убрать `TrimSpace` с путей файлов и перевести форму применения на `multipart/form-data`.
 
-- [ ] **T7 (P1, ручной пересчёт, очистка полей и 422). Починить сохранение контекста стратегии и сброс полей в `movie-analysis`**
+- [x] **T7 (P1, ручной пересчёт, очистка полей и 422). Починить сохранение контекста стратегии и сброс полей в `movie-analysis`**
   - *Затронуто:* `internal/usecase/movieanalysis`, `internal/web/movie_analysis.go`, `internal/web/templates/movie_analysis.html`.
   - *Проблема:*
     - любой `POST /analysis` для фильма форсирует `ManualSubmitted: true` (нет скрытых полей `manual`/`matched_pattern`, в отличие от `series-analysis`), поэтому выбор файла или правка `Title`/`Year` без смены паттерна теряет `FolderPattern`, `MatchedStrategyName` и переводит `ModeAuto` в `ModeManual`;
@@ -67,14 +67,14 @@
     - `renderMovieValidationError` (HTTP `422`) перезапускает авто-анализ без сброса `data.HasPlan = false` — на странице с ошибкой валидации остаются активными кнопки «Пробный запуск» и «Применить» от авто-плана, а контекст выбранных ролей и `SnapshotURL` теряется.
   - *Решение:* перенести паттерн `resolveSeriesPostManualSubmitted` и `renderSeriesValidationError` на `movie-analysis`, добавить признак явной отправки метаданных (`MetadataSubmitted`), чтобы очистка `Version`/`Year` срабатывала, и не терять ручные поля в `movieSnapshotURLForRequest`.
 
-- [ ] **T8 (P1, стратегии парсера и незавершённая загрузка). Починить `HasRootFolder` и предупреждение `Progress < 1` в `movie-analysis`**
+- [x] **T8 (P1, стратегии парсера и незавершённая загрузка). Починить `HasRootFolder` и предупреждение `Progress < 1` в `movie-analysis`**
   - *Затронуто:* `internal/mediaparse/movie_parser.go`, `cmd/zamazka/analysis_adapter.go`, `internal/usecase/movieanalysis`, `internal/web/templates/movie_analysis.html`.
   - *Проблема:*
     - в `MovieParser.matchVideoWithStrategy` проверка `if !fileOK && !folderOK` позволяет стратегии с `has_root_folder = true` срабатывать на однофайловых раздачах и при несовпадении `folder_pattern`, если совпал `file_pattern` (расхождение с `docs/system/contracts/parsing-and-naming.md`);
     - `qbMovieAnalysisAdapter` не пробрасывает `Progress`/`State` в `movieanalysis` (в отличие от `series`/`anime`), поэтому недокачанный фильм получает зелёный статус «Получится» без предупреждения; вдобавок блок `IsSuccess` в `movie_analysis.html` не выводит `.Warnings`.
   - *Решение:* требовать наличия корневой папки и совпадения `FolderPattern` при `st.HasRootFolder == true` (по аналогии с `series_parser.go`); пробросить `Progress`/`State`, добавить предупреждение о незавершённой загрузке и вывод `.Warnings` в `IsSuccess`.
 
-- [ ] **T9 (P1, противоречивый UI). Устранить конфликт отображения `HasPreparedFinalization` в `download-list`**
+- [x] **T9 (P1, противоречивый UI). Устранить конфликт отображения `HasPreparedFinalization` в `download-list`**
   - *Затронуто:* `docs/specs/download-list/design.md`, `internal/usecase/downloads`, `internal/web/downloads.go`, `internal/web/templates/downloads.html`.
   - *Проблема:* при `HasPreparedFinalization == true` и пустой `ProcessingError` `buildAnimeItem` выставляет одновременно `AnimeStatus = StatusProcessing` и `CanRetry = true`. В `downloads.html` это рендерит бейдж «Переупаковывается…», текст «Действия недоступны до завершения фоновой переупаковки.» и активную кнопку «Повторить (retry)». При `ProcessingStatus`, отличном от `processing` и пустой строки, карточка остаётся вовсе без статуса. В `design.md` это состояние не описано.
   - *Решение:* уточнить и согласовать модель состояний `HasPreparedFinalization` в `design.md`, `buildAnimeItem` и `downloads.html` (не показывать `CanRetry` поверх активной фоновой финализации без ошибки, либо явно разделить состояния «идёт финализация» и «требует повтора финализации»).

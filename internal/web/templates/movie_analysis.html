@@ -57,6 +57,13 @@
         <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.TorrentName}}</p>
         {{- end}}
         <p class="is-size-7 mt-1">Фильм однозначно распознан, предварительный план переименования готов.</p>
+        {{- if .Warnings}}
+        <ul class="mt-2 is-size-7">
+          {{- range .Warnings}}
+          <li>• {{.}}</li>
+          {{- end}}
+        </ul>
+        {{- end}}
       </section>
       {{- else if .IsConflicts}}
       <section class="notification is-warning is-light" data-state="conflicts" role="status">
@@ -151,6 +158,8 @@
         <form method="post" action="{{.FormActionURL}}">
           <input type="hidden" name="type" value="kino">
           <input type="hidden" name="hash" value="{{.TorrentHash}}">
+          <input type="hidden" name="manual" value="{{if .ManualSubmitted}}1{{else}}0{{end}}">
+          <input type="hidden" name="matched_pattern" value="{{.MatchedPattern}}">
 
           {{- if .ShowConflictSelector}}
           <div class="mb-4">

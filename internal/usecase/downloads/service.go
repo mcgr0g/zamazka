@@ -336,18 +336,22 @@ func (s *Service) buildAnimeItem(t *Torrent, st domain.AnimeHistoryState, hasSta
 	if hasState && st.HasPreparedFinalization {
 		// Подготовленная финализация видна даже при уже установленном теге;
 		// анализ и удаление необработанной загрузки запрещены до публикации или сброса.
-		// При непустой причине сбоя проверки/восстановления выставляем StatusFailed,
-		// чтобы существующий Web UI «Загрузок» показал причину сбоя рядом с кнопкой «Повторить».
 		item.ProcessingError = strings.TrimSpace(st.ProcessingError)
-		item.AnimeStatus = st.ProcessingStatus
-		if item.ProcessingError != "" {
-			item.AnimeStatus = domain.StatusFailed
-		} else if item.AnimeStatus == "" {
-			item.AnimeStatus = domain.StatusProcessing
-		}
 		item.CanAnalyze = false
-		item.CanRetry = true
 		item.CanDelete = false
+		switch {
+		case item.ProcessingError != "":
+			item.AnimeStatus = domain.StatusFailed
+			item.CanRetry = true
+		case st.ProcessingStatus == domain.StatusProcessing || st.ProcessingStatus == "":
+			// Фоновая финализация активна или только что подготовлена без ошибки — не показываем кнопку Retry поверх работы.
+			item.AnimeStatus = domain.StatusProcessing
+			item.CanRetry = false
+		default:
+			item.AnimeStatus = domain.StatusFailed
+			item.ProcessingError = "Финализация переупаковки требует повторного запуска."
+			item.CanRetry = true
+		}
 		return item, true
 	}
 

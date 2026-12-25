@@ -118,6 +118,38 @@ func TestMovieParser_ParseMovieWithStrategies_PriorityAndMultiFile(t *testing.T)
 		require.Empty(t, outcome.MatchedVideos)
 		require.Equal(t, []string{"unknown_file.mkv"}, outcome.UnrecognizedVideos)
 	})
+
+	t.Run("has_root_folder strategy rejects single-file and mismatched root folder", func(t *testing.T) {
+		t.Parallel()
+
+		rootParser := NewMovieParser(
+			[]ParseStrategy{
+				{
+					Name:          "RootRequired",
+					HasRootFolder: true,
+					FolderPattern: "%t (%y)",
+					FilePattern:   "%t.%y",
+				},
+			},
+			MediaExtensions{Video: []string{".mkv"}},
+		)
+
+		// Single-file torrent must NOT match a has_root_folder=true strategy.
+		outSingle := rootParser.ParseMovieWithStrategies([]string{"Matrix.1999.mkv"})
+		require.Empty(t, outSingle.MatchedVideos)
+		require.Equal(t, []string{"Matrix.1999.mkv"}, outSingle.UnrecognizedVideos)
+
+		// Wrong root folder name must NOT match even when file_pattern matches.
+		outWrongDir := rootParser.ParseMovieWithStrategies([]string{"RandomRelease/Matrix.1999.mkv"})
+		require.Empty(t, outWrongDir.MatchedVideos)
+		require.Equal(t, []string{"RandomRelease/Matrix.1999.mkv"}, outWrongDir.UnrecognizedVideos)
+
+		// Matching root folder + file_pattern succeeds.
+		outOK := rootParser.ParseMovieWithStrategies([]string{"Matrix (1999)/Matrix.1999.mkv"})
+		require.Len(t, outOK.MatchedVideos, 1)
+		require.Equal(t, "Matrix", outOK.MatchedVideos[0].Title)
+		require.Equal(t, "1999", outOK.MatchedVideos[0].Year)
+	})
 }
 
 func TestMovieParser_ParseMovieWithPattern_AndDefaults(t *testing.T) {

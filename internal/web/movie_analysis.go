@@ -43,6 +43,7 @@ type movieAnalysisViewData struct {
 	TotalFiles            int
 	IsSuccess             bool
 	IsConflicts           bool
+	ManualSubmitted       bool
 	MatchedStrategyName   string
 	MatchedPattern        string
 	EditablePattern       string
@@ -103,7 +104,7 @@ func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	req := buildMovieAnalysisRequestFromPost(r, hash)
+	req := buildMovieAnalysisRequestFromPost(r, hash, resolveMoviePostManualSubmitted(r))
 	res, err := h.movieAnalysis.AnalyzeMovie(r.Context(), req)
 	if err != nil {
 		if validationMsg := movieValidationMessage(err); validationMsg != "" {
@@ -115,6 +116,7 @@ func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Requ
 	}
 
 	data := h.buildMovieAnalysisViewData(&res, "")
+	data.ManualSubmitted = req.ManualSubmitted
 	data.SnapshotURL = h.movieSnapshotURLForRequest(&req)
 	h.renderTemplate(w, r, http.StatusOK, h.pages.movieAnalysis, data, "movie_analysis")
 }
@@ -211,27 +213,75 @@ func (h *appHandler) renderMovieApplyBadRequest(w http.ResponseWriter, r *http.R
 }
 
 func (h *appHandler) renderMovieValidationError(w http.ResponseWriter, r *http.Request, req *domain.MovieAnalysisRequest, validationMsg string) {
-	res, err := h.movieAnalysis.AnalyzeMovie(r.Context(), domain.MovieAnalysisRequest{
+	reanalyzeReq := domain.MovieAnalysisRequest{
 		TorrentHash: req.TorrentHash,
-	})
+		Title:       req.Title,
+		Year:        req.Year,
+		Version:     req.Version,
+	}
+	if req.ManualSubmitted && strings.TrimSpace(req.Pattern) != "" {
+		reanalyzeReq.ManualSubmitted = true
+		reanalyzeReq.Pattern = req.Pattern
+	}
+
+	res, err := h.movieAnalysis.AnalyzeMovie(r.Context(), reanalyzeReq)
 	if err != nil {
 		h.renderMovieAnalysisError(w, r, req.TorrentHash, err)
 		return
 	}
 
-	res.EditablePattern = strings.TrimSpace(req.Pattern)
-	if v := strings.TrimSpace(req.Title); v != "" {
-		res.Title = v
+	if req.ManualSubmitted {
+		res.EditablePattern = strings.TrimSpace(req.Pattern)
 	}
-	if v := strings.TrimSpace(req.Year); v != "" {
-		res.Year = v
-	}
-	if v := strings.TrimSpace(req.Version); v != "" {
-		res.Version = v
+	if req.MetadataSubmitted {
+		res.Title = strings.TrimSpace(req.Title)
+		res.Year = strings.TrimSpace(req.Year)
+		res.Version = strings.TrimSpace(req.Version)
+	} else {
+		if v := strings.TrimSpace(req.Title); v != "" {
+			res.Title = v
+		}
+		if v := strings.TrimSpace(req.Year); v != "" {
+			res.Year = v
+		}
+		if v := strings.TrimSpace(req.Version); v != "" {
+			res.Version = v
+		}
 	}
 
 	data := h.buildMovieAnalysisViewData(&res, validationMsg)
+	data.HasPlan = false
+	data.ManualSubmitted = req.ManualSubmitted && (strings.TrimSpace(req.Pattern) != "" || !r.PostForm.Has("manual") || strings.TrimSpace(r.PostForm.Get("manual")) == "1")
+	data.SnapshotURL = h.movieSnapshotURLForRequest(&reanalyzeReq)
+	applyMovieRoleSelectionsToViewData(&data, req)
 	h.renderTemplate(w, r, http.StatusUnprocessableEntity, h.pages.movieAnalysis, data, "movie_analysis")
+}
+
+func applyMovieRoleSelectionsToViewData(data *movieAnalysisViewData, req *domain.MovieAnalysisRequest) {
+	if len(req.SelectedMainFiles) > 0 {
+		selected := make(map[string]struct{}, len(req.SelectedMainFiles))
+		for _, p := range req.SelectedMainFiles {
+			selected[p] = struct{}{}
+		}
+		for i := range data.RecognizedVideos {
+			_, data.RecognizedVideos[i].IsMain = selected[data.RecognizedVideos[i].Path]
+		}
+		return
+	}
+	if req.SelectedMainFile == "" {
+		return
+	}
+	if req.SelectedMainFile == noneSelectionValue {
+		for i := range data.RecognizedVideos {
+			data.RecognizedVideos[i].IsMain = false
+		}
+		data.SelectedMainFile = noneSelectionValue
+		return
+	}
+	for i := range data.RecognizedVideos {
+		data.RecognizedVideos[i].IsMain = data.RecognizedVideos[i].Path == req.SelectedMainFile
+	}
+	data.SelectedMainFile = req.SelectedMainFile
 }
 
 func (h *appHandler) renderMovieAnalysisError(w http.ResponseWriter, r *http.Request, hash string, err error) {
@@ -387,16 +437,35 @@ func (h *appHandler) movieSnapshotURL(hash string) string {
 // movieSnapshotURLForRequest добавляет к ссылке на снимок текущие ручные правки пользователя.
 func (h *appHandler) movieSnapshotURLForRequest(req *domain.MovieAnalysisRequest) string {
 	base := h.movieSnapshotURL(req.TorrentHash)
-	if !req.ManualSubmitted {
+	hasTitle := strings.TrimSpace(req.Title) != ""
+	hasYear := strings.TrimSpace(req.Year) != ""
+	hasVersion := strings.TrimSpace(req.Version) != ""
+	hasMain := strings.TrimSpace(req.SelectedMainFile) != ""
+	if !req.ManualSubmitted && !req.MetadataSubmitted && !hasTitle && !hasYear && !hasVersion && !hasMain {
 		return base
 	}
 	q := url.Values{}
-	q.Set("manual", "1")
-	q.Set("pattern", req.Pattern)
-	q.Set("title", req.Title)
-	q.Set("year", req.Year)
-	q.Set("version", req.Version)
-	if req.SelectedMainFile != "" {
+	if req.ManualSubmitted {
+		q.Set("manual", "1")
+		q.Set("pattern", req.Pattern)
+	}
+	if req.MetadataSubmitted {
+		q.Set("meta", "1")
+		q.Set("title", req.Title)
+		q.Set("year", req.Year)
+		q.Set("version", req.Version)
+	} else {
+		if hasTitle {
+			q.Set("title", req.Title)
+		}
+		if hasYear {
+			q.Set("year", req.Year)
+		}
+		if hasVersion {
+			q.Set("version", req.Version)
+		}
+	}
+	if hasMain {
 		q.Set("main_file", req.SelectedMainFile)
 	}
 	return base + "&" + q.Encode()
@@ -405,27 +474,57 @@ func (h *appHandler) movieSnapshotURLForRequest(req *domain.MovieAnalysisRequest
 // buildMovieSnapshotRequest восстанавливает запрос анализа (с ручными правками) для диагностического снимка.
 func buildMovieSnapshotRequest(r *http.Request, hash string) domain.MovieAnalysisRequest {
 	q := r.URL.Query()
-	req := domain.MovieAnalysisRequest{TorrentHash: hash}
-	if q.Get("manual") != "1" || strings.TrimSpace(q.Get("pattern")) == "" {
-		return req
+	req := domain.MovieAnalysisRequest{
+		TorrentHash:       hash,
+		MetadataSubmitted: q.Get("meta") == "1",
+		Title:             q.Get("title"),
+		Year:              q.Get("year"),
+		Version:           q.Get("version"),
+		SelectedMainFile:  q.Get("main_file"),
 	}
-	req.ManualSubmitted = true
-	req.Pattern = q.Get("pattern")
-	req.Title = q.Get("title")
-	req.Year = q.Get("year")
-	req.Version = q.Get("version")
-	req.SelectedMainFile = q.Get("main_file")
+	if q.Get("manual") == "1" && strings.TrimSpace(q.Get("pattern")) != "" {
+		req.ManualSubmitted = true
+		req.Pattern = q.Get("pattern")
+	}
 	return req
 }
 
-func buildMovieAnalysisRequestFromPost(r *http.Request, hash string) domain.MovieAnalysisRequest {
+func resolveMoviePostManualSubmitted(r *http.Request) bool {
+	if !r.PostForm.Has("manual") {
+		return true
+	}
+	if strings.TrimSpace(r.PostForm.Get("manual")) == "1" {
+		return true
+	}
+	matchedPattern := strings.TrimSpace(r.PostForm.Get("matched_pattern"))
+	if matchedPattern == "" {
+		return true
+	}
+	submittedPattern := strings.TrimSpace(r.PostForm.Get("pattern"))
+	return submittedPattern != matchedPattern
+}
+
+func resolveMoviePostMetadataSubmitted(r *http.Request) bool {
+	if !r.PostForm.Has("title") && !r.PostForm.Has("year") && !r.PostForm.Has("version") {
+		return false
+	}
+	matchedPattern := strings.TrimSpace(r.PostForm.Get("matched_pattern"))
+	if matchedPattern == "" {
+		return false
+	}
+	submittedPattern := strings.TrimSpace(r.PostForm.Get("pattern"))
+	return submittedPattern == matchedPattern
+}
+
+func buildMovieAnalysisRequestFromPost(r *http.Request, hash string, manualSubmitted bool) domain.MovieAnalysisRequest {
 	req := domain.MovieAnalysisRequest{
-		TorrentHash:     hash,
-		ManualSubmitted: true,
-		Pattern:         r.PostFormValue("pattern"),
-		Title:           r.PostFormValue("title"),
-		Year:            r.PostFormValue("year"),
-		Version:         r.PostFormValue("version"),
+		TorrentHash:       hash,
+		ManualSubmitted:   manualSubmitted,
+		MetadataSubmitted: resolveMoviePostMetadataSubmitted(r),
+		Pattern:           r.PostFormValue("pattern"),
+		Title:             r.PostFormValue("title"),
+		Year:              r.PostFormValue("year"),
+		Version:           r.PostFormValue("version"),
 	}
 
 	var selectedMains []string

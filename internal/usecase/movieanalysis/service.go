@@ -25,6 +25,8 @@ type TorrentDownload struct {
 	Name     string
 	Category string
 	Size     int64
+	Progress float64
+	State    string
 }
 
 // TorrentFile описывает один файл раздачи с относительным путём и размером.
@@ -105,6 +107,8 @@ func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequ
 		SampleFile:          sampleFile,
 	}
 
+	applyIncompleteWarning(&result, &dl)
+
 	auxEntries := buildSimpleEntries(classified.AuxiliaryMedia, sizeByPath, domain.MovieFileRoleAuxiliaryMedia, "Вспомогательный медиафайл")
 	nonMediaEntries := buildSimpleEntries(classified.NonMediaFiles, sizeByPath, domain.MovieFileRoleIgnoredNonMedia, "Немедийный файл (игнорируется)")
 	unrecEntries := buildSimpleEntries(outcome.UnrecognizedVideos, sizeByPath, domain.MovieFileRoleUnrecognized, "Не подходит под паттерн")
@@ -147,7 +151,9 @@ func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequ
 	result.RecognizedVideos = recognizedEntries
 	result.AllFiles = collectAllFiles(recognizedEntries, unrecEntries, auxEntries, nonMediaEntries)
 
-	result.Warnings, result.Conflicts = collectIssues(&outcome, title, year, selectedMain)
+	warnings, conflicts := collectIssues(&outcome, title, year, selectedMain)
+	result.Warnings = append(result.Warnings, warnings...)
+	result.Conflicts = conflicts
 
 	snapshot := s.buildInputSnapshot(dl.Hash, result.AllFiles)
 	plan, unavailableReason := buildRenamePlan(
@@ -304,15 +310,21 @@ func resolveMetadata(req *domain.MovieAnalysisRequest, matched []mediaparse.Movi
 	year = chosen.Year
 	version = chosen.Version
 
-	if req.ManualSubmitted {
-		if v := strings.TrimSpace(req.Title); v != "" {
-			title = v
-		}
-		if v := strings.TrimSpace(req.Year); v != "" {
-			year = v
-		}
-		if v := strings.TrimSpace(req.Version); v != "" {
-			version = v
+	if req.MetadataSubmitted || req.ManualSubmitted {
+		if req.MetadataSubmitted {
+			title = strings.TrimSpace(req.Title)
+			year = strings.TrimSpace(req.Year)
+			version = strings.TrimSpace(req.Version)
+		} else {
+			if v := strings.TrimSpace(req.Title); v != "" {
+				title = v
+			}
+			if v := strings.TrimSpace(req.Year); v != "" {
+				year = v
+			}
+			if v := strings.TrimSpace(req.Version); v != "" {
+				version = v
+			}
 		}
 	}
 
@@ -400,6 +412,13 @@ func isValidMovieYear(year string) bool {
 		}
 	}
 	return true
+}
+
+func applyIncompleteWarning(result *domain.MovieAnalysisResult, dl *TorrentDownload) {
+	if dl.Progress < 1 && (dl.Progress > 0 || strings.TrimSpace(dl.State) != "") {
+		result.IsIncomplete = true
+		result.Warnings = append(result.Warnings, "Загрузка ещё не завершена (неполный прогресс) — план сформирован по текущему составу файлов.")
+	}
 }
 
 func appendUnavailableConflict(result *domain.MovieAnalysisResult, plan *domain.MovieRenamePlan, reason string) {

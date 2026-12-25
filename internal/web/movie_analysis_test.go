@@ -142,6 +142,8 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 		require.Contains(t, doc.Text(), "Dune (2021).mkv")
 		require.Equal(t, "Dune (2021)/Dune (2021).mkv", doc.Find(`input[name="target_path"]`).AttrOr("value", ""))
 		require.Equal(t, "multipart/form-data", doc.Find(`form[action="/zamazka/analysis/apply"]`).AttrOr("enctype", ""))
+		require.Equal(t, "0", doc.Find(`form[action="/zamazka/analysis"] input[name="manual"]`).AttrOr("value", ""))
+		require.Equal(t, "%t (%y)", doc.Find(`form[action="/zamazka/analysis"] input[name="matched_pattern"]`).AttrOr("value", ""))
 		require.Contains(t, doc.Text(), "readme.txt")
 		require.Contains(t, doc.Text(), "%t")
 		require.Equal(t, 1, doc.Find(`form[action="/zamazka/analysis/apply"] button[name="dry_run"][value="1"]`).Length())
@@ -321,6 +323,84 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 
 		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 		require.Contains(t, rec.Body.String(), "Нельзя выбрать более одного основного видеофайла")
+		require.NotContains(t, rec.Body.String(), `button type="submit" name="dry_run" value="0"`)
+	})
+
+	t.Run("POST with unchanged pattern keeps ManualSubmitted false and clears empty version", func(t *testing.T) {
+		var gotReq domain.MovieAnalysisRequest
+		svcKeep := &fakeMovieAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
+				gotReq = req
+				return domain.MovieAnalysisResult{
+					State:           domain.MovieAnalysisStateSuccess,
+					TorrentHash:     req.TorrentHash,
+					MatchedPattern:  "%t (%y)",
+					EditablePattern: "%t (%y)",
+					Warnings:        []string{"Загрузка ещё не завершена"},
+				}, nil
+			},
+		}
+		hKeep := newMovieTestHandler(t, svcKeep, nil)
+
+		form := url.Values{
+			"type":            {"kino"},
+			"hash":            {"h1"},
+			"manual":          {"0"},
+			"matched_pattern": {"%t (%y)"},
+			"pattern":         {"%t (%y)"},
+			"title":           {"Матрица"},
+			"year":            {"1999"},
+			"version":         {""},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		hKeep.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.False(t, gotReq.ManualSubmitted)
+		require.True(t, gotReq.MetadataSubmitted)
+		require.Equal(t, "", gotReq.Version)
+		require.Contains(t, rec.Body.String(), "Загрузка ещё не завершена")
+
+		// Submitting a new manual pattern from unrecognized state with empty metadata fields
+		// must NOT set MetadataSubmitted=true (so parsed title/year/version aren't wiped out).
+		formNewPat := url.Values{
+			"type":            {"kino"},
+			"hash":            {"h1"},
+			"manual":          {"0"},
+			"matched_pattern": {""},
+			"pattern":         {"%t (%y)"},
+			"title":           {""},
+			"year":            {""},
+			"version":         {""},
+		}
+		reqNew := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(formNewPat.Encode()))
+		reqNew.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recNew := httptest.NewRecorder()
+		hKeep.ServeHTTP(recNew, reqNew)
+		require.Equal(t, http.StatusOK, recNew.Code)
+		require.True(t, gotReq.ManualSubmitted)
+		require.False(t, gotReq.MetadataSubmitted)
+
+		// Changing the pattern from a previously matched strategy also must NOT wipe parsed fields.
+		formChangedPat := url.Values{
+			"type":            {"kino"},
+			"hash":            {"h1"},
+			"manual":          {"0"},
+			"matched_pattern": {"%t.%y.%*"},
+			"pattern":         {"%t (%y)"},
+			"title":           {""},
+			"year":            {""},
+			"version":         {""},
+		}
+		reqChg := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(formChangedPat.Encode()))
+		reqChg.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recChg := httptest.NewRecorder()
+		hKeep.ServeHTTP(recChg, reqChg)
+		require.Equal(t, http.StatusOK, recChg.Code)
+		require.True(t, gotReq.ManualSubmitted)
+		require.False(t, gotReq.MetadataSubmitted)
 	})
 
 	t.Run("GET snapshot returns JSON attachment without secrets", func(t *testing.T) {

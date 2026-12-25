@@ -137,13 +137,19 @@ func TestService_AnalyzeMovie_ThreeStatesAndReadOnly(t *testing.T) {
 	t.Run("single-file torrent keeps rootless TargetPath", func(t *testing.T) {
 		t.Parallel()
 
+		singleParser := mediaparse.NewMovieParser(
+			[]mediaparse.ParseStrategy{
+				{Name: "SingleFile", HasRootFolder: false, FilePattern: "%t (%y)"},
+			},
+			mediaparse.MediaExtensions{Video: []string{".mkv"}},
+		)
 		reader := &fakeTorrentReader{
 			download: TorrentDownload{Hash: "h-single", Name: "Dune (2021).mkv", Category: "radarr", Size: 4800},
 			files: []TorrentFile{
 				{Name: "Dune (2021).mkv", Size: 4800},
 			},
 		}
-		svc := NewService(reader, testParser())
+		svc := NewService(reader, singleParser)
 
 		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "h-single"})
 		require.NoError(t, err)
@@ -152,6 +158,46 @@ func TestService_AnalyzeMovie_ThreeStatesAndReadOnly(t *testing.T) {
 		require.Equal(t, "Dune (2021).mkv", res.Plan.TargetName)
 		require.Len(t, res.Plan.Changes, 1)
 		require.Equal(t, "Dune (2021).mkv", res.Plan.Changes[0].TargetPath)
+	})
+
+	t.Run("MetadataSubmitted clears auto-extracted version and year", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-clear", Name: "Blade.Runner.1982.Final", Category: "radarr"},
+			files:    []TorrentFile{{Name: "Blade.Runner.1982.Final.BDRip.mkv", Size: 4000}},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{
+			TorrentHash:       "h-clear",
+			MetadataSubmitted: true,
+			Title:             "Blade Runner",
+			Year:              "1982",
+			Version:           "",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.MovieAnalysisStateSuccess, res.State)
+		require.Equal(t, "", res.Version)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, "Blade Runner (1982).mkv", res.Plan.TargetName)
+	})
+
+	t.Run("incomplete download sets IsIncomplete and warning without breaking success", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-inc", Name: "Dune (2021)", Category: "radarr", Progress: 0.42, State: "downloading"},
+			files:    []TorrentFile{{Name: "Dune (2021)/Dune (2021).mkv", Size: 4800}},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "h-inc"})
+		require.NoError(t, err)
+		require.True(t, res.IsIncomplete)
+		require.Equal(t, domain.MovieAnalysisStateSuccess, res.State)
+		require.NotEmpty(t, res.Warnings)
+		require.NotNil(t, res.Plan)
 	})
 
 	t.Run("collision with existing file blocks plan generation", func(t *testing.T) {
