@@ -200,7 +200,7 @@
 
       {{- if .IsDryRun}}
       <section class="box mb-4">
-        <form method="post" action="{{.ApplyActionURL}}">
+        <form method="post" action="{{.ApplyActionURL}}" enctype="multipart/form-data">
           {{- range .HiddenFields}}
           <input type="hidden" name="{{.Name}}" value="{{.Value}}">
           {{- end}}

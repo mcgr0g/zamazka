@@ -841,3 +841,102 @@ func TestSeriesAnalysis_T5StrategyPreservationManual422AndInvalidEpisodeNum(t *t
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 }
+
+func TestT7_SeriesMultipartAndFormErrorContentType(t *testing.T) {
+	t.Run("series apply form uses multipart/form-data", func(t *testing.T) {
+		svc := &fakeSeriesAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.SeriesAnalysisRequest) (domain.SeriesAnalysisResult, error) {
+				return domain.SeriesAnalysisResult{
+					State:       domain.SeriesAnalysisStateSuccess,
+					TorrentHash: req.TorrentHash,
+					Title:       "Andor",
+					Season:      "1",
+					SeasonCode:  "S01",
+					Plan: &domain.SeriesRenamePlan{
+						TorrentHash: req.TorrentHash,
+						Title:       "Andor",
+						Season:      "1",
+						SeasonCode:  "S01",
+						Changes: []domain.SeriesRenameChange{
+							{EpisodeNumber: 1, SourcePath: "a.mkv", TargetPath: "Andor - S01E01.mkv", TargetName: "Andor - S01E01.mkv"},
+						},
+					},
+				}, nil
+			},
+		}
+		h := newSeriesTestHandler(t, svc, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/zamazka/analysis?type=serial&hash=h-mp", http.NoBody)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), `enctype="multipart/form-data"`)
+	})
+
+	t.Run("malformed form error preserves serial and anime templates and back links", func(t *testing.T) {
+		h := newSeriesTestHandler(t, &fakeSeriesAnalysisService{}, nil)
+
+		for _, tc := range []struct {
+			name        string
+			target      string
+			referer     string
+			bodyLen     int
+			wantStatus  int
+			wantHeading string
+			wantBack    string
+		}{
+			{
+				name:        "serial query",
+				target:      "/zamazka/analysis/apply?type=serial",
+				wantStatus:  http.StatusBadRequest,
+				wantHeading: "Анализ сериала",
+				wantBack:    "/zamazka/downloads?type=serial",
+			},
+			{
+				name:        "anime query",
+				target:      "/zamazka/analysis/apply?type=anime",
+				wantStatus:  http.StatusBadRequest,
+				wantHeading: "Анализ аниме",
+				wantBack:    "/zamazka/downloads?type=anime",
+			},
+			{
+				name:        "serial referer fallback on 413",
+				target:      "/zamazka/analysis/apply",
+				referer:     "http://example.local/zamazka/analysis?type=serial&hash=h-big",
+				bodyLen:     maxAnalysisFormBytes + 1,
+				wantStatus:  http.StatusRequestEntityTooLarge,
+				wantHeading: "Анализ сериала",
+				wantBack:    "/zamazka/downloads?type=serial",
+			},
+			{
+				name:        "anime referer fallback on malformed form",
+				target:      "/zamazka/analysis/apply",
+				referer:     "http://example.local/zamazka/analysis?type=anime&hash=h-bad",
+				wantStatus:  http.StatusBadRequest,
+				wantHeading: "Анализ аниме",
+				wantBack:    "/zamazka/downloads?type=anime",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bodyContent := "bad-multipart-body"
+				if tc.bodyLen > 0 {
+					bodyContent = strings.Repeat("a", tc.bodyLen)
+				}
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.target, strings.NewReader(bodyContent))
+				if tc.bodyLen > 0 {
+					req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				} else {
+					req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")
+				}
+				if tc.referer != "" {
+					req.Header.Set("Referer", tc.referer)
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				require.Equal(t, tc.wantStatus, rec.Code)
+				body := rec.Body.String()
+				require.Contains(t, body, tc.wantHeading)
+				require.Contains(t, body, tc.wantBack)
+			})
+		}
+	})
+}

@@ -50,7 +50,7 @@
     - `D5`: заменить строгий `pathsEqual` (`filepath.Clean`) в `waitForTorrentMove` на сопоставление с учётом symlink и регистронезависимости ФС (по аналогии с `animeprocessing/paths.go`); заполнять `RemainingSteps` (включая шаг сохранения истории) при сбое ожидания переноса.
     - `B3`: не проглатывать молча ошибку `GetDownload` (и `GetCategorySavePath` при `AutoTMM`) в `executeSyncDryRun` — добавлять явное предупреждение в `DryRun` (или явно возвращать ошибку недоступности/отсутствия загрузки, уточнив контракт в спеке).
 
-- [ ] **T7 (P2, гигиена — `B6`). Мелкий техдолг веб-слоя и `applyprocessing`**
+- [x] **T7 (P2, гигиена — `B6`). Мелкий техдолг веб-слоя и `applyprocessing`**
   - *Затронуто:* `internal/web/analysis_dispatch.go`, `internal/web/series_analysis.go`, `internal/web/templates/series_analysis.html`, `internal/usecase/applyprocessing/sync_apply.go`.
   - *Задачи:*
     - `renderAnalysisFormError` (`413` / битая форма) должен рендерить шаблон и ссылку «Назад» по фактическому типу контента (`kino`/`serial`/`anime`), а не всегда `movieAnalysis`;

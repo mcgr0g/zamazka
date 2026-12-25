@@ -211,25 +211,16 @@ func (h *appHandler) handleSeriesApplyPost(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	headerTitle := "Применение плана"
-	heading := "Применение плана ещё не подключено"
-	message := "Подготовленный план переименования сериала передан корректно, но выполнение переименования будет подключено на этапе apply-processing."
-	if dryRun {
-		headerTitle = "Пробный запуск (DryRun)"
-		heading = "Пробный запуск ещё не подключён"
-		message = "Запрос пробного запуска (DryRun) по подготовленному плану сериала передан корректно, но проверка без изменений будет подключена на этапе apply-processing."
-	}
-
-	data := handoffUnavailableViewData{
-		StylesheetURL: h.prefix + staticBulmaSuffix,
-		BackURL:       h.seriesAnalysisURL(hash),
-		HeaderTitle:   headerTitle,
-		Heading:       heading,
-		Message:       message,
-		DetailLabel:   "Диапазон имён Jellyfin",
-		DetailValue:   plan.RangeSummary,
-	}
-	h.renderTemplate(w, r, http.StatusNotImplemented, h.pages.handoffUnavailable, data, "handoff_unavailable")
+	h.renderApplyUnavailableHandoff(
+		w,
+		r,
+		h.seriesAnalysisURL(hash),
+		dryRun,
+		"Подготовленный план переименования сериала передан корректно, но выполнение переименования будет подключено на этапе apply-processing.",
+		"Запрос пробного запуска (DryRun) по подготовленному плану сериала передан корректно, но проверка без изменений будет подключена на этапе apply-processing.",
+		"Диапазон имён Jellyfin",
+		plan.RangeSummary,
+	)
 }
 
 func (h *appHandler) renderSeriesApplyBadRequest(w http.ResponseWriter, r *http.Request, hash, message string) {

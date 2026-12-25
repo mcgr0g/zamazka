@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -23,17 +24,78 @@ func parseAnalysisForm(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *appHandler) renderAnalysisFormError(w http.ResponseWriter, r *http.Request, err error, badRequestMsg string) {
+	contentType := detectAnalysisFormContentType(r)
 	var maxBytesErr *http.MaxBytesError
 	if errors.As(err, &maxBytesErr) {
+		h.renderAnalysisErrorPage(
+			w,
+			r,
+			contentType,
+			http.StatusRequestEntityTooLarge,
+			"Размер передаваемых данных формы превышает допустимый предел (16 МиБ).",
+			"analysis_too_large",
+		)
+		return
+	}
+	h.renderAnalysisErrorPage(w, r, contentType, http.StatusBadRequest, badRequestMsg, "analysis_bad_request")
+}
+
+func detectAnalysisFormContentType(r *http.Request) domain.DownloadCategory {
+	candidates := []string{
+		r.URL.Query().Get("type"),
+	}
+	if r.PostForm != nil {
+		candidates = append(candidates, r.PostForm.Get("type"))
+	}
+	if r.MultipartForm != nil {
+		if vals := r.MultipartForm.Value["type"]; len(vals) > 0 {
+			candidates = append(candidates, vals[0])
+		}
+	}
+	if ref := strings.TrimSpace(r.Referer()); ref != "" {
+		if parsedRef, err := url.Parse(ref); err == nil {
+			candidates = append(candidates, parsedRef.Query().Get("type"))
+		}
+	}
+	for _, raw := range candidates {
+		if ct, err := parseContentType(raw, false); err == nil {
+			return ct
+		}
+	}
+	return domain.CategoryKino
+}
+
+func (h *appHandler) renderAnalysisErrorPage(
+	w http.ResponseWriter,
+	r *http.Request,
+	contentType domain.DownloadCategory,
+	status int,
+	message string,
+	logLabel string,
+) {
+	switch contentType {
+	case domain.CategorySerial:
+		data := seriesAnalysisViewData{
+			StylesheetURL: h.prefix + staticBulmaSuffix,
+			BackURL:       h.downloadsListURL(domain.CategorySerial),
+			ErrorMessage:  message,
+		}
+		h.renderTemplate(w, r, status, h.pages.seriesAnalysis, data, logLabel)
+	case domain.CategoryAnime:
+		data := animeAnalysisViewData{
+			StylesheetURL: h.prefix + staticBulmaSuffix,
+			BackURL:       h.downloadsListURL(domain.CategoryAnime),
+			ErrorMessage:  message,
+		}
+		h.renderTemplate(w, r, status, h.pages.animeAnalysis, data, logLabel)
+	default:
 		data := movieAnalysisViewData{
 			StylesheetURL: h.prefix + staticBulmaSuffix,
 			BackURL:       h.downloadsListURL(domain.CategoryKino),
-			ErrorMessage:  "Размер передаваемых данных формы превышает допустимый предел (16 МиБ).",
+			ErrorMessage:  message,
 		}
-		h.renderTemplate(w, r, http.StatusRequestEntityTooLarge, h.pages.movieAnalysis, data, "analysis_too_large")
-		return
+		h.renderTemplate(w, r, status, h.pages.movieAnalysis, data, logLabel)
 	}
-	h.renderMovieAnalysisBadRequest(w, r, badRequestMsg)
 }
 
 func (h *appHandler) handleAnalysisPost(w http.ResponseWriter, r *http.Request) {
