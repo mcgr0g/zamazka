@@ -27,6 +27,7 @@ const (
 	stepKindLabelRename   = "Переименование"
 	stepKindLabelCategory = "Категория"
 	stepKindLabelIgnore   = "Файл .ignore"
+	stepKindLabelHistory  = "Сохранение в историю"
 )
 
 type resultHiddenField struct {
@@ -458,6 +459,14 @@ func commonApplySentinelMappings() []applySentinelErrorMapping {
 			actionLabel: labelRepeatAnalysis,
 		},
 		{
+			target:      domain.ErrApplyCategoryMismatch,
+			status:      http.StatusConflict,
+			heading:     "Категория загрузки изменилась",
+			message:     "Загрузка больше не находится в ожидаемой категории для анализа. Обновите список загрузок перед повторным применением.",
+			bannerClass: warningTagClass,
+			actionLabel: labelRepeatAnalysis,
+		},
+		{
 			target:      domain.ErrApplyPlanCorrupted,
 			status:      http.StatusUnprocessableEntity,
 			heading:     "Сохранённый план повреждён",
@@ -536,7 +545,7 @@ func commonApplySentinelMappings() []applySentinelErrorMapping {
 			target:      domain.ErrApplyTargetCategoryNotSet,
 			status:      http.StatusUnprocessableEntity,
 			heading:     "Применение не запущено",
-			message:     "В qBittorrent не задан путь сохранения целевой категории после обогащения. Укажите каталог категории в настройках qBittorrent и повторите попытку.",
+			message:     "В qBittorrent не задан явный путь сохранения целевой категории после обогащения (путь по умолчанию не допускается). Укажите каталог категории в настройках qBittorrent и повторите попытку.",
 			bannerClass: dangerBannerClass,
 			actionLabel: labelBackToAnalysis,
 		},
@@ -643,6 +652,8 @@ func applyStepKindLabel(kind string) string {
 		return stepKindLabelCategory
 	case domain.ApplyStepKindIgnore:
 		return stepKindLabelIgnore
+	case domain.ApplyStepKindHistory:
+		return stepKindLabelHistory
 	default:
 		return kind
 	}

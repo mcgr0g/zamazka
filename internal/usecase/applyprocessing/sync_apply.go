@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -81,19 +82,31 @@ func (s *Service) applySync(ctx context.Context, spec *syncApplySpec) (domain.Ap
 }
 
 func (s *Service) executeSyncDryRun(ctx context.Context, spec *syncApplySpec) domain.ApplyResult {
-	var sourcePath, targetPath, fromCategory, dlName string
+	var (
+		sourcePath   string
+		targetPath   string
+		fromCategory string
+		dlName       string
+		warnings     []string
+	)
 	fromCategory = spec.pendingCategory
 
 	if s.torrents != nil {
-		if dl, err := s.torrents.GetDownload(ctx, spec.hash); err == nil {
+		dl, err := s.torrents.GetDownload(ctx, spec.hash)
+		if err != nil {
+			warnings = append(warnings, "Не удалось получить актуальные сведения загрузки из qBittorrent — пути и текущая категория не уточнены.")
+		} else {
 			dlName = dl.Name
 			sourcePath = cleanSavePath(dl.SavePath)
 			targetPath = sourcePath
 			if cat := strings.TrimSpace(dl.Category); cat != "" {
 				fromCategory = cat
 			}
-			if dl.AutoTMM && spec.targetCategory != "" {
-				if catSavePath, catErr := s.torrents.GetCategorySavePath(ctx, spec.targetCategory); catErr == nil {
+			if spec.targetCategory != "" {
+				catSavePath, catErr := s.torrents.GetCategorySavePath(ctx, spec.targetCategory)
+				if catErr != nil {
+					warnings = append(warnings, "Не удалось получить путь сохранения целевой категории из qBittorrent — целевой каталог не уточнён.")
+				} else if dl.AutoTMM {
 					if cleaned := cleanSavePath(catSavePath); cleaned != "" {
 						targetPath = cleaned
 					}
@@ -114,10 +127,19 @@ func (s *Service) executeSyncDryRun(ctx context.Context, spec *syncApplySpec) do
 		FromCategory:   fromCategory,
 		TargetCategory: spec.targetCategory,
 		Operations:     buildSyncOperations(spec.renames, fromCategory, spec.targetCategory),
+		Warnings:       warnings,
 	}
 }
 
 func (s *Service) executeSyncApply(ctx context.Context, spec *syncApplySpec, dl *TorrentDownload) (domain.ApplyResult, error) {
+	if spec.pendingCategory != "" && strings.TrimSpace(dl.Category) != spec.pendingCategory {
+		return domain.ApplyResult{}, fmt.Errorf(
+			"%w: expected category %q, got %q",
+			domain.ErrApplyCategoryMismatch,
+			spec.pendingCategory,
+			strings.TrimSpace(dl.Category),
+		)
+	}
 	if spec.targetCategory == "" {
 		return domain.ApplyResult{}, domain.ErrApplyTargetCategoryNotSet
 	}
@@ -228,7 +250,13 @@ func (s *Service) executeSyncMutations(
 				FailedStage:     domain.ApplyStageWaitMove,
 				FailedStepLabel: fmt.Sprintf("wait for move to %s", expectedTargetSavePath),
 				ExecutedSteps:   executedAll,
-				Cause:           err,
+				RemainingSteps: []domain.ApplyExecutedStep{
+					{
+						Kind:  domain.ApplyStepKindHistory,
+						Label: fmt.Sprintf("save %s history", spec.contentType),
+					},
+				},
+				Cause: err,
 			}
 		}
 		actualSavePath = movedPath
@@ -499,9 +527,29 @@ func cleanSavePath(raw string) string {
 }
 
 func pathsEqual(a, b string) bool {
-	ca := cleanSavePath(a)
-	cb := cleanSavePath(b)
-	return ca != "" && ca == cb
+	ca := resolveComparablePath(a)
+	cb := resolveComparablePath(b)
+	if ca == "" || cb == "" {
+		return false
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func resolveComparablePath(raw string) string {
+	cleaned := cleanSavePath(raw)
+	if cleaned == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = filepath.Clean(abs)
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return cleaned
 }
 
 func normalizeProcessMode(mode domain.ProcessMode) string {

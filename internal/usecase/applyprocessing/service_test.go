@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1654,4 +1656,165 @@ func TestApplySeries_EpisodeZeroGetsE00Code(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, res.Operations)
 	require.Equal(t, "E00", res.Operations[0].EpisodeCode)
+}
+
+func TestApplySync_T6CategoryMismatchDryRunWarningsAndWaitMove(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("R2 rejects download outside pendingCategory before mutations", func(t *testing.T) {
+		const hash = "h-cat-mismatch"
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, Category: "movie-ready", SavePath: "/dl"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+		}
+		hs := &fakeHistoryStore{}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-ready",
+		}, nil)
+
+		_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, domain.ErrApplyCategoryMismatch)
+		require.Zero(t, tc.renameCalls)
+		require.Zero(t, tc.setCategoryCalls)
+		require.Zero(t, hs.saveKinoCalls)
+	})
+
+	t.Run("B3 DryRun adds warning when GetDownload or GetCategorySavePath fails", func(t *testing.T) {
+		const hash = "h-dry-warn"
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+
+		tcDL := &fakeTorrentClient{downloadErr: domain.ErrApplyQBittorrentUnavailable}
+		svcDL := applyprocessing.NewService(tcDL, &fakeHistoryStore{}, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-ready",
+		}, nil)
+		resDL, err := svcDL.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan, DryRun: true})
+		require.NoError(t, err)
+		require.Equal(t, domain.ApplyStateDryRun, resDL.State)
+		require.NotEmpty(t, resDL.Warnings)
+
+		tcCat := &fakeTorrentClient{
+			download:            applyprocessing.TorrentDownload{Hash: hash, Category: "movie-pending", SavePath: "/dl", AutoTMM: true},
+			categorySavePathErr: domain.ErrApplyTargetCategoryNotSet,
+		}
+		svcCat := applyprocessing.NewService(tcCat, &fakeHistoryStore{}, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-ready",
+		}, nil)
+		resCat, err := svcCat.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan, DryRun: true})
+		require.NoError(t, err)
+		require.Equal(t, domain.ApplyStateDryRun, resCat.State)
+		require.NotEmpty(t, resCat.Warnings)
+
+		tcCatNoAuto := &fakeTorrentClient{
+			download:            applyprocessing.TorrentDownload{Hash: hash, Category: "movie-pending", SavePath: "/dl", AutoTMM: false},
+			categorySavePathErr: domain.ErrApplyTargetCategoryNotSet,
+		}
+		svcCatNoAuto := applyprocessing.NewService(tcCatNoAuto, &fakeHistoryStore{}, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-ready",
+		}, nil)
+		resCatNoAuto, err := svcCatNoAuto.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan, DryRun: true})
+		require.NoError(t, err)
+		require.Equal(t, domain.ApplyStateDryRun, resCatNoAuto.State)
+		require.Equal(t, "/dl", resCatNoAuto.TargetPath)
+		require.NotEmpty(t, resCatNoAuto.Warnings)
+	})
+
+	t.Run("D5 waitForTorrentMove accepts symlink target path", func(t *testing.T) {
+		const hash = "h-wait-symlink"
+		root := t.TempDir()
+		pendingDir := filepath.Join(root, "pending")
+		realReadyDir := filepath.Join(root, "ready-real")
+		linkReadyDir := filepath.Join(root, "ready-link")
+		require.NoError(t, os.MkdirAll(pendingDir, 0o750))
+		require.NoError(t, os.MkdirAll(realReadyDir, 0o750))
+		require.NoError(t, os.Symlink(realReadyDir, linkReadyDir))
+
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+
+		tc := &fakeTorrentClient{
+			downloads: []applyprocessing.TorrentDownload{
+				{
+					Hash:     hash,
+					Category: "movie-pending",
+					SavePath: pendingDir,
+					State:    "stalledUP",
+					AutoTMM:  true,
+				},
+				{
+					Hash:     hash,
+					Category: "movie-ready",
+					SavePath: realReadyDir,
+					State:    "stalledUP",
+					AutoTMM:  true,
+				},
+			},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+			categorySavePaths: map[string]string{"movie-ready": linkReadyDir},
+		}
+		hs := &fakeHistoryStore{}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-ready",
+			MoveWaitTimeout:       200 * time.Millisecond,
+			MovePollInterval:      5 * time.Millisecond,
+		}, nil)
+
+		res, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+		require.NoError(t, err)
+		require.Equal(t, domain.ApplyStateCompleted, res.State)
+		require.Equal(t, realReadyDir, res.TargetPath)
+		require.Equal(t, 1, hs.saveKinoCalls)
+	})
+
+	t.Run("D5 waitForTorrentMove populates RemainingSteps with history step on timeout", func(t *testing.T) {
+		const hash = "h-wait-rem"
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{
+				Hash:     hash,
+				Category: "movie-pending",
+				SavePath: "/dl/pending",
+				State:    "moving",
+				AutoTMM:  true,
+			},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+			categorySavePaths: map[string]string{"movie-ready": "/dl/ready"},
+		}
+		svc := applyprocessing.NewService(tc, &fakeHistoryStore{}, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-ready",
+			MoveWaitTimeout:       20 * time.Millisecond,
+			MovePollInterval:      5 * time.Millisecond,
+		}, nil)
+
+		_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+		var partial *domain.ApplyPartialError
+		require.ErrorAs(t, err, &partial)
+		require.Equal(t, domain.ApplyStageWaitMove, partial.FailedStage)
+		require.Len(t, partial.RemainingSteps, 1)
+		require.Equal(t, domain.ApplyStepKindHistory, partial.RemainingSteps[0].Kind)
+	})
 }

@@ -11,6 +11,8 @@ import (
 var (
 	// ErrApplySnapshotMismatch означает, что состав или размеры файлов загрузки изменились после анализа.
 	ErrApplySnapshotMismatch = errors.New("input snapshot mismatch")
+	// ErrApplyCategoryMismatch означает, что категория загрузки больше не совпадает с ожидаемой pending-категорией.
+	ErrApplyCategoryMismatch = errors.New("download category changed since analysis")
 	// ErrApplyPlanCorrupted означает несовпадение сохранённой контрольной суммы плана с его JSON-представлением.
 	ErrApplyPlanCorrupted = errors.New("saved plan digest mismatch")
 	// ErrApplyInvalidSnapshot означает отсутствие или некорректность снимка входных файлов.
@@ -49,11 +51,12 @@ const (
 	ApplyStepKindRename   = "rename"
 	ApplyStepKindCategory = "category"
 	ApplyStepKindIgnore   = "ignore"
+	ApplyStepKindHistory  = "history"
 )
 
 // ApplyExecutedStep описывает выполненный или оставшийся шаг при частичном сбое применения.
 type ApplyExecutedStep struct {
-	Kind       string // "rename" | "category" | "ignore"
+	Kind       string // "rename" | "category" | "ignore" | "history"
 	Label      string
 	SourcePath string
 	TargetPath string

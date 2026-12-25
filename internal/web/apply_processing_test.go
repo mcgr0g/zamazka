@@ -675,6 +675,10 @@ func TestAnimeApplyAndRetry_ApplyProcessingErrorsAndDiagnostics(t *testing.T) {
 							SourcePath: "ani-raw",
 							TargetPath: "ani-ready",
 						},
+						{
+							Kind:  domain.ApplyStepKindHistory,
+							Label: "save anime history",
+						},
 					},
 					Cause: tc.cause,
 				}
@@ -715,6 +719,7 @@ func TestAnimeApplyAndRetry_ApplyProcessingErrorsAndDiagnostics(t *testing.T) {
 				require.Contains(t, remainingText, "Не выполнено")
 				require.Contains(t, remainingText, "ep.02.mkv")
 				require.Contains(t, remainingText, "ani-ready")
+				require.Contains(t, remainingText, "Сохранение в историю")
 			})
 		}
 	})
@@ -800,6 +805,12 @@ func TestAnimeApplyAndRetry_ApplyProcessingErrorsAndDiagnostics(t *testing.T) {
 				err:        domain.ErrApplyDownloadNotFound,
 				wantStatus: http.StatusNotFound,
 				wantSubstr: "не найдена",
+			},
+			{
+				name:       "409 ErrApplyCategoryMismatch",
+				err:        domain.ErrApplyCategoryMismatch,
+				wantStatus: http.StatusConflict,
+				wantSubstr: "Категория загрузки изменилась",
 			},
 			{
 				name:       "503 ErrApplyQBittorrentUnavailable",
@@ -1497,6 +1508,12 @@ func TestMovieAndSeriesApply_ErrorsAndDiagnostics(t *testing.T) {
 				err:        domain.ErrApplyDownloadNotFound,
 				wantStatus: http.StatusNotFound,
 				wantSubstr: "не найдена",
+			},
+			{
+				name:       "409 ErrApplyCategoryMismatch",
+				err:        domain.ErrApplyCategoryMismatch,
+				wantStatus: http.StatusConflict,
+				wantSubstr: "Категория загрузки изменилась",
 			},
 			{
 				name:       "503 ErrApplyQBittorrentUnavailable",

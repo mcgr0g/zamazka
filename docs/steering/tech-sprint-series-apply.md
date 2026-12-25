@@ -41,7 +41,7 @@
     - `B4`: `ApplySeries` теряет метку `E00` (`if ch.EpisodeNumber > 0`), `parseSeriesRenameChangesFromPost` игнорирует ошибку `strconv.Atoi` и делает `strings.TrimSpace` на `SourcePath`/`TargetPath` (как и `ApplyMovie`/`ApplySeries`).
   - *Решение:* уточнить в спеке `series-analysis` сохранение контекста стратегии при неизменном паттерне; в `422` пересчитывать с исходным ручным паттерном/названием/сезоном и пустым `EpisodeSelections`; исправить `EpisodeNumber >= 0` для `E00`, проверку `strconv.Atoi` и согласовать обработку пробелов в путях с `domain.NormalizeSnapshotPath`.
 
-- [ ] **T6 (P1, поведение `apply-processing` — `R2`, `D4`, `D5`, `B3`). Строгая категория, `SavePath`, `waitForTorrentMove` и ошибки `DryRun`**
+- [x] **T6 (P1, поведение `apply-processing` — `R2`, `D4`, `D5`, `B3`). Строгая категория, `SavePath`, `waitForTorrentMove` и ошибки `DryRun`**
   - *Затронуто:* `apply-processing`, `docs/system/contracts/analysis-and-plan.md`, `internal/usecase/applyprocessing`, `cmd/zamazka/apply_processing_adapter.go`.
   - *Согласованные продуктовые решения:*
     - **`R2` (подтверждено владельцем):** при синхронном применении фильма/сериала (`applySync`) требовать, чтобы раздача всё ещё находилась в настроенной `pending`-категории (при непустом `pendingCategory`); при несовпадении останавливать применение до мутаций с ошибкой конфликта состояния (HTTP `409`).
