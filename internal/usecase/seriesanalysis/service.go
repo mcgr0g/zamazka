@@ -145,6 +145,7 @@ func (s *Service) AnalyzeSeries(ctx context.Context, req domain.SeriesAnalysisRe
 	result.Warnings = append(result.Warnings, warnings...)
 	result.Conflicts = conflicts
 
+	snap := s.buildInputSnapshot(dl.Hash, result.AllFiles)
 	plan, unavailableReason := buildSeriesRenamePlan(&seriesPlanInput{
 		hash:               dl.Hash,
 		title:              title,
@@ -156,12 +157,16 @@ func (s *Service) AnalyzeSeries(ctx context.Context, req domain.SeriesAnalysisRe
 		missingEpisodes:    missingEpisodes,
 		unrecognizedVideos: outcome.UnrecognizedVideos,
 		mixedSeasons:       mixedSeasons,
+		snapshotFiles:      snap.Files,
 	})
 	if plan != nil {
-		plan.Snapshot = s.buildInputSnapshot(dl.Hash, result.AllFiles)
+		plan.Snapshot = snap
 	}
 	result.Plan = plan
 	result.PlanUnavailableReason = unavailableReason
+	if plan == nil && strings.HasPrefix(unavailableReason, planCollisionReasonPrefix) {
+		result.Conflicts = append(result.Conflicts, unavailableReason)
+	}
 
 	if isCleanSeriesSuccess(hasEpisodeConflict, missingEpisodes, outcome.UnrecognizedVideos, mixedSeasons, title, season, plan) {
 		result.State = domain.SeriesAnalysisStateSuccess
@@ -512,6 +517,9 @@ func collectSeriesIssues(
 	return warnings, conflicts
 }
 
+const planCollisionReasonPrefix = "Обнаружен конфликт итоговых путей:"
+const planCollisionUserMessage = planCollisionReasonPrefix + " несколько файлов претендуют на одно имя или итоговое имя совпадает с существующим файлом раздачи. Уточните название, сезон или выбор файлов."
+
 type seriesPlanInput struct {
 	hash               string
 	title              string
@@ -523,6 +531,7 @@ type seriesPlanInput struct {
 	missingEpisodes    []int
 	unrecognizedVideos []string
 	mixedSeasons       bool
+	snapshotFiles      []domain.InputSnapshotFile
 }
 
 func validateSeriesRequest(req *domain.SeriesAnalysisRequest) error {
@@ -595,15 +604,22 @@ func writeConfigUint32(h interface{ Write([]byte) (int, error) }, n int) {
 	_, _ = h.Write(lenBuf[:])
 }
 
-func buildSeriesRenamePlan(in *seriesPlanInput) (plan *domain.SeriesRenamePlan, unavailableReason string) {
+func seriesPlanPreconditionReason(in *seriesPlanInput) string {
 	if in.mixedSeasons {
-		return nil, "Уточните номер сезона, чтобы сформировать план переименования."
+		return "Уточните номер сезона, чтобы сформировать план переименования."
 	}
 	if strings.TrimSpace(in.title) == "" {
-		return nil, "Укажите название сериала, чтобы сформировать итоговые имена Jellyfin."
+		return "Укажите название сериала, чтобы сформировать итоговые имена Jellyfin."
 	}
 	if strings.TrimSpace(in.season) == "" || in.seasonCode == "" {
-		return nil, "Укажите корректный номер сезона, чтобы сформировать итоговые имена Jellyfin."
+		return "Укажите корректный номер сезона, чтобы сформировать итоговые имена Jellyfin."
+	}
+	return ""
+}
+
+func buildSeriesRenamePlan(in *seriesPlanInput) (plan *domain.SeriesRenamePlan, unavailableReason string) {
+	if reason := seriesPlanPreconditionReason(in); reason != "" {
+		return nil, reason
 	}
 
 	changes := make([]domain.SeriesRenameChange, 0, len(in.groups))
@@ -643,6 +659,10 @@ func buildSeriesRenamePlan(in *seriesPlanInput) (plan *domain.SeriesRenamePlan, 
 		return nil, "Не выбран ни один эпизод для переименования."
 	}
 
+	if err := validateSeriesRenameChanges(changes, in.snapshotFiles); err != nil {
+		return nil, planCollisionUserMessage
+	}
+
 	firstTarget := changes[0].TargetName
 	lastTarget := changes[len(changes)-1].TargetName
 	rangeSummary := firstTarget
@@ -668,10 +688,21 @@ func buildSeriesRenamePlan(in *seriesPlanInput) (plan *domain.SeriesRenamePlan, 
 	}, ""
 }
 
+func validateSeriesRenameChanges(changes []domain.SeriesRenameChange, snapshotFiles []domain.InputSnapshotFile) error {
+	pairs := make([]domain.RenamePair, 0, len(changes))
+	for i := range changes {
+		pairs = append(pairs, domain.RenamePair{
+			SourcePath: changes[i].SourcePath,
+			TargetPath: changes[i].TargetPath,
+		})
+	}
+	return domain.ValidateRenamePairsAgainstSnapshot(pairs, snapshotFiles)
+}
+
 func buildTargetPath(sourcePath, targetName string) string {
-	slashSrc := strings.ReplaceAll(sourcePath, "\\", "/")
+	slashSrc := domain.NormalizeSnapshotPath(sourcePath)
 	dir := path.Dir(slashSrc)
-	if dir != "." && dir != "" {
+	if dir != "." && dir != "" && dir != "/" {
 		return path.Join(dir, targetName)
 	}
 	return targetName

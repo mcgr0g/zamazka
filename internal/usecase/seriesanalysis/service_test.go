@@ -912,3 +912,26 @@ func TestService_AnalyzeSeries_PopulatesPlanMetadataAndInputSnapshot(t *testing.
 		require.NotEqual(t, resA.Plan.Snapshot.ConfigVersion, resAlt.Plan.Snapshot.ConfigVersion)
 	})
 }
+
+func TestAnalyzeSeries_DetectsTargetPathCollisionWithExistingFile(t *testing.T) {
+	ctx := context.Background()
+	parser := mediaparse.NewSeriesParser(
+		[]mediaparse.ParseStrategy{{Name: "Standard", FilePattern: "%t S%sE%e %*"}},
+		mediaparse.MediaExtensions{Video: []string{".mkv"}},
+	)
+	svc := NewService(&fakeTorrentReader{
+		download: TorrentDownload{Hash: "h-series-collide", Name: "Show", Category: "serial", Progress: 1},
+		files: []TorrentFile{
+			{Name: "Show S01E01 1080p.mkv", Size: 1000},
+			{Name: "Show - S01E01.mkv", Size: 500},
+		},
+	}, parser)
+
+	res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{TorrentHash: "h-series-collide"})
+	require.NoError(t, err)
+	require.Equal(t, domain.SeriesAnalysisStateConflicts, res.State)
+	require.Nil(t, res.Plan)
+	require.Contains(t, res.PlanUnavailableReason, "конфликт итоговых путей")
+	require.NotContains(t, res.PlanUnavailableReason, "invalid apply plan")
+	require.NotEmpty(t, res.Conflicts)
+}

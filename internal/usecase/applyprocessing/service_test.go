@@ -1464,3 +1464,125 @@ func TestApplySync_PartialFailuresAndHistorySaveError(t *testing.T) {
 		require.Contains(t, logBuf.String(), `"msg":"apply processing failed"`)
 	})
 }
+
+func TestApplySync_ValidatesChangesAgainstSnapshotAndCollisions(t *testing.T) {
+	ctx := context.Background()
+	const hash = "h-series-validate"
+	snap := domain.BuildInputSnapshot(hash, []domain.InputSnapshotFile{
+		{Path: "Show/ep01.mkv", Size: 1000, Kind: "main"},
+		{Path: "Show/ep02.mkv", Size: 1000, Kind: "main"},
+		{Path: "Show/Show - S01E01.mkv", Size: 500, Kind: "unrecognized"},
+	}, "v1", "cfg1")
+
+	cases := []struct {
+		name    string
+		changes []domain.SeriesRenameChange
+	}{
+		{
+			name: "source not in snapshot",
+			changes: []domain.SeriesRenameChange{
+				{EpisodeNumber: 1, SourcePath: "Show/tampered.mkv", TargetPath: "Show/Show - S01E03.mkv"},
+			},
+		},
+		{
+			name: "target path traversal",
+			changes: []domain.SeriesRenameChange{
+				{EpisodeNumber: 1, SourcePath: "Show/ep01.mkv", TargetPath: "../escape.mkv"},
+			},
+		},
+		{
+			name: "duplicate target path",
+			changes: []domain.SeriesRenameChange{
+				{EpisodeNumber: 1, SourcePath: "Show/ep01.mkv", TargetPath: "Show/Show - S01E09.mkv"},
+				{EpisodeNumber: 2, SourcePath: "Show/ep02.mkv", TargetPath: "Show/Show - S01E09.mkv"},
+			},
+		},
+		{
+			name: "collision with unrecognized file in snapshot",
+			changes: []domain.SeriesRenameChange{
+				{EpisodeNumber: 1, SourcePath: "Show/ep01.mkv", TargetPath: "Show/Show - S01E01.mkv"},
+			},
+		},
+		{
+			name: "overlapping rename chain",
+			changes: []domain.SeriesRenameChange{
+				{EpisodeNumber: 1, SourcePath: "Show/ep01.mkv", TargetPath: "Show/ep02.mkv"},
+				{EpisodeNumber: 2, SourcePath: "Show/ep02.mkv", TargetPath: "Show/Show - S01E02.mkv"},
+			},
+		},
+	}
+
+	for _, tcCase := range cases {
+		t.Run(tcCase.name, func(t *testing.T) {
+			tc := &fakeTorrentClient{
+				download: applyprocessing.TorrentDownload{Hash: hash, Category: "series-pending", SavePath: "/dl"},
+				files: []applyprocessing.TorrentFile{
+					{Name: "Show/ep01.mkv", Size: 1000},
+					{Name: "Show/ep02.mkv", Size: 1000},
+					{Name: "Show/Show - S01E01.mkv", Size: 500},
+				},
+			}
+			hs := &fakeHistoryStore{}
+			svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+				SeriesPendingCategory:  "series-pending",
+				SeriesEnrichedCategory: "series-ready",
+			}, nil)
+
+			plan := domain.SeriesRenamePlan{
+				TorrentHash: hash,
+				Title:       "Show",
+				Season:      "1",
+				SeasonCode:  "S01",
+				Mode:        domain.ModeAuto,
+				Snapshot:    snap,
+				Changes:     tcCase.changes,
+			}
+
+			_, err := svc.ApplySeries(ctx, &domain.SeriesApplyRequest{Plan: plan})
+			require.ErrorIs(t, err, domain.ErrApplyInvalidPlan)
+			require.Zero(t, tc.renameCalls, "must stop before first RenameFile")
+			require.Zero(t, tc.setCategoryCalls)
+			require.Zero(t, hs.saveSerialCalls)
+		})
+	}
+
+	t.Run("ApplyMovie rejects source not in snapshot and target traversal", func(t *testing.T) {
+		movieSnap := newTestSnapshot("h-movie-validate")
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: "h-movie-validate", Category: "movie-pending", SavePath: "/dl"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+		}
+		hs := &fakeHistoryStore{}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-ready",
+		}, nil)
+
+		badSrc := domain.MovieRenamePlan{
+			TorrentHash: "h-movie-validate",
+			Title:       "Movie",
+			Snapshot:    movieSnap,
+			Changes:     []domain.MovieRenameChange{{SourcePath: "Show/other.mkv", TargetPath: "Show/Movie.mkv"}},
+		}
+		_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: badSrc})
+		require.ErrorIs(t, err, domain.ErrApplyInvalidPlan)
+
+		badDst := domain.MovieRenamePlan{
+			TorrentHash: "h-movie-validate",
+			Title:       "Movie",
+			Snapshot:    movieSnap,
+			Changes:     []domain.MovieRenameChange{{SourcePath: "Show/Ep01.mkv", TargetPath: "../escape.mkv"}},
+		}
+		_, err = svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: badDst})
+		require.ErrorIs(t, err, domain.ErrApplyInvalidPlan)
+
+		// DryRun также обязан отклонять некорректный TargetPath.
+		_, err = svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: badDst, DryRun: true})
+		require.ErrorIs(t, err, domain.ErrApplyInvalidPlan)
+		require.Zero(t, tc.renameCalls)
+		require.Zero(t, hs.saveKinoCalls)
+	})
+}

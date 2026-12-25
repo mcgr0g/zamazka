@@ -43,6 +43,10 @@ type syncApplySpec struct {
 
 func (s *Service) applySync(ctx context.Context, spec *syncApplySpec) (domain.ApplyResult, error) {
 	if spec.dryRun {
+		if valErr := validateSyncRenamePairs(spec.renames); valErr != nil {
+			s.logApplyFailed(ctx, spec.contentType, spec.hash, true, valErr)
+			return domain.ApplyResult{}, valErr
+		}
 		res := s.executeSyncDryRun(ctx, spec)
 		s.logApplyBlueprint(ctx, &res)
 		return res, nil
@@ -59,6 +63,11 @@ func (s *Service) applySync(ctx context.Context, spec *syncApplySpec) (domain.Ap
 	if err != nil {
 		s.logApplyFailed(ctx, spec.contentType, spec.hash, false, err)
 		return domain.ApplyResult{}, err
+	}
+
+	if valErr := validateSyncRenames(spec.renames, spec.snapshot.Files); valErr != nil {
+		s.logApplyFailed(ctx, spec.contentType, spec.hash, false, valErr)
+		return domain.ApplyResult{}, valErr
 	}
 
 	res, err := s.executeSyncApply(ctx, spec, &dl)
@@ -443,6 +452,25 @@ func isNoOpRename(sourcePath, targetPath string) bool {
 		return true
 	}
 	return domain.NormalizeSnapshotPath(sourcePath) == domain.NormalizeSnapshotPath(targetPath)
+}
+
+func validateSyncRenamePairs(renames []syncRenameItem) error {
+	return domain.ValidateRenamePairs(toRenamePairs(renames))
+}
+
+func validateSyncRenames(renames []syncRenameItem, snapshotFiles []domain.InputSnapshotFile) error {
+	return domain.ValidateRenamePairsAgainstSnapshot(toRenamePairs(renames), snapshotFiles)
+}
+
+func toRenamePairs(renames []syncRenameItem) []domain.RenamePair {
+	pairs := make([]domain.RenamePair, 0, len(renames))
+	for i := range renames {
+		pairs = append(pairs, domain.RenamePair{
+			SourcePath: renames[i].sourcePath,
+			TargetPath: renames[i].targetPath,
+		})
+	}
+	return pairs
 }
 
 func resolveExpectedSavePath(sourceSavePath, catSavePath string, autoTMM bool) string {
