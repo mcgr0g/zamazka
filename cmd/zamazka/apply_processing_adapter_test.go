@@ -296,10 +296,8 @@ func TestQBApplyAdapter_ErrorMapping(t *testing.T) {
 		{name: "auth error", err: &qbtypes.AuthError{Message: "forbidden"}},
 		{name: "connection network error", err: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork}},
 		{name: "connection tls error", err: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionTLS}},
-		{name: "connection timeout error", err: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionTimeout}},
 		{name: "wrapped connection error", err: errors.Join(errors.New("qbittorrent: failed to execute rename file request"), &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork})},
-		{name: "deadline exceeded", err: context.DeadlineExceeded},
-		{name: "net timeout error", err: &net.OpError{Op: "dial", Err: context.DeadlineExceeded}},
+		{name: "context canceled", err: context.Canceled},
 	}
 
 	for _, tc := range unavailableCases {
@@ -331,6 +329,49 @@ func TestQBApplyAdapter_ErrorMapping(t *testing.T) {
 		})
 	}
 
+	timeoutCases := []struct {
+		name string
+		err  error
+	}{
+		{name: "connection timeout error", err: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionTimeout}},
+		{name: "deadline exceeded", err: context.DeadlineExceeded},
+		{name: "net timeout error", err: &net.OpError{Op: "dial", Err: context.DeadlineExceeded}},
+	}
+
+	for _, tc := range timeoutCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			adapter := newQBApplyAdapter(&fakeQBApplyClient{
+				downloadsErr:   tc.err,
+				filesErr:       tc.err,
+				categoriesErr:  tc.err,
+				renameErr:      tc.err,
+				setCategoryErr: tc.err,
+			})
+
+			_, err := adapter.GetDownload(ctx, "h1")
+			require.ErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
+			require.NotErrorIs(t, err, domain.ErrApplyQBittorrentTimeout)
+
+			_, err = adapter.GetFiles(ctx, "h1")
+			require.ErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
+			require.NotErrorIs(t, err, domain.ErrApplyQBittorrentTimeout)
+
+			_, err = adapter.GetCategorySavePath(ctx, "movies-ready")
+			require.ErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
+			require.NotErrorIs(t, err, domain.ErrApplyQBittorrentTimeout)
+
+			err = adapter.RenameFile(ctx, "h1", "a.mkv", "b.mkv")
+			require.ErrorIs(t, err, domain.ErrApplyQBittorrentTimeout)
+			require.NotErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
+
+			err = adapter.SetCategory(ctx, "h1", "movies-ready")
+			require.ErrorIs(t, err, domain.ErrApplyQBittorrentTimeout)
+			require.NotErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
+		})
+	}
+
 	t.Run("404 errors on files and mutations map to ErrApplyDownloadNotFound", func(t *testing.T) {
 		t.Parallel()
 
@@ -353,23 +394,30 @@ func TestQBApplyAdapter_ErrorMapping(t *testing.T) {
 		require.NotErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
 	})
 
-	t.Run("non-connection non-404 API errors are preserved without false unavailable mapping", func(t *testing.T) {
+	t.Run("non-connection non-404 API errors map to ErrApplyQBittorrentRejected without leaking raw body", func(t *testing.T) {
 		t.Parallel()
 
-		apiErr := errors.New("qbittorrent: rename file failed with status 409: conflict")
+		apiErr := errors.New("qbittorrent: rename file failed with status 409: secret-body-detail")
 		adapter := newQBApplyAdapter(&fakeQBApplyClient{
+			downloadsErr:   apiErr,
+			filesErr:       apiErr,
+			categoriesErr:  apiErr,
 			renameErr:      apiErr,
 			setCategoryErr: apiErr,
 		})
 
-		err := adapter.RenameFile(ctx, "h1", "a.mkv", "b.mkv")
-		require.ErrorIs(t, err, apiErr)
-		require.NotErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
-		require.NotErrorIs(t, err, domain.ErrApplyDownloadNotFound)
-
-		err = adapter.SetCategory(ctx, "h1", "movies-ready")
-		require.ErrorIs(t, err, apiErr)
-		require.NotErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
-		require.NotErrorIs(t, err, domain.ErrApplyDownloadNotFound)
+		for _, err := range []error{
+			func() error { _, e := adapter.GetDownload(ctx, "h1"); return e }(),
+			func() error { _, e := adapter.GetFiles(ctx, "h1"); return e }(),
+			func() error { _, e := adapter.GetCategorySavePath(ctx, "movies-ready"); return e }(),
+			adapter.RenameFile(ctx, "h1", "a.mkv", "b.mkv"),
+			adapter.SetCategory(ctx, "h1", "movies-ready"),
+		} {
+			require.ErrorIs(t, err, domain.ErrApplyQBittorrentRejected)
+			require.ErrorIs(t, err, apiErr)
+			require.NotErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
+			require.NotErrorIs(t, err, domain.ErrApplyDownloadNotFound)
+			require.NotContains(t, err.Error(), "secret-body-detail")
+		}
 	})
 }

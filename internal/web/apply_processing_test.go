@@ -637,6 +637,16 @@ func TestAnimeApplyAndRetry_ApplyProcessingErrorsAndDiagnostics(t *testing.T) {
 				cause:      fmt.Errorf("wrapped: %w", domain.ErrApplyQBittorrentUnavailable),
 				wantStatus: http.StatusServiceUnavailable,
 			},
+			{
+				name:       "qBittorrent rejected mid-apply returns 502",
+				cause:      fmt.Errorf("wrapped: %w", domain.ErrApplyQBittorrentRejected),
+				wantStatus: http.StatusBadGateway,
+			},
+			{
+				name:       "qBittorrent timeout mid-apply returns 504",
+				cause:      fmt.Errorf("wrapped: %w", domain.ErrApplyQBittorrentTimeout),
+				wantStatus: http.StatusGatewayTimeout,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				partialErr := &domain.ApplyPartialError{
@@ -796,6 +806,18 @@ func TestAnimeApplyAndRetry_ApplyProcessingErrorsAndDiagnostics(t *testing.T) {
 				err:        domain.ErrApplyQBittorrentUnavailable,
 				wantStatus: http.StatusServiceUnavailable,
 				wantSubstr: "qBittorrent",
+			},
+			{
+				name:       "502 ErrApplyQBittorrentRejected",
+				err:        domain.ErrApplyQBittorrentRejected,
+				wantStatus: http.StatusBadGateway,
+				wantSubstr: "отклонил",
+			},
+			{
+				name:       "504 ErrApplyQBittorrentTimeout",
+				err:        domain.ErrApplyQBittorrentTimeout,
+				wantStatus: http.StatusGatewayTimeout,
+				wantSubstr: "таймаут",
 			},
 			{
 				name:       "422 ErrApplyTargetCategoryNotSet",
@@ -1336,6 +1358,16 @@ func TestMovieAndSeriesApply_ErrorsAndDiagnostics(t *testing.T) {
 				cause:      fmt.Errorf("wrapped: %w", domain.ErrApplyQBittorrentUnavailable),
 				wantStatus: http.StatusServiceUnavailable,
 			},
+			{
+				name:       "qBittorrent rejected mid-apply returns 502",
+				cause:      fmt.Errorf("wrapped: %w", domain.ErrApplyQBittorrentRejected),
+				wantStatus: http.StatusBadGateway,
+			},
+			{
+				name:       "qBittorrent timeout mid-apply returns 504",
+				cause:      fmt.Errorf("wrapped: %w", domain.ErrApplyQBittorrentTimeout),
+				wantStatus: http.StatusGatewayTimeout,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				partialErr := &domain.ApplyPartialError{
@@ -1471,6 +1503,18 @@ func TestMovieAndSeriesApply_ErrorsAndDiagnostics(t *testing.T) {
 				err:        domain.ErrApplyQBittorrentUnavailable,
 				wantStatus: http.StatusServiceUnavailable,
 				wantSubstr: "qBittorrent",
+			},
+			{
+				name:       "502 ErrApplyQBittorrentRejected",
+				err:        domain.ErrApplyQBittorrentRejected,
+				wantStatus: http.StatusBadGateway,
+				wantSubstr: "отклонил",
+			},
+			{
+				name:       "504 ErrApplyQBittorrentTimeout",
+				err:        domain.ErrApplyQBittorrentTimeout,
+				wantStatus: http.StatusGatewayTimeout,
+				wantSubstr: "таймаут",
 			},
 			{
 				name:       "422 ErrApplyTargetCategoryNotSet",

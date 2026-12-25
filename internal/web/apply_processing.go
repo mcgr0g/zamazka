@@ -501,6 +501,22 @@ func commonApplySentinelMappings() []applySentinelErrorMapping {
 			actionLabel: labelBackToAnalysis,
 		},
 		{
+			target:      domain.ErrApplyQBittorrentTimeout,
+			status:      http.StatusGatewayTimeout,
+			heading:     "Таймаут qBittorrent",
+			message:     "Запрос к qBittorrent завершился по таймауту. Исход операции неизвестен — проверьте состояние загрузки перед повтором.",
+			bannerClass: warningTagClass,
+			actionLabel: labelBackToAnalysis,
+		},
+		{
+			target:      domain.ErrApplyQBittorrentRejected,
+			status:      http.StatusBadGateway,
+			heading:     "qBittorrent отклонил запрос",
+			message:     "qBittorrent отклонил операцию применения (например, конфликт имени файла или недопустимый путь). Проверьте состояние загрузки.",
+			bannerClass: dangerBannerClass,
+			actionLabel: labelBackToAnalysis,
+		},
+		{
 			target:      domain.ErrApplyQBittorrentUnavailable,
 			status:      http.StatusServiceUnavailable,
 			heading:     "qBittorrent недоступен",
@@ -577,7 +593,14 @@ func applyPartialErrorViewSpec(partialErr *domain.ApplyPartialError, err error, 
 
 	status := http.StatusInternalServerError
 	message := "Применение остановлено из-за ошибки, оставшиеся шаги прерваны, а успешное завершение в историю не записано."
-	if isQBittorrentUnavailableError(partialErr.Cause) || isQBittorrentUnavailableError(err) {
+	switch {
+	case errors.Is(partialErr.Cause, domain.ErrApplyQBittorrentTimeout) || errors.Is(err, domain.ErrApplyQBittorrentTimeout):
+		status = http.StatusGatewayTimeout
+		message = "Во время выполнения шагов запрос к qBittorrent завершился по таймауту — исход шага неизвестен. Оставшиеся шаги прерваны, успешное завершение в историю не записано; проверьте загрузку в qBittorrent перед повтором."
+	case errors.Is(partialErr.Cause, domain.ErrApplyQBittorrentRejected) || errors.Is(err, domain.ErrApplyQBittorrentRejected):
+		status = http.StatusBadGateway
+		message = "qBittorrent отклонил один из шагов применения. Оставшиеся шаги прерваны, а успешное завершение в историю не записано; проверьте загрузку в qBittorrent."
+	case isQBittorrentUnavailableError(partialErr.Cause) || isQBittorrentUnavailableError(err):
 		status = http.StatusServiceUnavailable
 		message = "Во время выполнения шагов qBittorrent стал недоступен. Оставшиеся шаги прерваны, а успешное завершение в историю не записано."
 	}

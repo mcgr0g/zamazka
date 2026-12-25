@@ -21,6 +21,10 @@ var (
 	ErrApplyDownloadNotFound = errors.New("download not found")
 	// ErrApplyQBittorrentUnavailable означает, что клиент qBittorrent недоступен или сессия недействительна.
 	ErrApplyQBittorrentUnavailable = errors.New("qbittorrent unavailable")
+	// ErrApplyQBittorrentRejected означает, что qBittorrent отклонил запрос (HTTP 4xx/5xx кроме 404).
+	ErrApplyQBittorrentRejected = errors.New("qbittorrent rejected request")
+	// ErrApplyQBittorrentTimeout означает таймаут запроса к qBittorrent с неизвестным исходом мутации.
+	ErrApplyQBittorrentTimeout = errors.New("qbittorrent request outcome unknown")
 	// ErrApplyTargetCategoryNotSet означает, что целевая категория после обогащения не настроена.
 	ErrApplyTargetCategoryNotSet = errors.New("target category not set")
 	// ErrApplyPartialExecution означает сбой в процессе применения после начала или частичного выполнения шагов.

@@ -1586,3 +1586,40 @@ func TestApplySync_ValidatesChangesAgainstSnapshotAndCollisions(t *testing.T) {
 		require.Zero(t, hs.saveKinoCalls)
 	})
 }
+
+func TestApplySync_PreservesQBRejectedAndTimeoutErrors(t *testing.T) {
+	ctx := context.Background()
+	const hash = "h-err-classify"
+	snap := newTestSnapshot(hash)
+	plan := newTestMoviePlan(&snap)
+	plan.TorrentHash = hash
+
+	for _, tcCase := range []struct {
+		name string
+		err  error
+	}{
+		{name: "rejected", err: domain.ErrApplyQBittorrentRejected},
+		{name: "timeout", err: domain.ErrApplyQBittorrentTimeout},
+	} {
+		t.Run(tcCase.name, func(t *testing.T) {
+			tc := &fakeTorrentClient{
+				download: applyprocessing.TorrentDownload{Hash: hash, Category: "movie-pending", SavePath: "/dl"},
+				files: []applyprocessing.TorrentFile{
+					{Name: "Show/Ep01.mkv", Size: 1000},
+					{Name: "Show/Subs/Ep01.ass", Size: 250},
+				},
+				renameErr: tcCase.err,
+			}
+			hs := &fakeHistoryStore{}
+			svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+				MoviePendingCategory:  "movie-pending",
+				MovieEnrichedCategory: "movie-ready",
+			}, nil)
+
+			_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+			require.ErrorIs(t, err, tcCase.err)
+			require.NotErrorIs(t, err, domain.ErrApplyQBittorrentUnavailable)
+			require.Zero(t, hs.saveKinoCalls)
+		})
+	}
+}

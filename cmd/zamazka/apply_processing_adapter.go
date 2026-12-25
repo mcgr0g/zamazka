@@ -36,7 +36,7 @@ func (a *qbApplyAdapter) GetDownload(ctx context.Context, hash string) (applypro
 
 	items, err := a.client.GetDownloads(ctx, "")
 	if err != nil {
-		return applyprocessing.TorrentDownload{}, mapQBApplyError(err)
+		return applyprocessing.TorrentDownload{}, mapQBApplyReadError(err)
 	}
 
 	for i := range items {
@@ -70,7 +70,7 @@ func (a *qbApplyAdapter) GetFiles(ctx context.Context, hash string) ([]applyproc
 
 	raw, err := a.client.GetFiles(ctx, targetHash)
 	if err != nil {
-		return nil, mapQBApplyError(err)
+		return nil, mapQBApplyReadError(err)
 	}
 
 	files := make([]applyprocessing.TorrentFile, 0, len(raw))
@@ -95,7 +95,7 @@ func (a *qbApplyAdapter) GetCategorySavePath(ctx context.Context, category strin
 
 	categories, err := a.client.GetCategories(ctx)
 	if err != nil {
-		return "", mapQBApplyError(err)
+		return "", mapQBApplyReadError(err)
 	}
 
 	cat, ok := categories[targetCategory]
@@ -122,7 +122,7 @@ func (a *qbApplyAdapter) RenameFile(ctx context.Context, hash, oldPath, newPath 
 	}
 
 	if err := a.client.RenameFile(ctx, targetHash, oldPath, newPath); err != nil {
-		return mapQBApplyError(err)
+		return mapQBApplyMutationError(err)
 	}
 	return nil
 }
@@ -138,36 +138,60 @@ func (a *qbApplyAdapter) SetCategory(ctx context.Context, hash, category string)
 	}
 
 	if err := a.client.SetCategory(ctx, targetHash, strings.TrimSpace(category)); err != nil {
-		return mapQBApplyError(err)
+		return mapQBApplyMutationError(err)
 	}
 	return nil
 }
 
-func mapQBApplyError(err error) error {
+func mapQBApplyReadError(err error) error {
+	return mapQBApplyError(err, domain.ErrApplyQBittorrentUnavailable)
+}
+
+func mapQBApplyMutationError(err error) error {
+	return mapQBApplyError(err, domain.ErrApplyQBittorrentTimeout)
+}
+
+func mapQBApplyError(err, timeoutSentinel error) error {
 	if err == nil {
 		return nil
 	}
 
 	var authErr *qbtypes.AuthError
 	if errors.As(err, &authErr) {
-		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, err)
+		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, safeQBHistoryError{err: err})
 	}
 
 	var connErr *qbtypes.ConnectionError
-	if errors.As(err, &connErr) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, err)
+	if errors.As(err, &connErr) {
+		switch connErr.Kind {
+		case qbtypes.ConnectionTimeout:
+			return fmt.Errorf("%w: %w", timeoutSentinel, safeQBHistoryError{err: err})
+		case qbtypes.ConnectionNetwork, qbtypes.ConnectionTLS:
+			return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, safeQBHistoryError{err: err})
+		}
+		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, safeQBHistoryError{err: err})
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", timeoutSentinel, safeQBHistoryError{err: err})
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, safeQBHistoryError{err: err})
 	}
 
 	var netErr net.Error
 	if errors.As(err, &netErr) {
-		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, err)
+		if netErr.Timeout() {
+			return fmt.Errorf("%w: %w", timeoutSentinel, safeQBHistoryError{err: err})
+		}
+		return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentUnavailable, safeQBHistoryError{err: err})
 	}
 
 	if isQBNotFoundError(err) {
-		return fmt.Errorf("%w: %w", domain.ErrApplyDownloadNotFound, err)
+		return fmt.Errorf("%w: %w", domain.ErrApplyDownloadNotFound, safeQBHistoryError{err: err})
 	}
 
-	return err
+	return fmt.Errorf("%w: %w", domain.ErrApplyQBittorrentRejected, safeQBHistoryError{err: err})
 }
 
 func isQBNotFoundError(err error) bool {

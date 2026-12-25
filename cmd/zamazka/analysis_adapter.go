@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -53,8 +52,8 @@ func (c qbAnalysisClient) getFiles(ctx context.Context, hash string) ([]qbtypes.
 
 	raw, err := c.client.GetFiles(ctx, strings.TrimSpace(hash))
 	if err != nil {
-		if strings.Contains(err.Error(), "API error 404") {
-			return nil, fmt.Errorf("%w: %w", domain.ErrAnalysisDownloadNotFound, err)
+		if isQBNotFoundError(err) {
+			return nil, fmt.Errorf("%w: %w", domain.ErrAnalysisDownloadNotFound, safeQBHistoryError{err: err})
 		}
 		return nil, mapQBAnalysisError(err)
 	}
@@ -63,17 +62,7 @@ func (c qbAnalysisClient) getFiles(ctx context.Context, hash string) ([]qbtypes.
 }
 
 func mapQBAnalysisError(err error) error {
-	var authErr *qbtypes.AuthError
-	if errors.As(err, &authErr) {
-		return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, err)
-	}
-
-	var connErr *qbtypes.ConnectionError
-	if errors.As(err, &connErr) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, err)
-	}
-
-	return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, err)
+	return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, safeQBHistoryError{err: err})
 }
 
 func mapAnalysisFiles[T any](

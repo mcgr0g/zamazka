@@ -6,6 +6,8 @@ import (
 	"unicode"
 )
 
+const parentDirSegment = ".."
+
 // RenamePair описывает одну пару относительных путей для валидации плана переименования.
 type RenamePair struct {
 	SourcePath string
@@ -37,7 +39,7 @@ func ValidateRelativeRenamePath(raw string) error {
 		if seg == "" {
 			return fmt.Errorf("%w: rename path %q contains empty segment", ErrApplyInvalidPlan, raw)
 		}
-		if seg == "." || seg == ".." { //nolint:goconst // проверка сегмента пути
+		if seg == "." || seg == parentDirSegment {
 			return fmt.Errorf("%w: rename path %q contains invalid segment %q", ErrApplyInvalidPlan, raw, seg)
 		}
 	}
@@ -105,7 +107,7 @@ func normalizeAndCheckRenamePairs(pairs []RenamePair) (normPairs []normalizedRen
 
 		normSrc := NormalizeSnapshotPath(p.SourcePath)
 		normDst := NormalizeSnapshotPath(p.TargetPath)
-		if normSrc == "" || normSrc == ".." || strings.HasPrefix(normSrc, "../") {
+		if normSrc == "" || normSrc == parentDirSegment || strings.HasPrefix(normSrc, "../") {
 			return nil, nil, fmt.Errorf("%w: invalid source path %q", ErrApplyInvalidPlan, p.SourcePath)
 		}
 

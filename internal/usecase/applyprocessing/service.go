@@ -344,7 +344,10 @@ func mapTorrentError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, domain.ErrApplyDownloadNotFound) || errors.Is(err, domain.ErrApplyQBittorrentUnavailable) {
+	if errors.Is(err, domain.ErrApplyDownloadNotFound) ||
+		errors.Is(err, domain.ErrApplyQBittorrentUnavailable) ||
+		errors.Is(err, domain.ErrApplyQBittorrentRejected) ||
+		errors.Is(err, domain.ErrApplyQBittorrentTimeout) {
 		return err
 	}
 	if errors.Is(err, domain.ErrAnimeProcDownloadNotFound) {
