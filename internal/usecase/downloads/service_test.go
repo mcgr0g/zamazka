@@ -38,11 +38,35 @@ func (f *fakeTorrentClient) Delete(_ context.Context, hash string, deleteFiles b
 
 type fakeHistoryStore struct {
 	animeStates map[string]domain.AnimeHistoryState
+	artifacts   map[string][]domain.ExternalArtifact
+	owners      map[string]string
 	listErr     error
+	artErr      error
+	ownersErr   error
 	deleteErr   error
 
 	listCalls   [][]string
 	deleteCalls []historyDeleteCall
+}
+
+func (f *fakeHistoryStore) ListExternalArtifacts(_ context.Context, _ domain.DownloadCategory, hash string) ([]domain.ExternalArtifact, error) {
+	if f.artErr != nil {
+		return nil, f.artErr
+	}
+	return f.artifacts[hash], nil
+}
+
+func (f *fakeHistoryStore) ListAnimeTargetPathOwners(_ context.Context, excludeHash string) (map[string]string, error) {
+	if f.ownersErr != nil {
+		return nil, f.ownersErr
+	}
+	out := make(map[string]string)
+	for p, h := range f.owners {
+		if h != excludeHash {
+			out[p] = h
+		}
+	}
+	return out, nil
 }
 
 type historyDeleteCall struct {
@@ -597,5 +621,143 @@ func TestDeleteUsesMutationGuardAroundCandidateCheckAndCleanup(t *testing.T) {
 	}
 	if len(client2.deleteCalls) != 0 || len(history2.deleteCalls) != 0 {
 		t.Fatalf("no delete calls allowed when lock acquisition fails")
+	}
+}
+
+type fakeScopeCleaner struct {
+	events     *[]string
+	inspectErr error
+	cleanupErr error
+	lastScopes []domain.HistoryScope
+}
+
+func (f *fakeScopeCleaner) InspectPathsAllowMismatch(_ context.Context, scopes []domain.HistoryScope) error {
+	if f.events != nil {
+		*f.events = append(*f.events, "inspect_external")
+	}
+	f.lastScopes = append([]domain.HistoryScope(nil), scopes...)
+	return f.inspectErr
+}
+
+func (f *fakeScopeCleaner) CleanupAllowMismatch(_ context.Context, _ *domain.HistoryScope) ([]domain.HistoryStep, error) {
+	if f.events != nil {
+		*f.events = append(*f.events, "cleanup_external")
+	}
+	return nil, f.cleanupErr
+}
+
+func TestDeleteFailedAnimeCleansOwnedExternalArtifacts(t *testing.T) {
+	t.Run("success order: inspect -> cleanup external -> delete torrent -> delete db", assertDeleteFailedAnimeOrder)
+	t.Run("inspect error blocks delete before torrent and db mutation", assertDeleteBlockedOnInspectError)
+	t.Run("cleanup failure preserves torrent and db records for retry", assertDeletePreservesTorrentAndDBOnCleanupError)
+}
+
+func assertDeleteFailedAnimeOrder(t *testing.T) {
+	t.Helper()
+	var events []string
+	cleaner := &fakeScopeCleaner{events: &events}
+	baseClient := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"ani-raw": {{Hash: "h-fail", Name: "Failed Anime"}},
+		},
+	}
+	baseHistory := &fakeHistoryStore{
+		animeStates: map[string]domain.AnimeHistoryState{
+			"h-fail": {TorrentHash: "h-fail", ProcessingStatus: domain.StatusFailed, ProcessingError: "disk full"},
+		},
+		artifacts: map[string][]domain.ExternalArtifact{
+			"h-fail": {
+				{ContentType: domain.CategoryAnime, TorrentHash: "h-fail", Kind: domain.ArtifactRemuxEpisode, FilePath: "/media/ani-ready/Show/Season 01/Show - S01E01.mkv"},
+				{ContentType: domain.CategoryAnime, TorrentHash: "h-fail", Kind: domain.ArtifactRemuxExtra, FilePath: "/media/ani-ready/Show/Season 01/extras/NCOP.mkv"},
+				{ContentType: domain.CategoryAnime, TorrentHash: "h-fail", Kind: domain.ArtifactRemuxEpisode, FilePath: "/media/ani-ready/Show/Season 01/Show - S01E02.mkv"},
+			},
+		},
+		owners: map[string]string{
+			"/media/ani-ready/Show/Season 01/Show - S01E02.mkv": "h-other",
+		},
+	}
+	client := &recordingTorrentClient{fakeTorrentClient: baseClient, events: &events}
+	history := &recordingHistoryStore{fakeHistoryStore: baseHistory, events: &events}
+
+	svc := downloads.NewService(client, history, defaultOptions())
+	svc.SetScopeCleaner(cleaner)
+
+	cand, err := svc.GetDeleteCandidate(t.Context(), domain.CategoryAnime, "h-fail")
+	if err != nil {
+		t.Fatalf("GetDeleteCandidate: %v", err)
+	}
+	if len(cand.ExternalArtifactNames) != 2 || cand.ExternalArtifactNames[0] != "NCOP.mkv" || cand.ExternalArtifactNames[1] != "Show - S01E01.mkv" || cand.SkippedSharedArtifactsCount != 1 {
+		t.Fatalf("unexpected candidate artifacts: names=%v skipped=%d", cand.ExternalArtifactNames, cand.SkippedSharedArtifactsCount)
+	}
+
+	events = nil
+	if err := svc.Delete(t.Context(), domain.CategoryAnime, "h-fail"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	want := []string{"list:ani-raw", "inspect_external", "cleanup_external", "delete:h-fail", "delete_history:h-fail"}
+	if len(events) != len(want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("event[%d] = %q, want %q", i, events[i], want[i])
+		}
+	}
+	if len(cleaner.lastScopes) != 1 || cleaner.lastScopes[0].Root != "/media/ani-ready" || len(cleaner.lastScopes[0].Paths) != 2 {
+		t.Fatalf("expected single category root scope with episode+extra, got %+v", cleaner.lastScopes)
+	}
+}
+
+func assertDeleteBlockedOnInspectError(t *testing.T) {
+	t.Helper()
+	cleaner := &fakeScopeCleaner{inspectErr: domain.ErrHistoryCleanupFailed}
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"ani-raw": {{Hash: "h-fail", Name: "Failed Anime"}},
+		},
+	}
+	history := &fakeHistoryStore{
+		animeStates: map[string]domain.AnimeHistoryState{
+			"h-fail": {TorrentHash: "h-fail", ProcessingStatus: domain.StatusFailed},
+		},
+		artifacts: map[string][]domain.ExternalArtifact{
+			"h-fail": {{ContentType: domain.CategoryAnime, TorrentHash: "h-fail", Kind: domain.ArtifactRemuxEpisode, FilePath: "/media/ani-ready/Show/Season 01/Ep1.mkv"}},
+		},
+	}
+	svc := downloads.NewService(client, history, defaultOptions())
+	svc.SetScopeCleaner(cleaner)
+
+	if err := svc.Delete(t.Context(), domain.CategoryAnime, "h-fail"); !errors.Is(err, downloads.ErrExternalCleanupBlocked) {
+		t.Fatalf("Delete err = %v, want ErrExternalCleanupBlocked", err)
+	}
+	if len(client.deleteCalls) != 0 || len(history.deleteCalls) != 0 {
+		t.Fatalf("torrent and db must not be mutated when inspect fails")
+	}
+}
+
+func assertDeletePreservesTorrentAndDBOnCleanupError(t *testing.T) {
+	t.Helper()
+	cleaner := &fakeScopeCleaner{cleanupErr: domain.ErrHistoryCleanupFailed}
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"ani-raw": {{Hash: "h-fail", Name: "Failed Anime"}},
+		},
+	}
+	history := &fakeHistoryStore{
+		animeStates: map[string]domain.AnimeHistoryState{
+			"h-fail": {TorrentHash: "h-fail", ProcessingStatus: domain.StatusFailed},
+		},
+		artifacts: map[string][]domain.ExternalArtifact{
+			"h-fail": {{ContentType: domain.CategoryAnime, TorrentHash: "h-fail", Kind: domain.ArtifactRemuxEpisode, FilePath: "/media/ani-ready/Show/Season 01/Ep1.mkv"}},
+		},
+	}
+	svc := downloads.NewService(client, history, defaultOptions())
+	svc.SetScopeCleaner(cleaner)
+
+	if err := svc.Delete(t.Context(), domain.CategoryAnime, "h-fail"); !errors.Is(err, downloads.ErrExternalCleanupFailed) {
+		t.Fatalf("Delete err = %v, want ErrExternalCleanupFailed", err)
+	}
+	if len(client.deleteCalls) != 0 || len(history.deleteCalls) != 0 {
+		t.Fatalf("torrent and db records must be preserved when external cleanup fails")
 	}
 }

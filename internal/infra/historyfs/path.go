@@ -117,7 +117,7 @@ func observePath(
 		evidence.State = domain.HistoryPathPresent
 		return evidence
 	}
-	if !path.Identity.Matches(identity) {
+	if requireIdentity && !path.Identity.Matches(identity) {
 		evidence.State = domain.HistoryPathMismatch
 		evidence.Detail = "identity changed"
 		return evidence

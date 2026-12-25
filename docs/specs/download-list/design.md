@@ -232,7 +232,7 @@ sequenceDiagram
   - Для статуса `failed` выставляет `CanAnalyze = true`, `CanRetry = true`, `CanDelete = true` и передаёт `ProcessingError`.
   - Для остальных (`idle` или нет записи в истории) выставляет `CanAnalyze = true`, `CanRetry = false`, `CanDelete = true`.
 - Для `CategorySerial` и `CategoryKino` не обращается к `HistoryStore` при чтении списка (`CanAnalyze = true`, `CanDelete = true`).
-- При удалении проверяет принадлежность хеша актуальному списку выбранного типа, повторно проверяет отсутствие активного `processing` для аниме, вызывает `TorrentClient.Delete(ctx, hash, true)`, и только при успехе вызывает `HistoryStore.DeletePendingByHash(ctx, contentType, hash)`.
+- При удалении проверяет принадлежность хеша актуальному списку выбранного типа под `MutationGuard`, повторно проверяет отсутствие активного `processing` и подготовленной финализации для аниме. Для сбойного аниме с записями в `external_files` (исключая пути, занятые другими загрузками по `ListAnimeTargetPathOwners`) до удаления торрента выполняются `ScopeCleaner.InspectPathsAllowMismatch` и `ScopeCleaner.CleanupAllowMismatch`: при отказе доступа, символической ссылке или выходе за пределы корня удаление останавливается без удаления торрента и записей БД (`ErrExternalCleanupBlocked` / `ErrExternalCleanupFailed`), чтобы загрузка осталась в списке для повторной попытки; несовпадение `FileIdentity` и уже отсутствующий каталог `scope.Root` не блокируют удаление незавершённой загрузки. После успешной очистки внешних артефактов вызывается `TorrentClient.Delete(ctx, hash, true)`, и только при успехе вызывается `HistoryStore.DeletePendingByHash(ctx, contentType, hash)`.
 
 **Dependencies**
 - Inbound: `internal/web` — вызов операций списка и удаления (P0).

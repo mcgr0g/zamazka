@@ -31,10 +31,15 @@
   - *Проблема:* `buildRenamePlan` формирует `Changes` с голым именем файла `TargetPath: targetName` без `path.Dir(selectedMain)` (например, `Dune (2021)/Dune (2021).mkv` → `Dune (2021).mkv`). В отличие от `seriesanalysis.buildTargetPath`, для любого папочного торрента фильма `applyprocessing` вызывает `RenameFile` с выносом видеофайла в корень `SavePath` в отрыве от сопутствующих файлов (либо qBittorrent отклоняет операцию), а `isNoOpRename` не распознаёт уже корректно названный файл внутри папки.
   - *Решение:* строить `TargetPath` с сохранением относительного каталога `path.Dir(selectedMain)`, передавать `target_path` в скрытых полях `movie_analysis.html` и `buildMovieDryRunHiddenFields`, читать его в `handleMovieApplyPost` и зафиксировать правило в `docs/specs/movie-analysis/design.md`.
 
-- [ ] **T4 (P1, пробел в дизайне / утечка файлов). Удалять учтённые внешние артефакты с диска при удалении сбойного аниме**
+- [x] **T4 (P1, пробел в дизайне / утечка файлов). Удалять учтённые внешние артефакты с диска при удалении сбойного аниме**
   - *Затронуто:* `docs/specs/download-list/requirements.md`, `docs/specs/download-list/design.md`, `internal/usecase/downloads`, `internal/infra/db`, `internal/web/templates/download_delete.html`.
   - *Контекст и решение владельца:* в `animeprocessing/remux.go` готовые MKV записываются в целевой каталог, `anime_remux_episodes` и `external_files` **после каждого эпизода** (чтобы `retry` мог их переиспользовать). При падении в середине сезона уже собранные эпизоды лежат на диске; текущее удаление сбойной загрузки через «Загрузки» удаляет только исходный торрент и стирает записи в БД, оставляя MKV неучтёнными сиротами. Решение владельца: **удалять**.
   - *Решение:* уточнить в `requirements.md`/`design.md` и реализовать удаление учтённых в `external_files` артефактов текущей загрузки на диске (не занятых другими загрузками, через `historyfs.Cleaner` по проверенной идентичности) до очистки записей БД; явно отражать наличие и удаление внешних артефактов на экране подтверждения удаления.
+
+- [ ] **T4.2 (P1, упрощение контракта — `processing-history`). Разрешить удаление файлов при несовпадении `FileIdentity` в истории обогащений**
+  - *Затронуто:* `docs/specs/processing-history/requirements.md`, `docs/specs/processing-history/design.md`, `internal/usecase/processinghistory`, `internal/infra/historyfs`, тесты истории.
+  - *Контекст и решение владельца:* проект становится слишком перегружен ограничениями; если пользователь явно подтверждает удаление в `processing-history`, несовпадение `FileIdentity` (`device_id`/`inode`/`size`/`mtime`) не должно блокировать удаление (аналогично принятому в `T4` подходу для `download-list`).
+  - *Решение:* перевести `processinghistory` на `InspectPathsAllowMismatch` / `CleanupAllowMismatch`, сохранив блокировку при отказе прав доступа (`access denied`), символических ссылках, общих путях и выходе за пределы корня; синхронизировать `requirements.md`, `design.md` и тесты.
 
 - [ ] **T5 (P1, контракт ошибок qBittorrent и БД). Выровнять обработку ошибок в адаптерах и веб-слое**
   - *Затронуто:* `docs/system/contracts/qbittorrent.md`, `cmd/zamazka/downloads_adapter.go`, `cmd/zamazka/analysis_adapter.go`, `internal/usecase/downloads`, `internal/web/downloads.go`, `internal/web/movie_analysis.go`.

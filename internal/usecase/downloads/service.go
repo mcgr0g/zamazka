@@ -48,6 +48,11 @@ type Item struct {
 	CanAnalyze      bool
 	CanRetry        bool
 	CanDelete       bool
+	// ExternalArtifactNames содержит имена внешних артефактов незавершённой переупаковки,
+	// которые будут удалены вместе со сбойной аниме-загрузкой (пути других загрузок исключены).
+	ExternalArtifactNames []string
+	// SkippedSharedArtifactsCount — число артефактов, пути которых заняты другими загрузками и не будут удалены.
+	SkippedSharedArtifactsCount int
 }
 
 // TorrentClient — потребительский интерфейс торрент-клиента для сервиса списков загрузок.
@@ -59,7 +64,16 @@ type TorrentClient interface {
 // HistoryStore — потребительский интерфейс хранилища истории для статусов аниме и очистки попыток.
 type HistoryStore interface {
 	ListAnimeStatesByHashes(ctx context.Context, hashes []string) (map[string]domain.AnimeHistoryState, error)
+	ListExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string) ([]domain.ExternalArtifact, error)
+	ListAnimeTargetPathOwners(ctx context.Context, excludeHash string) (map[string]string, error)
 	DeletePendingByHash(ctx context.Context, contentType domain.DownloadCategory, hash string) error
+}
+
+// ScopeCleaner проверяет и удаляет зарегистрированные внешние артефакты сбойного аниме
+// без строгой сверки FileIdentity, сохраняя защиту от отказов доступа, символических ссылок и выхода за корень.
+type ScopeCleaner interface {
+	InspectPathsAllowMismatch(ctx context.Context, scopes []domain.HistoryScope) error
+	CleanupAllowMismatch(ctx context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error)
 }
 
 // MutationGuard сериализует мутации одной загрузки по хешу между прикладными сервисами.
@@ -71,8 +85,14 @@ type MutationGuard interface {
 type Service struct {
 	client  TorrentClient
 	history HistoryStore
+	cleaner ScopeCleaner
 	guard   MutationGuard
 	opts    Options
+}
+
+// SetScopeCleaner подключает безопасное удаление внешних артефактов сбойного аниме на диске.
+func (s *Service) SetScopeCleaner(cleaner ScopeCleaner) {
+	s.cleaner = cleaner
 }
 
 // SetMutationGuard подключает общую блокировку мутаций по хешу для защиты удаления от гонок.
@@ -147,17 +167,22 @@ func (s *Service) List(ctx context.Context, contentType domain.DownloadCategory)
 // GetDeleteCandidate проверяет, что загрузка принадлежит выбранному типу и доступна для удаления.
 // Если аниме находится в состоянии активной переупаковки, возвращает элемент вместе с ErrAnimeProcessingActive.
 func (s *Service) GetDeleteCandidate(ctx context.Context, contentType domain.DownloadCategory, hash string) (Item, error) {
+	item, _, err := s.getDeleteCandidate(ctx, contentType, hash)
+	return item, err
+}
+
+func (s *Service) getDeleteCandidate(ctx context.Context, contentType domain.DownloadCategory, hash string) (Item, artifactSummary, error) {
 	if _, err := s.categoryFor(contentType); err != nil {
-		return Item{}, err
+		return Item{}, artifactSummary{}, err
 	}
 	hash = strings.TrimSpace(hash)
 	if hash == "" {
-		return Item{}, ErrDownloadNotFound
+		return Item{}, artifactSummary{}, ErrDownloadNotFound
 	}
 
 	items, err := s.List(ctx, contentType)
 	if err != nil {
-		return Item{}, err
+		return Item{}, artifactSummary{}, err
 	}
 
 	for i := range items {
@@ -166,15 +191,26 @@ func (s *Service) GetDeleteCandidate(ctx context.Context, contentType domain.Dow
 			continue
 		}
 		if item.ContentType == domain.CategoryAnime && (item.AnimeStatus == domain.StatusProcessing || !item.CanDelete) {
-			return *item, ErrAnimeProcessingActive
+			return *item, artifactSummary{}, ErrAnimeProcessingActive
 		}
-		return *item, nil
+		var summary artifactSummary
+		if item.ContentType == domain.CategoryAnime && s.cleaner != nil {
+			var artErr error
+			summary, artErr = s.collectAnimeRemuxArtifacts(ctx, item.Hash)
+			if artErr != nil {
+				return *item, artifactSummary{}, artErr
+			}
+			item.ExternalArtifactNames = summary.names
+			item.SkippedSharedArtifactsCount = summary.skippedCount
+		}
+		return *item, summary, nil
 	}
 
-	return Item{}, ErrDownloadNotFound
+	return Item{}, artifactSummary{}, ErrDownloadNotFound
 }
 
-// Delete подтверждённо удаляет необработанную загрузку вместе с файлами и очищает незавершённую запись попытки.
+// Delete подтверждённо удаляет необработанную загрузку вместе с файлами, учтёнными внешними
+// артефактами сбойного аниме и незавершённой записью попытки.
 func (s *Service) Delete(ctx context.Context, contentType domain.DownloadCategory, hash string) error {
 	if _, err := s.categoryFor(contentType); err != nil {
 		return err
@@ -190,8 +226,16 @@ func (s *Service) Delete(ctx context.Context, contentType domain.DownloadCategor
 	}
 	defer release()
 
-	item, err := s.GetDeleteCandidate(ctx, contentType, hash)
+	item, summary, err := s.getDeleteCandidate(ctx, contentType, hash)
 	if err != nil {
+		return err
+	}
+
+	if err := s.inspectExternalScopes(ctx, summary.scopes); err != nil {
+		return err
+	}
+
+	if err := s.cleanupExternalScopes(ctx, summary.scopes); err != nil {
 		return err
 	}
 
@@ -205,6 +249,28 @@ func (s *Service) Delete(ctx context.Context, contentType domain.DownloadCategor
 		}
 	}
 
+	return nil
+}
+
+func (s *Service) inspectExternalScopes(ctx context.Context, scopes []domain.HistoryScope) error {
+	if len(scopes) == 0 || s.cleaner == nil {
+		return nil
+	}
+	if err := s.cleaner.InspectPathsAllowMismatch(ctx, scopes); err != nil {
+		return fmt.Errorf("%w: %w", ErrExternalCleanupBlocked, err)
+	}
+	return nil
+}
+
+func (s *Service) cleanupExternalScopes(ctx context.Context, scopes []domain.HistoryScope) error {
+	if len(scopes) == 0 || s.cleaner == nil {
+		return nil
+	}
+	for i := range scopes {
+		if _, err := s.cleaner.CleanupAllowMismatch(ctx, &scopes[i]); err != nil {
+			return fmt.Errorf("%w: %w", ErrExternalCleanupFailed, err)
+		}
+	}
 	return nil
 }
 

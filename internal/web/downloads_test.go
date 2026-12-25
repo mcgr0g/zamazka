@@ -574,3 +574,47 @@ func TestMutatingPostRoutesRejectCrossOriginRequests(t *testing.T) {
 	require.False(t, retryCalled)
 	require.False(t, applyCalled)
 }
+
+func TestDownloadDeleteDisplaysExternalArtifactsAndErrors(t *testing.T) {
+	stub := &stubDownloadsService{
+		candidateFn: func(_ context.Context, _ domain.DownloadCategory, _ string) (downloads.Item, error) {
+			return downloads.Item{
+				Hash:                        "a-fail",
+				Name:                        "Failed Anime",
+				ContentType:                 domain.CategoryAnime,
+				Size:                        1024,
+				NumFiles:                    2,
+				ExternalArtifactNames:       []string{"Show - S01E01.mkv", "poster.jpg"},
+				SkippedSharedArtifactsCount: 1,
+			}, nil
+		},
+	}
+
+	handler, err := NewHandler("/zamazka", Dependencies{
+		Overview:  sampleWelcomeInfo(),
+		Downloads: stub,
+	})
+	require.NoError(t, err)
+
+	rec := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads/delete?type=anime&hash=a-fail")
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	require.Contains(t, body, "Show - S01E01.mkv")
+	require.Contains(t, body, "poster.jpg")
+	require.Contains(t, body, "внешние файлы незавершённой переупаковки")
+	require.Contains(t, body, "занятые другими загрузками (1)")
+
+	stub.deleteFn = func(_ context.Context, _ domain.DownloadCategory, _ string) error {
+		return downloads.ErrExternalCleanupBlocked
+	}
+	recBlocked := doPostForm(t, handler, "/zamazka/downloads/delete", url.Values{"type": {"anime"}, "hash": {"a-fail"}})
+	require.Equal(t, http.StatusConflict, recBlocked.Code)
+	require.Contains(t, recBlocked.Body.String(), "нет прав доступа к внешним файлам")
+
+	stub.deleteFn = func(_ context.Context, _ domain.DownloadCategory, _ string) error {
+		return downloads.ErrExternalCleanupFailed
+	}
+	recFailed := doPostForm(t, handler, "/zamazka/downloads/delete", url.Values{"type": {"anime"}, "hash": {"a-fail"}})
+	require.Equal(t, http.StatusInternalServerError, recFailed.Code)
+	require.Contains(t, recFailed.Body.String(), "Торрент в qBittorrent и записи учёта сохранены")
+}

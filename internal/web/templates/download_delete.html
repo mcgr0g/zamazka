@@ -43,6 +43,28 @@
           Загрузка будет удалена из qBittorrent вместе со всеми скачанными файлами на диске.
           Незавершённая запись попытки (если она есть) также будет очищена. Действие необратимо.
         </p>
+        {{- if gt .ExternalArtifactsCount 0}}
+        <div class="notification is-warning is-light mb-4">
+          <p class="mb-2">
+            Также будут удалены внешние файлы незавершённой переупаковки: <strong>{{.ExternalArtifactsCount}}</strong>.
+          </p>
+          <details>
+            <summary class="is-size-7" style="cursor: pointer;">Показать список файлов</summary>
+            <ul class="mt-2 is-size-7">
+              {{- range .ExternalArtifactNames}}
+              <li class="break-name">• {{.}}</li>
+              {{- end}}
+            </ul>
+          </details>
+        </div>
+        {{- end}}
+        {{- if gt .SkippedSharedArtifactsCount 0}}
+        <div class="notification is-info is-light mb-4">
+          <p class="is-size-7">
+            Файлы, занятые другими загрузками ({{.SkippedSharedArtifactsCount}}), затронуты не будут.
+          </p>
+        </div>
+        {{- end}}
         <form method="post" action="{{.ActionURL}}">
           <input type="hidden" name="type" value="{{.ContentType}}">
           <input type="hidden" name="hash" value="{{.Hash}}">

@@ -23,4 +23,12 @@ var (
 
 	// ErrDeleteFailed означает ошибку API qBittorrent при удалении загрузки.
 	ErrDeleteFailed = errors.New("failed to delete download")
+
+	// ErrExternalCleanupBlocked означает, что предварительная проверка внешних артефактов
+	// выявила отказ доступа, символическую ссылку или выход за корень до удаления торрента.
+	ErrExternalCleanupBlocked = errors.New("external artifact cleanup blocked")
+
+	// ErrExternalCleanupFailed означает сбой удаления внешних артефактов на диске
+	// до удаления торрента в qBittorrent; торрент и записи учёта сохранены для повторной попытки.
+	ErrExternalCleanupFailed = errors.New("external artifact cleanup failed")
 )

@@ -426,6 +426,73 @@ func TestCleanupErrorUnwrapsCause(t *testing.T) {
 	require.Contains(t, err.Error(), "/tmp/a")
 }
 
+func TestInspectAndCleanupAllowMismatchDeletesSubstitutedButRejectsSymlink(t *testing.T) {
+	root := t.TempDir()
+	showDir := filepath.Join(root, "Show")
+	seasonDir := filepath.Join(showDir, "Season 01")
+	require.NoError(t, os.MkdirAll(seasonDir, 0o700))
+
+	epPath := filepath.Join(seasonDir, "Show - S01E01.mkv")
+	require.NoError(t, os.WriteFile(epPath, []byte("new content after rewrite"), 0o600))
+
+	scope := &domain.HistoryScope{
+		Root:        root,
+		MediaRoot:   root,
+		PrivateDirs: []string{seasonDir, showDir},
+		Paths: []domain.HistoryPath{
+			{
+				Path: epPath,
+				Identity: domain.FileIdentity{
+					Size:            99999,
+					ModTimeUnixNano: 12345,
+				},
+			},
+		},
+	}
+
+	cleaner := historyfs.New()
+	require.ErrorIs(t, cleaner.InspectPaths(t.Context(), []domain.HistoryScope{*scope}), domain.ErrHistoryScopeConflict)
+	require.NoError(t, cleaner.InspectPathsAllowMismatch(t.Context(), []domain.HistoryScope{*scope}))
+
+	_, err := cleaner.CleanupAllowMismatch(t.Context(), scope)
+	require.NoError(t, err)
+	_, statErr := os.Stat(epPath)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+	_, statDirErr := os.Stat(showDir)
+	require.ErrorIs(t, statDirErr, os.ErrNotExist)
+
+	// Symlink must still be rejected even with AllowMismatch.
+	target := filepath.Join(root, "real.mkv")
+	link := filepath.Join(root, "link.mkv")
+	require.NoError(t, os.WriteFile(target, []byte("data"), 0o600))
+	require.NoError(t, os.Symlink(target, link))
+
+	symScope := &domain.HistoryScope{
+		Root:      root,
+		MediaRoot: root,
+		Paths:     []domain.HistoryPath{{Path: link}},
+	}
+	require.ErrorIs(t, cleaner.InspectPathsAllowMismatch(t.Context(), []domain.HistoryScope{*symScope}), domain.ErrHistoryScopeConflict)
+	_, err = cleaner.CleanupAllowMismatch(t.Context(), symScope)
+	require.ErrorIs(t, err, domain.ErrHistoryScopeConflict)
+	_, statTargetErr := os.Stat(target)
+	require.NoError(t, statTargetErr)
+
+	// Non-existent scope root must not block AllowMismatch inspect/cleanup.
+	missingRoot := filepath.Join(root, "already-deleted-root")
+	missingFile := filepath.Join(missingRoot, "Show", "Season 01", "Ep1.mkv")
+	missingScope := &domain.HistoryScope{
+		Root:      missingRoot,
+		MediaRoot: missingRoot,
+		Paths:     []domain.HistoryPath{{Path: missingFile, Kind: domain.ArtifactRemuxEpisode}},
+	}
+	require.NoError(t, cleaner.InspectPathsAllowMismatch(t.Context(), []domain.HistoryScope{*missingScope}))
+	steps, err := cleaner.CleanupAllowMismatch(t.Context(), missingScope)
+	require.NoError(t, err)
+	require.Len(t, steps, 1)
+	require.Equal(t, domain.HistoryStepAlreadyAbsent, steps[0].Outcome)
+}
+
 func TestVerifyRequiresIdentityAndDetectsChanges(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "media", "show.mkv")

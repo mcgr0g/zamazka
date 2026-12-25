@@ -188,6 +188,7 @@ func run(ctx context.Context) error {
 		},
 	)
 	downloadsSvc.SetMutationGuard(guard)
+	downloadsSvc.SetScopeCleaner(historyCleaner)
 	movieAnalysisSvc := movieanalysis.NewService(
 		newQBMovieAnalysisAdapter(connection.Client, cfg.QBittorrent.CategoryMoviePending),
 		newMovieParserFromConfig(cfg),

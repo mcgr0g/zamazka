@@ -61,19 +61,22 @@ type downloadsViewData struct {
 }
 
 type downloadDeleteViewData struct {
-	StylesheetURL    string
-	BackURL          string
-	ActionURL        string
-	ContentType      string
-	ContentTypeLabel string
-	Hash             string
-	HasItem          bool
-	ItemName         string
-	SizeLabel        string
-	NumFiles         int
-	ErrorMessage     string
-	ErrorBannerClass string
-	CanConfirm       bool
+	StylesheetURL               string
+	BackURL                     string
+	ActionURL                   string
+	ContentType                 string
+	ContentTypeLabel            string
+	Hash                        string
+	HasItem                     bool
+	ItemName                    string
+	SizeLabel                   string
+	NumFiles                    int
+	ExternalArtifactNames       []string
+	ExternalArtifactsCount      int
+	SkippedSharedArtifactsCount int
+	ErrorMessage                string
+	ErrorBannerClass            string
+	CanConfirm                  bool
 }
 
 type handoffUnavailableViewData struct {
@@ -150,6 +153,9 @@ func (h *appHandler) handleDownloadDeleteForm(w http.ResponseWriter, r *http.Req
 	data.ItemName = item.Name
 	data.SizeLabel = formatSize(item.Size)
 	data.NumFiles = item.NumFiles
+	data.ExternalArtifactNames = item.ExternalArtifactNames
+	data.ExternalArtifactsCount = len(item.ExternalArtifactNames)
+	data.SkippedSharedArtifactsCount = item.SkippedSharedArtifactsCount
 	data.CanConfirm = true
 	h.renderTemplate(w, r, http.StatusOK, h.pages.downloadDelete, data, "download_delete")
 }
@@ -447,6 +453,14 @@ func deleteErrorResponse(err error) (status int, message, bannerClass string) {
 	case errors.Is(err, downloads.ErrDeleteFailed):
 		return http.StatusBadGateway,
 			"qBittorrent отклонил удаление загрузки. История не изменялась.",
+			dangerBannerClass
+	case errors.Is(err, downloads.ErrExternalCleanupBlocked):
+		return http.StatusConflict,
+			"Удаление остановлено: нет прав доступа к внешним файлам переупаковки или путь небезопасен (ссылка / вне корня). Загрузка, файлы и история не изменялись. Проверьте права на каталог и повторите.",
+			"is-warning is-light"
+	case errors.Is(err, downloads.ErrExternalCleanupFailed):
+		return http.StatusInternalServerError,
+			"Не удалось удалить часть внешних файлов переупаковки на диске. Торрент в qBittorrent и записи учёта сохранены — проверьте права и повторите удаление.",
 			dangerBannerClass
 	case errors.Is(err, downloads.ErrCategoryNotConfigured):
 		return http.StatusServiceUnavailable,

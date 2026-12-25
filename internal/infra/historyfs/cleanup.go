@@ -76,22 +76,35 @@ func observeScope(
 
 // InspectPaths проверяет область до мутаций и классифицирует недопустимые пути.
 func (*Cleaner) InspectPaths(ctx context.Context, scopes []domain.HistoryScope) error {
+	return inspectScopes(ctx, scopes, true)
+}
+
+// InspectPathsAllowMismatch проверяет область до мутаций без строгой сверки FileIdentity,
+// но сохраняет защиту от отказов доступа, символических ссылок, общих путей и выхода за корень.
+func (*Cleaner) InspectPathsAllowMismatch(ctx context.Context, scopes []domain.HistoryScope) error {
+	return inspectScopes(ctx, scopes, false)
+}
+
+func inspectScopes(ctx context.Context, scopes []domain.HistoryScope, requireIdentity bool) error {
 	var errs []error
 	for i := range scopes {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("inspect history scopes: %w", err)
 		}
-		errs = append(errs, inspectScope(ctx, &scopes[i])...)
+		errs = append(errs, inspectScope(ctx, &scopes[i], requireIdentity)...)
 	}
 	return errors.Join(errs...)
 }
 
-func inspectScope(ctx context.Context, scope *domain.HistoryScope) []error {
+func inspectScope(ctx context.Context, scope *domain.HistoryScope, requireIdentity bool) []error {
 	if scope == nil {
 		return []error{fmt.Errorf("%w: scope is nil", domain.ErrHistoryCleanupFailed)}
 	}
 	root, err := os.OpenRoot(scope.Root)
 	if err != nil {
+		if !requireIdentity && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		return []error{fmt.Errorf("%w: open root %q: %w", domain.ErrHistoryCleanupFailed, scope.Root, err)}
 	}
 	defer func() { _ = root.Close() }()
@@ -102,7 +115,7 @@ func inspectScope(ctx context.Context, scope *domain.HistoryScope) []error {
 			errs = append(errs, fmt.Errorf("inspect history scope: %w", err))
 			return errs
 		}
-		evidence := observePath(root, scope, &scope.Paths[i], true)
+		evidence := observePath(root, scope, &scope.Paths[i], requireIdentity)
 		if stateErr := stateError(evidence.State, evidence.Path, evidence.Detail); stateErr != nil {
 			errs = append(errs, stateErr)
 		}
@@ -135,6 +148,16 @@ type cleanupState struct {
 // файлы и пустые частные каталоги относительно открытого корня.
 // Возвращает шаги операции; частичный сбой оформляется domain.HistoryCleanupError.
 func (*Cleaner) Cleanup(ctx context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error) {
+	return cleanupScope(ctx, scope, true)
+}
+
+// CleanupAllowMismatch удаляет зарегистрированные файлы и пустые частные каталоги без строгой
+// сверки FileIdentity, сохраняя защиту от символических ссылок, общих путей и выхода за корень.
+func (*Cleaner) CleanupAllowMismatch(ctx context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error) {
+	return cleanupScope(ctx, scope, false)
+}
+
+func cleanupScope(ctx context.Context, scope *domain.HistoryScope, requireIdentity bool) ([]domain.HistoryStep, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("cleanup history scope: %w", err)
 	}
@@ -143,13 +166,25 @@ func (*Cleaner) Cleanup(ctx context.Context, scope *domain.HistoryScope) ([]doma
 	}
 	root, err := os.OpenRoot(scope.Root)
 	if err != nil {
+		if !requireIdentity && errors.Is(err, fs.ErrNotExist) {
+			steps := make([]domain.HistoryStep, 0, len(scope.Paths))
+			for i := range scope.Paths {
+				steps = append(steps, domain.HistoryStep{
+					Kind:    domain.HistoryStepFileCleanup,
+					Target:  scope.Paths[i].Path,
+					Outcome: domain.HistoryStepAlreadyAbsent,
+					Message: messageAlreadyAbsent,
+				})
+			}
+			return steps, nil
+		}
 		return nil, fmt.Errorf("%w: open root %q: %w", domain.ErrHistoryCleanupFailed, scope.Root, err)
 	}
 	defer func() { _ = root.Close() }()
 
 	var state cleanupState
 	var errs []error
-	errs = append(errs, cleanupPaths(ctx, root, scope, &state)...)
+	errs = append(errs, cleanupPaths(ctx, root, scope, &state, requireIdentity)...)
 	dirs := sortedPrivateDirs(scope.PrivateDirs)
 	for i := range dirs {
 		if err := ctx.Err(); err != nil {
@@ -181,6 +216,7 @@ func cleanupPaths(
 	root *os.Root,
 	scope *domain.HistoryScope,
 	state *cleanupState,
+	requireIdentity bool,
 ) []error {
 	var errs []error
 	for i := range scope.Paths {
@@ -189,7 +225,7 @@ func cleanupPaths(
 			return errs
 		}
 		path := &scope.Paths[i]
-		evidence := observePath(root, scope, path, true)
+		evidence := observePath(root, scope, path, requireIdentity)
 		step, pathErr := cleanupPath(root, scope, path, &evidence)
 		if pathErr != nil {
 			state.problem(step, path.Path)
