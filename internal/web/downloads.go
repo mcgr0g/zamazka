@@ -165,7 +165,7 @@ func (h *appHandler) handleDownloadDeleteForm(w http.ResponseWriter, r *http.Req
 }
 
 func (h *appHandler) handleDownloadDeleteSubmit(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if err := r.ParseForm(); err != nil {
 		data := h.baseDeleteViewData("", "")
 		data.ErrorMessage = "Некорректные данные формы удаления."
@@ -292,13 +292,10 @@ func (h *appHandler) handleAnimeRetryHandoff(w http.ResponseWriter, r *http.Requ
 func (h *appHandler) extractAnimeRetryHash(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var hash string
 	if r.Method == http.MethodPost {
-		r.Body = http.MaxBytesReader(w, r.Body, maxMovieFormBytes)
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 		if err := r.ParseForm(); err != nil {
-			if h.animeRetryHandler == nil && h.hasAnimeRetryService() {
-				h.renderAnimeRetryBadRequest(w, r, "Некорректные данные запроса повтора переупаковки.")
-				return "", false
-			}
-			return strings.TrimSpace(r.URL.Query().Get("hash")), true
+			h.renderAnimeRetryBadRequest(w, r, "Некорректные данные запроса повтора переупаковки.")
+			return "", false
 		}
 		hash = strings.TrimSpace(r.PostFormValue("hash"))
 	}

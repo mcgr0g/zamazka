@@ -104,7 +104,8 @@ func (c *client) doFormPost(ctx context.Context, path string, form url.Values, o
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		const maxErrorBodyBytes = 4096
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		return fmt.Errorf("qbittorrent: %s failed with status %d: %s", op, resp.StatusCode, string(body))
 	}
 

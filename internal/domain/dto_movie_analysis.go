@@ -136,6 +136,21 @@ type MovieDiagnosticSnapshot struct {
 	Rules                 MovieSnapshotRules  `json:"rules"`
 	Warnings              []string            `json:"warnings,omitempty"`
 	Conflicts             []string            `json:"conflicts,omitempty"`
-	Errors                []string            `json:"errors,omitempty"`
 	PlanUnavailableReason string              `json:"plan_unavailable_reason,omitempty"`
+}
+
+// MoviePlaceholderDoc описывает поддерживаемый плейсхолдер паттерна фильма для справки в интерфейсе.
+type MoviePlaceholderDoc struct {
+	Token       string
+	Description string
+}
+
+// SupportedMoviePlaceholders возвращает единый список поддерживаемых плейсхолдеров паттерна фильма.
+func SupportedMoviePlaceholders() []MoviePlaceholderDoc {
+	return []MoviePlaceholderDoc{
+		{Token: "%t", Description: "Название фильма"},
+		{Token: "%y", Description: "Год выхода (4 цифры)"},
+		{Token: "%v", Description: "Версия или издание (например, Director's Cut, 1080p)"},
+		{Token: "%*", Description: "Произвольный текст (качество, релиз-группа и прочее)"},
+	}
 }

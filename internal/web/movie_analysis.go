@@ -93,10 +93,7 @@ func (h *appHandler) handleMovieAnalysisGet(w http.ResponseWriter, r *http.Reque
 	h.renderTemplate(w, r, http.StatusOK, h.pages.movieAnalysis, data, "movie_analysis")
 }
 
-const (
-	maxMovieFormBytes  = 1 << 20
-	noneSelectionValue = "__none__"
-)
+const noneSelectionValue = "__none__"
 
 func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Request, hash string) {
 	if h.movieAnalysis == nil {
@@ -588,10 +585,13 @@ func movieRoleLabel(role domain.MovieFileRole) string {
 }
 
 func defaultMoviePlaceholders() []moviePlaceholderView {
-	return []moviePlaceholderView{
-		{Token: "%t", Description: "Название фильма"},
-		{Token: "%y", Description: "Год выхода"},
-		{Token: "%v", Description: "Версия или издание"},
-		{Token: "%*", Description: "Прочий текст"},
+	docs := domain.SupportedMoviePlaceholders()
+	views := make([]moviePlaceholderView, 0, len(docs))
+	for _, d := range docs {
+		views = append(views, moviePlaceholderView{
+			Token:       d.Token,
+			Description: d.Description,
+		})
 	}
+	return views
 }

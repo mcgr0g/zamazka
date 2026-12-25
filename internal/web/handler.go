@@ -17,6 +17,8 @@ import (
 	"zamazka/internal/usecase/environment"
 )
 
+const maxFormBytes = 1 << 20
+
 // DownloadsService — минимальный потребительский интерфейс прикладного сервиса списков загрузок.
 type DownloadsService interface {
 	List(ctx context.Context, contentType domain.DownloadCategory) ([]downloads.Item, error)

@@ -112,7 +112,7 @@ func (h *appHandler) handleAnalysisPost(w http.ResponseWriter, r *http.Request) 
 	contentType, ctErr := parseContentType(r.PostFormValue("type"), false)
 	hash := strings.TrimSpace(r.PostFormValue("hash"))
 	if ctErr != nil || hash == "" {
-		h.renderMovieAnalysisBadRequest(w, r, "Не указаны корректные параметры загрузки.")
+		h.renderAnalysisErrorPage(w, r, detectAnalysisFormContentType(r), http.StatusBadRequest, "Не указаны корректные параметры загрузки.", "analysis_bad_request")
 		return
 	}
 
@@ -140,7 +140,7 @@ func (h *appHandler) handleAnalysisSnapshotGet(w http.ResponseWriter, r *http.Re
 	contentType, ctErr := parseContentType(r.URL.Query().Get("type"), false)
 	hash := strings.TrimSpace(r.URL.Query().Get("hash"))
 	if ctErr != nil || hash == "" {
-		h.renderMovieAnalysisBadRequest(w, r, "Не указан корректный идентификатор загрузки для снимка.")
+		h.renderAnalysisErrorPage(w, r, detectAnalysisFormContentType(r), http.StatusBadRequest, "Не указан корректный идентификатор загрузки для снимка.", "analysis_snapshot_bad_request")
 		return
 	}
 
@@ -152,7 +152,7 @@ func (h *appHandler) handleAnalysisSnapshotGet(w http.ResponseWriter, r *http.Re
 	case domain.CategoryAnime:
 		h.handleAnimeSnapshotGet(w, r, hash)
 	default:
-		h.renderMovieAnalysisBadRequest(w, r, "Диагностический снимок не поддерживается для этого типа контента.")
+		h.renderAnalysisErrorPage(w, r, contentType, http.StatusBadRequest, "Диагностический снимок не поддерживается для этого типа контента.", "analysis_snapshot_bad_request")
 	}
 }
 
@@ -175,7 +175,7 @@ func (h *appHandler) handleAnalysisApplyPost(w http.ResponseWriter, r *http.Requ
 
 	contentType, ctErr := parseContentType(rawType, false)
 	if ctErr != nil {
-		h.renderMovieAnalysisBadRequest(w, r, "Неизвестный тип контента для применения плана.")
+		h.renderAnalysisErrorPage(w, r, detectAnalysisFormContentType(r), http.StatusBadRequest, "Неизвестный тип контента для применения плана.", "analysis_apply_bad_request")
 		return
 	}
 
@@ -187,7 +187,7 @@ func (h *appHandler) handleAnalysisApplyPost(w http.ResponseWriter, r *http.Requ
 	case domain.CategoryAnime:
 		h.handleAnimeApplyPost(w, r)
 	default:
-		h.renderMovieAnalysisBadRequest(w, r, "Применение плана не поддерживается для этого типа контента.")
+		h.renderAnalysisErrorPage(w, r, contentType, http.StatusBadRequest, "Применение плана не поддерживается для этого типа контента.", "analysis_apply_bad_request")
 	}
 }
 

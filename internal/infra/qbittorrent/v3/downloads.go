@@ -3,6 +3,7 @@ package v3
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,8 +27,8 @@ func (c *client) GetDownloads(ctx context.Context, category string) ([]qbtypes.D
 			return downloads, nil
 		}
 
-		// type assertion через указатель, рассыпется если коряво обновлять типы ошибок
-		if _, ok := err.(*qbtypes.AuthError); ok {
+		var authErr *qbtypes.AuthError
+		if errors.As(err, &authErr) {
 			return nil, err
 		}
 
@@ -35,9 +36,15 @@ func (c *client) GetDownloads(ctx context.Context, category string) ([]qbtypes.D
 			return nil, err
 		}
 
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+
+		timer := time.NewTimer(c.config.RetryDelay)
 		select {
-		case <-time.After(c.config.RetryDelay):
+		case <-timer.C:
 		case <-ctx.Done():
+			timer.Stop()
 			return nil, ctx.Err()
 		}
 	}
@@ -62,8 +69,9 @@ func (c *client) getDownloadsAttempt(ctx context.Context, params url.Values) ([]
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		const maxErrorBodyBytes = 4096
 		const maxBodyPreview = 200
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		c.logger.Debug(
 			"qBittorrent API error response",
 			"status_code", resp.StatusCode,
@@ -100,7 +108,8 @@ func (c *client) GetProperties(ctx context.Context, hash string) (*qbtypes.Prope
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		const maxErrorBodyBytes = 4096
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
 	}
 

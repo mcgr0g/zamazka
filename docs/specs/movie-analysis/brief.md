@@ -10,7 +10,7 @@
 - Доменные контракты запроса, трёх состояний результата (`success`, `conflicts`, `unrecognized`), предварительного плана Jellyfin и санитизированного снимка находятся в `internal/domain`.
 - Многофайловый парсер `MovieParser` в `internal/mediaparse` классифицирует видео, вспомогательные медиа и игнорируемые немедийные файлы, перебирает стратегии фильма по приоритету, поддерживает ручной паттерн и форматирует итоговое имя в конвенции Jellyfin.
 - Прикладной сервис `movieanalysis.Service` в `internal/usecase/movieanalysis` читает данные раздачи и файлов через read-only интерфейс `TorrentReader`, выполняет первичный анализ, ручной пересчёт, разрешение конфликта с ограничением не более одного основного видеофайла и строит JSON-снимок без учётных данных qBittorrent.
-- Веб-слой `internal/web` обслуживает `GET/POST /analysis` (для `type=kino`), `GET /analysis/snapshot` и `POST /analysis/apply` (с fallback `501` до реализации `apply-processing`), а `cmd/zamazka` подключает сервис через адаптер qBittorrent.
+- Веб-слой `internal/web` обслуживает `GET/POST /analysis` (для `type=kino`), `GET /analysis/snapshot` и `POST /analysis/apply` (подключённый к `applyprocessing`), а `cmd/zamazka` подключает сервис через общий read-only адаптер qBittorrent (`analysis_adapter.go`).
 
 ## Результат и границы
 

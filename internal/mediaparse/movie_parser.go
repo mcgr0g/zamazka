@@ -30,10 +30,7 @@ type MovieParseOutcome struct {
 }
 
 // MoviePlaceholderDoc описывает поддерживаемый плейсхолдер паттерна для справки в интерфейсе.
-type MoviePlaceholderDoc struct {
-	Token       string
-	Description string
-}
+type MoviePlaceholderDoc = domain.MoviePlaceholderDoc
 
 // MovieParser выполняет классификацию файлов фильма, разбор по стратегиям и форматирование имени Jellyfin.
 type MovieParser struct {
@@ -66,12 +63,7 @@ func (p *MovieParser) DefaultMoviePattern() string {
 
 // SupportedMoviePlaceholders возвращает список поддерживаемых плейсхолдеров для паттерна фильма.
 func SupportedMoviePlaceholders() []MoviePlaceholderDoc {
-	return []MoviePlaceholderDoc{
-		{Token: "%t", Description: "Название фильма"},
-		{Token: "%y", Description: "Год выхода (4 цифры)"},
-		{Token: "%v", Description: "Версия или издание (например, Director's Cut, 1080p)"},
-		{Token: "%*", Description: "Произвольный текст (качество, релиз-группа и прочее)"},
-	}
+	return domain.SupportedMoviePlaceholders()
 }
 
 // ClassifyMovieFiles разделяет пути раздачи на видеофайлы, вспомогательные медиа и игнорируемые немедийные файлы.
