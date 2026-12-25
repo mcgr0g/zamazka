@@ -244,7 +244,7 @@ func decodeLoggingConfig(v *viper.Viper) LoggingConfig {
 		ModuleLevels: make(map[string]string),
 	}
 	for _, key := range v.AllKeys() {
-		if module, ok := strings.CutPrefix(key, "log_level_"); ok && module != "global" {
+		if module, ok := strings.CutPrefix(key, "log_level_"); ok && module != "" && module != "global" {
 			logging.ModuleLevels[module] = v.GetString(key)
 		}
 	}

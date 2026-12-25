@@ -38,14 +38,14 @@
     - `name_parser.extensions.video = ["", " ", "."]` и стратегии с пустыми паттернами проходят валидацию, делая парсер неработоспособным.
   - *Решение:* требовать `qbittorrent.timeout > 0`, `retry_delay >= 0` (или `> 0`), валидные непересекающиеся категории, явную валидацию или дефолт `"v3"` для `api_version`, хотя бы одно непустое нормализованное видеорасширение и непустые паттерны стратегий; включить `decoder.WeaklyTypedInput = false`; в `v3.New` клонировать `http.DefaultTransport` и задавать безопасный фолбек таймаута при `<= 0`.
 
-- [ ] **T4 (P1, баг / краевой случай). Починить загрузку миграций SQLite и инициализацию `internal/infra/db`**
+- [x] **T4 (P1, баг / краевой случай). Починить загрузку миграций SQLite и инициализацию `internal/infra/db`**
   - *Затронуто:* `internal/infra/db/migrations.go`, `internal/infra/db/db.go`, `cmd/zamazka/main.go`.
   - *Проблема:*
     - `applyMigrationsFrom` использует `filepath.Join("migrations", ...)` вместо `path.Join` (нарушение контракта `io/fs.FS` → падение на Windows), игнорирует ошибку `strconv.Atoi` (некорректно названный файл получает `version == 0` и молча пропускается) и полагается на лексикографический порядок `fs.ReadDir` вместо числовой сортировки версий (`10_` применится раньше `2_`);
     - в `db.New` не задаётся `PRAGMA busy_timeout` (дефолт `0` → мгновенный `SQLITE_BUSY` при кратковременной внешней блокировке), `SetMaxOpenConns(1)` / `SetMaxIdleConns(1)` вызываются **после** `initializeDB`, а `db.New` и `applyMigrationsFrom` используют `context.Background()` без проброса `ctx` и без таймаута на миграции.
   - *Решение:* перейти на `path.Join`, проверять `strconv.Atoi`, требовать `version > 0` и уникальность версий, сортировать миграции по числовому `version`; пробросить `ctx` в `db.New(ctx, ...)` и `applyMigrationsFrom` (с проверкой `ctx.Err()` до `db.New` и таймаутом на миграции), выставлять `SetMaxOpenConns(1)` / `SetMaxIdleConns(1)` до `initializeDB` и задавать `busy_timeout` (например, `5000` мс).
 
-- [ ] **T5 (P1, баг / краевой случай). Устранить гонку `sharedWriter` в `internal/logger` и логировать фатальные ошибки старта в `LOG_FILE`**
+- [x] **T5 (P1, баг / краевой случай). Устранить гонку `sharedWriter` в `internal/logger` и логировать фатальные ошибки старта в `LOG_FILE`**
   - *Затронуто:* `internal/logger/logger.go`, `internal/infra/config/config.go`, `cmd/zamazka/main.go`.
   - *Проблема:*
     - `sharedWriter` пишется в `Init` и читается в `New` без блокировки `mu`, а до первого успешного `Init` равен `nil` (паника при записи); к тому же `Init` мутирует `globalLevel`/`levelVars`/`moduleLevels` до попытки открыть файл лога;
@@ -84,7 +84,7 @@
     - `v3.client.Login` закрывает `resp.Body` без дренирования, мешая переиспользованию keep-alive соединения.
   - *Решение:* добавить единый реестр маршрутов или тест-инвариант паритета обычного и overview-only режимов; не выставлять неточный `Content-Length` для `HEAD /`; применить `strings.TrimSpace` в `nonEmptyOr` и `HasExternalLookupProvider`; задать `cmd.WaitDelay` в `runMKVMergeCommand`; дренировать `resp.Body` через `io.LimitReader` перед `Close()` в `Login`.
 
-- [ ] **T10 (P2, тесты). Закрыть пробелы в тестовом покрытии `first-run` и `db`**
+- [x] **T10 (P2, тесты). Закрыть пробелы в тестовом покрытии `first-run` и `db`**
   - *Затронуто:* `internal/infra/db/db_test.go`, `cmd/zamazka/startup_lifecycle_test.go`, `cmd/zamazka/main_test.go`.
   - *Задачи:*
     - добавить тесты `db.New` на повреждённый (не-SQLite) файл `zamazka.db` и на read-only файл `zamazka.db` (`0400`) внутри доступного для записи каталога;

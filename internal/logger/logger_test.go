@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -44,4 +45,68 @@ func TestInitExplicitSettings(t *testing.T) {
 			t.Fatalf("unexpected JSON record: %v", record)
 		}
 	}
+}
+
+func TestInitFailurePreservesPreviousState(t *testing.T) {
+	dir := t.TempDir()
+	validFile := filepath.Join(dir, "valid.log")
+	closer, err := Init("INFO", validFile, map[string]string{"worker": "DEBUG"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+
+	blocker := filepath.Join(dir, "blocker")
+	if writeErr := os.WriteFile(blocker, nil, 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	badFile := filepath.Join(blocker, "cannot-create.log")
+	badCloser, initErr := Init("ERROR", badFile, map[string]string{"worker": "ERROR"})
+	if initErr == nil {
+		_ = badCloser.Close()
+		t.Fatal("expected Init error for invalid log path")
+	}
+
+	New("worker").Debug("kept debug")
+	New("ordinary").Info("kept info")
+	//nolint:gosec // G304: validFile в t.TempDir()
+	data, err := os.ReadFile(validFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "kept debug") || !strings.Contains(content, "kept info") {
+		t.Fatalf("failed Init corrupted previous logger state: %q", content)
+	}
+}
+
+func TestConcurrentInitAndNew(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "concurrent.log")
+	initialCloser, err := Init("INFO", file, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = initialCloser.Close() })
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			c, initErr := Init("DEBUG", file, map[string]string{"worker": "DEBUG"})
+			if initErr != nil {
+				t.Errorf("concurrent Init failed: %v", initErr)
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			l := New("worker")
+			l.Debug("concurrent log")
+		}
+	}()
+	wg.Wait()
 }

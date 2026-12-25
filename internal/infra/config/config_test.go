@@ -18,7 +18,7 @@ func TestLoadLoggingFromSelectedTOML(t *testing.T) {
 		level   string
 		modules map[string]string
 	}{
-		{"explicit", "LoG_LeVeL_GlObAl = 'WARN'\nLOG_FILE = 'selected.log'\nLOG_LEVEL_WORKER = 'DEBUG'\nLOG_LEVEL_QBIT = 'ERROR'\nLOG_LEVEL_EMPTY = ''\n", "WARN", map[string]string{"worker": "DEBUG", "qbit": "ERROR", "empty": ""}},
+		{"explicit", "LoG_LeVeL_GlObAl = 'WARN'\nLOG_FILE = 'selected.log'\nLOG_LEVEL_ = 'DEBUG'\nLOG_LEVEL_WORKER = 'DEBUG'\nLOG_LEVEL_QBIT = 'ERROR'\nLOG_LEVEL_EMPTY = ''\n", "WARN", map[string]string{"worker": "DEBUG", "qbit": "ERROR", "empty": ""}},
 		{"missing", "", "", map[string]string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

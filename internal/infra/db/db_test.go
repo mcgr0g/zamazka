@@ -111,7 +111,7 @@ func TestMigrationsRollBackWhenVersionWriteFails(t *testing.T) {
 	BEGIN SELECT RAISE(ABORT, 'version write denied'); END;`); err != nil {
 		t.Fatal(err)
 	}
-	err := applyMigrations(db)
+	err := applyMigrations(t.Context(), db)
 	if err == nil || !strings.Contains(err.Error(), "version write denied") {
 		t.Fatalf("expected version write failure, got %v", err)
 	}
@@ -125,7 +125,7 @@ func TestMigrationsRollBackWhenVersionWriteFails(t *testing.T) {
 	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER reject_version"); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyMigrations(db); err != nil {
+	if err := applyMigrations(t.Context(), db); err != nil {
 		t.Fatalf("retry after rollback: %v", err)
 	}
 }
@@ -145,7 +145,7 @@ func (f unreadableMigrationFS) Open(name string) (fs.File, error) {
 func TestMigrationsPreserveReadError(t *testing.T) {
 	db := openFixtureDB(t, filepath.Join(t.TempDir(), "fixture.db"))
 	cause := errors.New("migration read denied")
-	err := applyMigrationsFrom(db, unreadableMigrationFS{FS: migrationFS, err: cause})
+	err := applyMigrationsFrom(t.Context(), db, unreadableMigrationFS{FS: migrationFS, err: cause})
 	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "001_init.up.sql") {
 		t.Fatalf("expected contextual migration read error, got %v", err)
 	}
@@ -156,7 +156,7 @@ func TestMigrationsPreserveSQLFailureAndRollBack(t *testing.T) {
 	source := fstest.MapFS{
 		"migrations/001_broken.up.sql": &fstest.MapFile{Data: []byte("CREATE TABLE partial (id INTEGER); INSERT INTO missing_table VALUES (1);")},
 	}
-	err := applyMigrationsFrom(db, source)
+	err := applyMigrationsFrom(t.Context(), db, source)
 	if err == nil || !strings.Contains(err.Error(), "001_broken.up.sql") || !strings.Contains(err.Error(), "missing_table") {
 		t.Fatalf("expected contextual SQL error, got %v", err)
 	}
@@ -169,7 +169,7 @@ func TestMigrationsPreserveSQLFailureAndRollBack(t *testing.T) {
 func TestWriteReadinessRejectsReadOnlySQLite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.db")
 	writable := openFixtureDB(t, path)
-	if err := applyMigrations(writable); err != nil {
+	if err := applyMigrations(t.Context(), writable); err != nil {
 		t.Fatal(err)
 	}
 	if err := writable.Close(); err != nil {
@@ -180,7 +180,7 @@ func TestWriteReadinessRejectsReadOnlySQLite(t *testing.T) {
 	if err := db.PingContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyMigrations(db); err != nil {
+	if err := applyMigrations(t.Context(), db); err != nil {
 		t.Fatalf("read-only current schema should not require migration writes: %v", err)
 	}
 	err := checkWritable(context.Background(), db)
@@ -198,7 +198,7 @@ func TestWriteReadinessRejectsReadOnlySQLite(t *testing.T) {
 func TestWriteReadinessReleasesTransaction(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.db")
 	db := openFixtureDB(t, path)
-	if err := applyMigrations(db); err != nil {
+	if err := applyMigrations(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(t.Context(), "PRAGMA main.user_version = 37"); err != nil {
@@ -1295,4 +1295,160 @@ func TestRepositoryAnimePlanDigestRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want.PlanJSON, updated.PlanJSON)
 	require.Equal(t, want.PlanDigest, updated.PlanDigest)
+}
+
+func TestNewWithContextHonorsCancellationAndSpecialPaths(t *testing.T) {
+	t.Run("canceled context does not create directory", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "should-not-exist")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		store, err := NewWithContext(ctx, dir, slog.Default())
+		require.Nil(t, store)
+		require.ErrorIs(t, err, context.Canceled)
+		_, statErr := os.Stat(dir)
+		require.ErrorIs(t, statErr, os.ErrNotExist)
+	})
+
+	t.Run("configures busy timeout and handles special characters in path", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "history dir #1?v=2")
+		store, err := NewWithContext(t.Context(), dir, slog.Default())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = store.Close() })
+
+		var busyTimeout int
+		require.NoError(t, store.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&busyTimeout))
+		require.Equal(t, dbBusyTimeoutMS, busyTimeout)
+	})
+}
+
+func TestNewRejectsCorruptDatabaseFile(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "zamazka.db")
+	raw := []byte("this is definitely not a sqlite database file")
+	require.NoError(t, os.WriteFile(dbPath, raw, 0o600))
+
+	store, err := NewWithContext(t.Context(), dir, slog.Default())
+	require.Nil(t, store)
+	require.Error(t, err)
+
+	//nolint:gosec // G304: dbPath создан в t.TempDir()
+	after, readErr := os.ReadFile(dbPath)
+	require.NoError(t, readErr)
+	require.Equal(t, raw, after)
+}
+
+func TestNewRejectsReadOnlyDatabaseFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix file permissions")
+	}
+	dir := t.TempDir()
+	store, err := NewWithContext(t.Context(), dir, slog.Default())
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	dbPath := filepath.Join(dir, "zamazka.db")
+	require.NoError(t, os.Chmod(dbPath, 0o400))
+	t.Cleanup(func() {
+		if restoreErr := os.Chmod(dbPath, 0o600); restoreErr != nil {
+			t.Errorf("restore db file permissions: %v", restoreErr)
+		}
+	})
+
+	//nolint:gosec // G304: dbPath создан в t.TempDir()
+	probe, openErr := os.OpenFile(dbPath, os.O_WRONLY, 0)
+	if openErr == nil {
+		_ = probe.Close()
+		t.Skip("file write permission is bypassed, for example when running as root")
+	}
+	require.True(t, os.IsPermission(openErr), "unexpected open error: %v", openErr)
+
+	store, err = NewWithContext(t.Context(), dir, slog.Default())
+	require.Nil(t, store)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "history database is not writable")
+}
+
+func TestApplyMigrationsFromNumericOrder(t *testing.T) {
+	t.Run("padded versions 001 002 010", func(t *testing.T) {
+		db := openFixtureDB(t, filepath.Join(t.TempDir(), "order_padded.db"))
+		source := fstest.MapFS{
+			"migrations/010_tenth.up.sql":  &fstest.MapFile{Data: []byte("INSERT INTO migration_log (step) VALUES (10);")},
+			"migrations/001_first.up.sql":  &fstest.MapFile{Data: []byte("CREATE TABLE migration_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, step INTEGER NOT NULL); INSERT INTO migration_log (step) VALUES (1);")},
+			"migrations/002_second.up.sql": &fstest.MapFile{Data: []byte("INSERT INTO migration_log (step) VALUES (2);")},
+			"migrations/002_second.down.sql": &fstest.MapFile{
+				Data: []byte("DELETE FROM migration_log WHERE step = 2;"),
+			},
+		}
+		require.NoError(t, applyMigrationsFrom(t.Context(), db, source))
+
+		rows, err := db.QueryContext(t.Context(), "SELECT step FROM migration_log ORDER BY seq ASC")
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+
+		var steps []int
+		for rows.Next() {
+			var step int
+			require.NoError(t, rows.Scan(&step))
+			steps = append(steps, step)
+		}
+		require.NoError(t, rows.Err())
+		require.Equal(t, []int{1, 2, 10}, steps)
+	})
+
+	t.Run("unpadded versions sort numerically instead of lexicographically", func(t *testing.T) {
+		db := openFixtureDB(t, filepath.Join(t.TempDir(), "order_unpadded.db"))
+		source := fstest.MapFS{
+			"migrations/10_tenth.up.sql": &fstest.MapFile{Data: []byte("INSERT INTO seq_check (v) VALUES (10);")},
+			"migrations/2_second.up.sql": &fstest.MapFile{Data: []byte("CREATE TABLE seq_check (seq INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER NOT NULL); INSERT INTO seq_check (v) VALUES (2);")},
+		}
+		require.NoError(t, applyMigrationsFrom(t.Context(), db, source))
+
+		rows, err := db.QueryContext(t.Context(), "SELECT v FROM seq_check ORDER BY seq ASC")
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+
+		var versions []int
+		for rows.Next() {
+			var v int
+			require.NoError(t, rows.Scan(&v))
+			versions = append(versions, v)
+		}
+		require.NoError(t, rows.Err())
+		require.Equal(t, []int{2, 10}, versions)
+	})
+}
+
+func TestApplyMigrationsFromRejectsDuplicateVersions(t *testing.T) {
+	db := openFixtureDB(t, filepath.Join(t.TempDir(), "dup.db"))
+	source := fstest.MapFS{
+		"migrations/001_init.up.sql": &fstest.MapFile{Data: []byte("CREATE TABLE t1 (id INTEGER);")},
+		"migrations/1_copy.up.sql":   &fstest.MapFile{Data: []byte("CREATE TABLE t2 (id INTEGER);")},
+	}
+	err := applyMigrationsFrom(t.Context(), db, source)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "duplicate migration version 1")
+
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM schema_migrations").Scan(&count))
+	require.Zero(t, count)
+}
+
+func TestApplyMigrationsFromRejectsInvalidFilenames(t *testing.T) {
+	for _, filename := range []string{"v2_bad.up.sql", "0_zero.up.sql", "-1_neg.up.sql", "missingunderscore.up.sql"} {
+		t.Run(filename, func(t *testing.T) {
+			db := openFixtureDB(t, filepath.Join(t.TempDir(), "invalid.db"))
+			source := fstest.MapFS{
+				"migrations/001_valid.up.sql": &fstest.MapFile{Data: []byte("CREATE TABLE should_not_run (id INTEGER);")},
+				"migrations/" + filename:      &fstest.MapFile{Data: []byte("SELECT 1;")},
+			}
+			err := applyMigrationsFrom(t.Context(), db, source)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), filename)
+
+			var count int
+			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM schema_migrations").Scan(&count))
+			require.Zero(t, count)
+		})
+	}
 }

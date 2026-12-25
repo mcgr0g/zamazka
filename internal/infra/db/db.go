@@ -14,9 +14,11 @@ import (
 )
 
 const (
-	dbPingTimeout  = 5 * time.Second
-	dbWriteTimeout = 5 * time.Second
-	dataDirPerm    = 0750
+	dbPingTimeout      = 5 * time.Second
+	dbMigrationTimeout = 10 * time.Second
+	dbWriteTimeout     = 5 * time.Second
+	dbBusyTimeoutMS    = 5000
+	dataDirPerm        = 0750
 )
 
 type Store struct {
@@ -25,6 +27,13 @@ type Store struct {
 }
 
 func New(dataDir string, logger *slog.Logger) (*Store, error) {
+	return NewWithContext(context.Background(), dataDir, logger)
+}
+
+func NewWithContext(ctx context.Context, dataDir string, logger *slog.Logger) (*Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dataDir, dataDirPerm); err != nil {
 		return nil, fmt.Errorf("prepare history directory: %w", err)
 	}
@@ -36,12 +45,14 @@ func New(dataDir string, logger *slog.Logger) (*Store, error) {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
-	if err := initializeDB(context.Background(), db); err != nil {
-		return nil, err
-	}
-
+	// Single-connection pool must be configured before initializeDB so connection-level
+	// PRAGMAs (such as busy_timeout) apply to the same connection used by subsequent calls.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
+
+	if err := initializeDB(ctx, db); err != nil {
+		return nil, err
+	}
 
 	logger.Debug("database initialized", "path", dbPath)
 	return &Store{DB: db, logger: logger}, nil
@@ -64,8 +75,17 @@ func initializeDB(ctx context.Context, db *sql.DB) (err error) {
 	if pingErr != nil {
 		return fmt.Errorf("failed to connect to the database: %w", pingErr)
 	}
-	if err := applyMigrations(db); err != nil {
-		return fmt.Errorf("failed to apply migrations: %w", err)
+	pragmaCtx, cancelPragma := context.WithTimeout(ctx, dbPingTimeout)
+	_, pragmaErr := db.ExecContext(pragmaCtx, fmt.Sprintf("PRAGMA busy_timeout = %d", dbBusyTimeoutMS))
+	cancelPragma()
+	if pragmaErr != nil {
+		return fmt.Errorf("failed to configure database busy timeout: %w", pragmaErr)
+	}
+	migrationCtx, cancelMigration := context.WithTimeout(ctx, dbMigrationTimeout)
+	migrationErr := applyMigrations(migrationCtx, db)
+	cancelMigration()
+	if migrationErr != nil {
+		return fmt.Errorf("failed to apply migrations: %w", migrationErr)
 	}
 	writeCtx, cancelWrite := context.WithTimeout(ctx, dbWriteTimeout)
 	defer cancelWrite()

@@ -6,7 +6,8 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
-	"path/filepath"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -14,13 +15,17 @@ import (
 //go:embed migrations/*.sql
 var migrationFS embed.FS
 
-func applyMigrations(db *sql.DB) error {
-	return applyMigrationsFrom(db, migrationFS)
+type migrationFile struct {
+	version int
+	name    string
 }
 
-func applyMigrationsFrom(db *sql.DB, source fs.FS) error {
+func applyMigrations(ctx context.Context, db *sql.DB) error {
+	return applyMigrationsFrom(ctx, db, migrationFS)
+}
+
+func applyMigrationsFrom(ctx context.Context, db *sql.DB, source fs.FS) error {
 	// 1. Создать таблицу миграций если не существует
-	ctx := context.Background()
 	_, err := db.ExecContext(ctx, `
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
@@ -38,31 +43,48 @@ func applyMigrationsFrom(db *sql.DB, source fs.FS) error {
 		return fmt.Errorf("failed to get version: %w", err)
 	}
 
-	// 3. Найти все .up.sql файлы
+	// 3. Найти, провалидировать и отсортировать все .up.sql файлы
 	entries, err := fs.ReadDir(source, "migrations")
 	if err != nil {
 		return fmt.Errorf("failed to read migrations: %w", err)
 	}
 
-	// 4. Применить новые миграции
+	migrations := make([]migrationFile, 0, len(entries))
+	seen := make(map[int]string, len(entries))
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".up.sql") {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".up.sql") {
 			continue
 		}
 
-		versionStr := strings.Split(entry.Name(), "_")[0]
-		version, _ := strconv.Atoi(versionStr)
+		versionStr, _, ok := strings.Cut(name, "_")
+		version, convErr := strconv.Atoi(versionStr)
+		if !ok || convErr != nil || version <= 0 {
+			return fmt.Errorf("invalid migration filename %s: version must be a positive integer", name)
+		}
+		if prev, exists := seen[version]; exists {
+			return fmt.Errorf("duplicate migration version %d: %s and %s", version, prev, name)
+		}
+		seen[version] = name
+		migrations = append(migrations, migrationFile{version: version, name: name})
+	}
 
-		if version <= currentVersion {
+	slices.SortFunc(migrations, func(a, b migrationFile) int {
+		return a.version - b.version
+	})
+
+	// 4. Применить новые миграции в числовом порядке версий
+	for _, m := range migrations {
+		if m.version <= currentVersion {
 			continue
 		}
 
-		content, err := fs.ReadFile(source, filepath.Join("migrations", entry.Name()))
+		content, err := fs.ReadFile(source, path.Join("migrations", m.name))
 		if err != nil {
-			return fmt.Errorf("failed to read migration %s: %w", entry.Name(), err)
+			return fmt.Errorf("failed to read migration %s: %w", m.name, err)
 		}
-		if err := applyMigration(ctx, db, version, content); err != nil {
-			return fmt.Errorf("migration %s failed: %w", entry.Name(), err)
+		if err := applyMigration(ctx, db, m.version, content); err != nil {
+			return fmt.Errorf("migration %s failed: %w", m.name, err)
 		}
 	}
 

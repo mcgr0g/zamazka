@@ -132,9 +132,19 @@ func run(ctx context.Context) error {
 
 	appLogger.Info("application starting", "version", appVersion)
 
+	if ctx.Err() != nil {
+		appLogger.Info("shutting down gracefully")
+		return nil
+	}
+
 	// History must be ready before any network attempt or dependent service.
-	store, err := db.New(cfg.Data.Dir, logger.New("db"))
+	store, err := db.NewWithContext(ctx, cfg.Data.Dir, logger.New("db"))
 	if err != nil {
+		if ctx.Err() != nil {
+			appLogger.Info("shutting down gracefully")
+			return nil
+		}
+		appLogger.Error("failed to initialize database", "err", err)
 		return fmt.Errorf("failed to initialize database: %w", err)
 	}
 	appLogger.Info("database initialized successfully")
@@ -163,7 +173,7 @@ func run(ctx context.Context) error {
 	if connection.Client == nil {
 		// При неудачном стартовом входе включается режим «Только Обзор»:
 		// фоновые задачи, восстановление финализации и остальные сценарии не запускаются.
-		return runWebServer(ctx, cfg.Web, web.Dependencies{
+		return startWebUI(ctx, cfg.Web, web.Dependencies{
 			Overview:     info,
 			OverviewOnly: true,
 			Logger:       logger.New("web"),
@@ -231,19 +241,12 @@ func run(ctx context.Context) error {
 	animeProcessingSvc.SetMutationGuard(guard)
 	defer waitAnimeProcessing(animeProcessingSvc, animeProcessingShutdownTimeout, appLogger)
 
-	if _, recErr := animeProcessingSvc.RecoverStaleProcessing(ctx); recErr != nil {
-		if ctx.Err() != nil {
-			appLogger.Info("shutting down gracefully")
-			return nil
-		}
-		return fmt.Errorf("failed to recover stale anime processing: %w", recErr)
+	if recoverErr := recoverStartupAnime(ctx, animeProcessingSvc, appLogger); recoverErr != nil {
+		return recoverErr
 	}
-	if _, finErr := animeProcessingSvc.RecoverRemuxFinalizations(ctx); finErr != nil {
-		if ctx.Err() != nil {
-			appLogger.Info("shutting down gracefully")
-			return nil
-		}
-		return fmt.Errorf("failed to recover remux finalizations: %w", finErr)
+	if ctx.Err() != nil {
+		appLogger.Info("shutting down gracefully")
+		return nil
 	}
 
 	applyProcessingSvc := applyprocessing.NewService(
@@ -268,10 +271,11 @@ func run(ctx context.Context) error {
 		logger.New("processinghistory"),
 	)
 	if err != nil {
+		appLogger.Error("failed to initialize processing history service", "err", err)
 		return fmt.Errorf("failed to initialize processing history service: %w", err)
 	}
 
-	return runWebServer(ctx, cfg.Web, web.Dependencies{
+	return startWebUI(ctx, cfg.Web, web.Dependencies{
 		Overview:        info,
 		CategoryPaths:   newQBCategoryPathsAdapter(connection.Client),
 		Downloads:       downloadsSvc,
@@ -283,6 +287,35 @@ func run(ctx context.Context) error {
 		History:         historySvc,
 		Logger:          logger.New("web"),
 	}, appLogger)
+}
+
+func recoverStartupAnime(ctx context.Context, svc *animeprocessing.Service, appLogger *slog.Logger) error {
+	if _, recErr := svc.RecoverStaleProcessing(ctx); recErr != nil {
+		if ctx.Err() != nil {
+			appLogger.Info("shutting down gracefully")
+			return nil
+		}
+		appLogger.Error("failed to recover stale anime processing", "err", recErr)
+		return fmt.Errorf("failed to recover stale anime processing: %w", recErr)
+	}
+	if _, finErr := svc.RecoverRemuxFinalizations(ctx); finErr != nil {
+		if ctx.Err() != nil {
+			appLogger.Info("shutting down gracefully")
+			return nil
+		}
+		appLogger.Error("failed to recover remux finalizations", "err", finErr)
+		return fmt.Errorf("failed to recover remux finalizations: %w", finErr)
+	}
+	return nil
+}
+
+//nolint:gocritic // hugeParam: Dependencies передаётся один раз при старте веб-сервера
+func startWebUI(ctx context.Context, cfg config.WebConfig, deps web.Dependencies, appLogger *slog.Logger) error {
+	if err := runWebServer(ctx, cfg, deps, appLogger); err != nil {
+		appLogger.Error("web UI server error", "err", err)
+		return err
+	}
+	return nil
 }
 
 func waitAnimeProcessing(svc interface{ Wait() }, timeout time.Duration, appLogger *slog.Logger) {

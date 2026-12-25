@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -198,14 +199,23 @@ func runHistoryFailureCase(t *testing.T, kind string) {
 	if requests.Load() != 0 {
 		t.Fatalf("history failure caused %d network requests", requests.Load())
 	}
-	logs, readErr := os.ReadFile(fixture.log)
+	assertHistoryFailureLog(t, fixture.log)
+	fixture.assertUnchanged(t)
+}
+
+func assertHistoryFailureLog(t *testing.T, logPath string) {
+	t.Helper()
+	//nolint:gosec // G304: logPath создан в t.TempDir()
+	logs, readErr := os.ReadFile(logPath)
 	if readErr != nil {
 		t.Fatal(readErr)
+	}
+	if !strings.Contains(string(logs), "failed to initialize database") {
+		t.Fatalf("fatal database error must be written to LOG_FILE: %s", logs)
 	}
 	if strings.Contains(string(logs), "application ready") {
 		t.Fatal("application must not report readiness without history")
 	}
-	fixture.assertUnchanged(t)
 }
 
 func protectStartupDirectory(t *testing.T, dir string) {
@@ -375,4 +385,88 @@ func TestRunConnectionFailureLogsNoSecretsAndRemainsAlive(t *testing.T) {
 	assertCLINoSecrets(t, "", err, address.String(), "private-url-user", "private-url-password")
 	assertCLILoadError(t, err, config.StageValidate, "QBIT_ADDRESS", "qbittorrent.address")
 	assertCLIContains(t, err.Error(), "; correct or unset the environment variable")
+}
+
+func TestRunStartupRecoveryFailureStopsBeforeWebUIAndLogsError(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		seedDB      func(t *testing.T, historyDir string)
+		wantErrPart string
+	}{
+		{
+			name: "RecoverStaleProcessing failure",
+			seedDB: func(t *testing.T, historyDir string) {
+				t.Helper()
+				store, err := db.New(historyDir, startupTestLogger(io.Discard))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = store.Close() }()
+				_, err = store.ExecContext(t.Context(), `
+					INSERT INTO anime (id, torrent_hash, title, strategy, mode, processing_status, applied, save_path)
+					VALUES ('stale-1', 'hash-stale-1', 'Stale Show', 'remux', 'auto', 'processing', 0, '/dl/stale');
+					CREATE TRIGGER reject_stale_recovery BEFORE UPDATE ON anime
+					BEGIN SELECT RAISE(ABORT, 'stale recovery denied'); END;
+				`)
+				if err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErrPart: "failed to recover stale anime processing",
+		},
+		{
+			name: "RecoverRemuxFinalizations failure",
+			seedDB: func(t *testing.T, historyDir string) {
+				t.Helper()
+				store, err := db.New(historyDir, startupTestLogger(io.Discard))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = store.Close() }()
+				_, err = store.ExecContext(t.Context(), `
+					INSERT INTO anime (id, torrent_hash, title, strategy, mode, processing_status, applied, save_path, remux_finalization_json)
+					VALUES ('stage-bad-1', 'hash-stage-bad', 'Bad Stage', 'remux', 'auto', 'processing', 0, '/dl/bad', '{invalid-json');
+				`)
+				if err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErrPart: "failed to recover remux finalizations",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == testQBLoginPath {
+					http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok", Path: "/"})
+					_, _ = io.WriteString(w, "Ok.")
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer qbServer.Close()
+
+			fixture := newCLIConfigFixture(t, qbServer.URL, false)
+			t.Setenv("WEB_PORT", strconv.Itoa(reserveLoopbackPort(t)))
+			tc.seedDB(t, fixture.history)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			err := run(ctx)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErrPart) {
+				t.Fatalf("expected %q, got %v", tc.wantErrPart, err)
+			}
+
+			logs, readErr := os.ReadFile(fixture.log)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			logText := string(logs)
+			if !strings.Contains(logText, tc.wantErrPart) {
+				t.Fatalf("expected error %q to be logged to LOG_FILE, got:\n%s", tc.wantErrPart, logText)
+			}
+			if strings.Contains(logText, `"msg":"application ready"`) {
+				t.Fatalf("web UI must not start when recovery fails, logs:\n%s", logText)
+			}
+		})
+	}
 }

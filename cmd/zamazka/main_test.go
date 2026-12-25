@@ -1741,3 +1741,27 @@ func countSQLiteRows(t *testing.T, historyDir, table, hash string) int {
 	require.NoError(t, conn.QueryRowContext(t.Context(), query, hash).Scan(&count))
 	return count
 }
+
+func TestRunMainExitCodeOneOnConfigAndDBErrors(t *testing.T) {
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	os.Args = []string{"zamazka"}
+
+	t.Run("config error returns 1", func(t *testing.T) {
+		newCLIConfigFixture(t, "http://127.0.0.1:1", true)
+		require.Equal(t, 1, runMain())
+	})
+
+	t.Run("database error returns 1 and writes fatal reason to LOG_FILE", func(t *testing.T) {
+		fixture := newCLIConfigFixture(t, "http://127.0.0.1:1", false)
+		dbPath := filepath.Join(fixture.history, "zamazka.db")
+		require.NoError(t, os.MkdirAll(fixture.history, 0o750))
+		require.NoError(t, os.WriteFile(dbPath, []byte("corrupt non-sqlite"), 0o600))
+
+		require.Equal(t, 1, runMain())
+
+		logs, err := os.ReadFile(fixture.log)
+		require.NoError(t, err)
+		require.Contains(t, string(logs), "failed to initialize database")
+	})
+}

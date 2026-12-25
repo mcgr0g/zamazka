@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,19 +25,13 @@ var (
 	levelVars = make(map[string]*slog.LevelVar)
 	mu        sync.RWMutex
 
-	// Единый писатель для всех логгеров приложения
-	sharedWriter io.Writer
+	// Единый писатель для всех логгеров приложения (защищён mu).
+	sharedWriter io.Writer = os.Stdout
 	moduleLevels map[string]string
 )
 
 // Инициализирует систему логирования.
 func Init(level, file string, levels map[string]string) (io.Closer, error) {
-	globalLevel.Set(parseLevel(level))
-	mu.Lock()
-	levelVars = make(map[string]*slog.LevelVar)
-	moduleLevels = levels
-	mu.Unlock()
-
 	var writer io.Writer = os.Stdout
 	var closer io.Closer = nopCloser{}
 
@@ -52,25 +47,31 @@ func Init(level, file string, levels map[string]string) (io.Closer, error) {
 		writer = f
 		closer = f
 	}
+
+	mu.Lock()
+	globalLevel.Set(parseLevel(level))
+	levelVars = make(map[string]*slog.LevelVar)
+	moduleLevels = maps.Clone(levels)
 	sharedWriter = writer
+	mu.Unlock()
 
 	return closer, nil
 }
 
 // New создает логгер для модуля.
 // Если модуль запрашивается впервые, для него создается свой LevelVar.
-// ровень логирования определяется по приоритету:
+// Уровень логирования определяется по приоритету:
 // 1. Специфичный уровень для модуля (LOG_LEVEL_<MODULE>)
 // 2. Глобальный уровень (LOG_LEVEL_GLOBAL)
 func New(module string) *slog.Logger {
-	lvlVar := getLevelVar(module)
+	lvlVar, writer := getLevelVarAndWriter(module)
 
 	opts := &slog.HandlerOptions{
 		Level: lvlVar,
 		// AddSource: true, // показывать файл и строку
 	}
 
-	handler := slog.NewJSONHandler(sharedWriter, opts)
+	handler := slog.NewJSONHandler(writer, opts)
 
 	return slog.New(handler).With("module", module)
 }
@@ -88,15 +89,16 @@ func SetLevel(module string, level slog.Level) {
 	levelVars[module].Set(level)
 }
 
-// getLevelVar возвращает LevelVar для модуля, создавая её при первом запросе.
+// getLevelVarAndWriter возвращает LevelVar для модуля и текущий sharedWriter.
 // Потокобезопасна благодаря RWMutex.
-func getLevelVar(module string) *slog.LevelVar {
+func getLevelVarAndWriter(module string) (*slog.LevelVar, io.Writer) {
 	// Быстрый путь: читаем без блокировки, если уже есть
 	mu.RLock()
 	lvlVar, exists := levelVars[module]
+	writer := sharedWriter
 	mu.RUnlock()
 	if exists {
-		return lvlVar
+		return lvlVar, writer
 	}
 
 	// Медленный путь: создаём новую запись
@@ -105,7 +107,7 @@ func getLevelVar(module string) *slog.LevelVar {
 
 	// Повторная проверка после получения эксклюзивной блокировки (double-check)
 	if lvlVar, exists = levelVars[module]; exists {
-		return lvlVar
+		return lvlVar, sharedWriter
 	}
 
 	lvlVar = new(slog.LevelVar)
@@ -120,7 +122,7 @@ func getLevelVar(module string) *slog.LevelVar {
 	}
 
 	levelVars[module] = lvlVar
-	return lvlVar
+	return lvlVar, sharedWriter
 }
 
 func parseLevel(levelStr string) slog.Level {
