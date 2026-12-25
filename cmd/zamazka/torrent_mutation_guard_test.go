@@ -262,8 +262,10 @@ func (noopHistoryTorrents) RemoveTag(_ context.Context, _, _ string) error    { 
 
 type noopHistoryCleanup struct{}
 
-func (noopHistoryCleanup) InspectPaths(_ context.Context, _ []domain.HistoryScope) error { return nil }
-func (noopHistoryCleanup) Cleanup(_ context.Context, _ *domain.HistoryScope) ([]domain.HistoryStep, error) {
+func (noopHistoryCleanup) InspectPathsAllowMismatch(_ context.Context, _ []domain.HistoryScope) error {
+	return nil
+}
+func (noopHistoryCleanup) CleanupAllowMismatch(_ context.Context, _ *domain.HistoryScope) ([]domain.HistoryStep, error) {
 	return nil, nil
 }
 

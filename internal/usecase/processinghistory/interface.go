@@ -21,9 +21,11 @@ type TorrentOperations interface {
 }
 
 // CleanupOperations — потребительский интерфейс проверки области и очистки зарегистрированных файлов.
+// Используется явное подтверждённое удаление без строгой сверки FileIdentity,
+// с сохранением защиты от отказа доступа, символических ссылок, общих путей и выхода за корень.
 type CleanupOperations interface {
-	InspectPaths(ctx context.Context, scopes []domain.HistoryScope) error
-	Cleanup(ctx context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error)
+	InspectPathsAllowMismatch(ctx context.Context, scopes []domain.HistoryScope) error
+	CleanupAllowMismatch(ctx context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error)
 }
 
 // MutationGuard — потребительский интерфейс взаимного исключения мутаций одной загрузки внутри процесса.

@@ -109,12 +109,12 @@ type fakeCleanup struct {
 	scopes       []domain.HistoryScope
 }
 
-func (f *fakeCleanup) InspectPaths(_ context.Context, _ []domain.HistoryScope) error {
+func (f *fakeCleanup) InspectPathsAllowMismatch(_ context.Context, _ []domain.HistoryScope) error {
 	f.inspectCalls++
 	return f.inspectErr
 }
 
-func (f *fakeCleanup) Cleanup(_ context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error) {
+func (f *fakeCleanup) CleanupAllowMismatch(_ context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error) {
 	f.cleanupCalls++
 	if scope != nil {
 		f.scopes = append(f.scopes, *scope)

@@ -175,7 +175,7 @@ func (s *Service) executeDeleteAll(
 		return outcome, err
 	}
 	if len(scopes) > 0 {
-		if inspectErr := s.cleanup.InspectPaths(ctx, scopes); inspectErr != nil {
+		if inspectErr := s.cleanup.InspectPathsAllowMismatch(ctx, scopes); inspectErr != nil {
 			outcome.AddStep(domain.HistoryStep{
 				Kind:    domain.HistoryStepFileCleanup,
 				Outcome: domain.HistoryStepError,
@@ -300,7 +300,7 @@ func (s *Service) executeDeleteRemuxOnly(
 		s.logFailure(ctx, command.Key, command.Action, "scope_build", err)
 		return outcome, err
 	}
-	if inspectErr := s.cleanup.InspectPaths(ctx, []domain.HistoryScope{*scope}); inspectErr != nil {
+	if inspectErr := s.cleanup.InspectPathsAllowMismatch(ctx, []domain.HistoryScope{*scope}); inspectErr != nil {
 		outcome.AddStep(domain.HistoryStep{
 			Kind:    domain.HistoryStepFileCleanup,
 			Outcome: domain.HistoryStepError,
@@ -448,7 +448,7 @@ func (s *Service) cleanupSingle(
 	outcome *domain.HistoryOutcome,
 	scope *domain.HistoryScope,
 ) error {
-	steps, err := s.cleanup.Cleanup(ctx, scope)
+	steps, err := s.cleanup.CleanupAllowMismatch(ctx, scope)
 	outcome.Steps = append(outcome.Steps, steps...)
 	for i := range steps {
 		if steps[i].Outcome == domain.HistoryStepAlreadyAbsent {
