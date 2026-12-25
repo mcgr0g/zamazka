@@ -214,7 +214,7 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 		{name: "failed login startup enters overview-only mode", authenticated: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logins, unexpectedRequests atomic.Int32
+			var logins, categoryRequests, unexpectedRequests atomic.Int32
 			qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPost && r.URL.Path == testQBLoginPath {
 					logins.Add(1)
@@ -224,6 +224,12 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 						return
 					}
 					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				if tc.authenticated && r.Method == http.MethodGet && r.URL.Path == "/api/v2/torrents/categories" {
+					categoryRequests.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{}`)
 					return
 				}
 				unexpectedRequests.Add(1)
@@ -307,6 +313,11 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 				postStatus, postBody := postHTTPForm(t, baseURL+"/analysis/apply", url.Values{"dry_run": {"1"}})
 				require.Equal(t, http.StatusServiceUnavailable, postStatus)
 				require.Contains(t, postBody, "Только Обзор")
+			}
+			if tc.authenticated {
+				require.Equal(t, int32(2), categoryRequests.Load())
+			} else {
+				require.Zero(t, categoryRequests.Load())
 			}
 			require.Zero(t, unexpectedRequests.Load())
 

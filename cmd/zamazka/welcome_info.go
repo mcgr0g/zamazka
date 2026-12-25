@@ -1,9 +1,35 @@
 package main
 
 import (
+	"context"
+
 	"zamazka/internal/infra/config"
+	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/usecase/environment"
 )
+
+type qbCategoryPathsAdapter struct {
+	client qbtypes.Client
+}
+
+func newQBCategoryPathsAdapter(client qbtypes.Client) *qbCategoryPathsAdapter {
+	if client == nil {
+		return nil
+	}
+	return &qbCategoryPathsAdapter{client: client}
+}
+
+func (a *qbCategoryPathsAdapter) GetCategorySavePaths(ctx context.Context) (map[string]string, error) {
+	categories, err := a.client.GetCategories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(categories))
+	for name, cat := range categories {
+		out[name] = cat.SavePath
+	}
+	return out, nil
+}
 
 func buildWelcomeInfo(version string, cfg *config.Config, conn startupConnection, configWriteFailure string) environment.Info {
 	info := environment.Info{

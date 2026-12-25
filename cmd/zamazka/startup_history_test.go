@@ -180,6 +180,9 @@ func TestRunFullWiring_RecoversRemuxFinalizationAndKeepsLocalHistoryAfterQBDisco
 			qbInfoCalls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `[{"hash":%q,"name":"Frieren","category":"ani-raw","save_path":"/dl/ani-raw","tags":"zamazano","state":"uploading"}]`, stagedHash)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/torrents/categories":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
 		default:
 			t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.String())
 			w.WriteHeader(http.StatusNotFound)

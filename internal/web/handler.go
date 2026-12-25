@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"zamazka/internal/domain"
 	"zamazka/internal/usecase/downloads"
@@ -79,10 +80,16 @@ type HistoryService interface {
 	Execute(ctx context.Context, command domain.HistoryCommand) (domain.HistoryOutcome, error)
 }
 
+// CategoryPathsReader читает фактические пути сохранения категорий qBittorrent для диагностики на экране «Обзор».
+type CategoryPathsReader interface {
+	GetCategorySavePaths(ctx context.Context) (map[string]string, error)
+}
+
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview           environment.Info
 	OverviewOnly       bool
+	CategoryPaths      CategoryPathsReader
 	Downloads          DownloadsService
 	MovieAnalysis      MovieAnalysisService
 	SeriesAnalysis     SeriesAnalysisService
@@ -117,6 +124,7 @@ type appHandler struct {
 	prefix             string
 	overview           environment.Info
 	overviewOnly       bool
+	categoryPaths      CategoryPathsReader
 	downloads          DownloadsService
 	movieAnalysis      MovieAnalysisService
 	seriesAnalysis     SeriesAnalysisService
@@ -230,6 +238,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		prefix:             prefix,
 		overview:           deps.Overview,
 		overviewOnly:       deps.OverviewOnly || deps.Overview.ConnectionStatus == environment.ConnectionFailed,
+		categoryPaths:      deps.CategoryPaths,
 		downloads:          deps.Downloads,
 		movieAnalysis:      deps.MovieAnalysis,
 		seriesAnalysis:     deps.SeriesAnalysis,
@@ -385,9 +394,30 @@ func (h *appHandler) handleOverviewOnlyUnavailable(w http.ResponseWriter, r *htt
 	h.renderTemplate(w, r, http.StatusServiceUnavailable, h.pages.handoffUnavailable, data, "handoff_unavailable")
 }
 
+const welcomeCategoryPathsTimeout = 5 * time.Second
+
+func (h *appHandler) loadWelcomeCategoryPaths(r *http.Request) (map[string]string, bool) {
+	if r.Method == http.MethodHead || h.overviewOnly || h.categoryPaths == nil || h.overview.ConnectionStatus != environment.ConnectionConnected {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), welcomeCategoryPathsTimeout)
+	defer cancel()
+
+	paths, err := h.categoryPaths.GetCategorySavePaths(ctx)
+	if err != nil {
+		h.logger.Warn("failed to load qBittorrent category save paths for overview", "err", err)
+		return nil, false
+	}
+	if paths == nil {
+		return nil, false
+	}
+	return paths, true
+}
+
 func (h *appHandler) handleOverview(w http.ResponseWriter, r *http.Request) {
 	showNav := !h.overviewOnly && (h.downloads != nil || h.history != nil)
-	data := buildWelcomeViewData(h.prefix, &h.overview, showNav)
+	paths, pathsOK := h.loadWelcomeCategoryPaths(r)
+	data := buildWelcomeViewDataWithPaths(h.prefix, &h.overview, showNav, paths, pathsOK, h.categoryPaths != nil)
 	data.ShowDownloadsNav = !h.overviewOnly && h.downloads != nil
 	data.ShowHistoryNav = !h.overviewOnly && h.history != nil
 	data.NavCols = 1

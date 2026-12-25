@@ -12,14 +12,24 @@ import (
 var welcomeTemplateSource string
 
 const (
-	emptyValueLabel   = "Не задана"
-	staticBulmaSuffix = "/static/bulma.min.css"
+	emptyValueLabel       = "Не задана"
+	staticBulmaSuffix     = "/static/bulma.min.css"
+	categoryPathUnknown   = "не получено"
+	categoryNotFoundLabel = "категория не найдена"
+	categoryPathEmpty     = "путь не задан"
 )
+
+type welcomeCategoryCell struct {
+	Name    string
+	Path    string
+	Detail  string
+	IsError bool
+}
 
 type welcomeCategoryRow struct {
 	ContentType     string
-	ForAnalysis     string
-	AfterEnrichment string
+	ForAnalysis     welcomeCategoryCell
+	AfterEnrichment welcomeCategoryCell
 }
 
 type welcomeViewData struct {
@@ -42,6 +52,7 @@ type welcomeViewData struct {
 	ConnectionFailure         string
 	HasConfigWriteFailure     bool
 	ConfigWriteFailure        string
+	HasAnimeCategoryOverlap   bool
 	Categories                []welcomeCategoryRow
 	AnimeStrategy             string
 	AnimeRemuxTag             string
@@ -55,36 +66,50 @@ type welcomeViewData struct {
 }
 
 func buildWelcomeViewData(basePrefix string, info *environment.Info, showNavigation bool) welcomeViewData {
+	return buildWelcomeViewDataWithPaths(basePrefix, info, showNavigation, nil, false, false)
+}
+
+func buildWelcomeViewDataWithPaths(
+	basePrefix string,
+	info *environment.Info,
+	showNavigation bool,
+	paths map[string]string,
+	pathsOK bool,
+	hasPathsReader bool,
+) welcomeViewData {
 	prefix := strings.TrimRight(basePrefix, "/")
+	animePending := strings.TrimSpace(info.AnimeCategories.ForAnalysis)
+	animeEnriched := strings.TrimSpace(info.AnimeCategories.AfterEnrichment)
 	data := welcomeViewData{
-		StylesheetURL:         prefix + staticBulmaSuffix,
-		ShowNavigation:        showNavigation,
-		ShowDownloadsNav:      showNavigation,
-		NavCols:               2,
-		OverviewURL:           prefix + "/",
-		DownloadsURL:          prefix + "/downloads",
-		HistoryURL:            prefix + "/history",
-		Version:               nonEmptyOr(info.Version, emptyValueLabel),
-		QBittorrentAddress:    nonEmptyOr(info.QBittorrentAddress, environment.UnavailableAddressText),
-		TLSIgnoreLabel:        "Нет",
-		TLSIgnoreTagClass:     "is-info is-light",
-		HasConfigWriteFailure: info.ConfigWriteFailure != "",
-		ConfigWriteFailure:    info.ConfigWriteFailure,
+		StylesheetURL:           prefix + staticBulmaSuffix,
+		ShowNavigation:          showNavigation,
+		ShowDownloadsNav:        showNavigation,
+		NavCols:                 2,
+		OverviewURL:             prefix + "/",
+		DownloadsURL:            prefix + "/downloads",
+		HistoryURL:              prefix + "/history",
+		Version:                 nonEmptyOr(info.Version, emptyValueLabel),
+		QBittorrentAddress:      nonEmptyOr(info.QBittorrentAddress, environment.UnavailableAddressText),
+		TLSIgnoreLabel:          "Нет",
+		TLSIgnoreTagClass:       "is-info is-light",
+		HasConfigWriteFailure:   info.ConfigWriteFailure != "",
+		ConfigWriteFailure:      info.ConfigWriteFailure,
+		HasAnimeCategoryOverlap: animePending != "" && animeEnriched != "" && animePending == animeEnriched,
 		Categories: []welcomeCategoryRow{
 			{
 				ContentType:     "Сериалы",
-				ForAnalysis:     nonEmptyOr(info.SeriesCategories.ForAnalysis, emptyValueLabel),
-				AfterEnrichment: nonEmptyOr(info.SeriesCategories.AfterEnrichment, emptyValueLabel),
+				ForAnalysis:     resolveWelcomeCategoryCell(info.SeriesCategories.ForAnalysis, paths, pathsOK, false),
+				AfterEnrichment: resolveWelcomeCategoryCell(info.SeriesCategories.AfterEnrichment, paths, pathsOK, true),
 			},
 			{
 				ContentType:     "Фильмы",
-				ForAnalysis:     nonEmptyOr(info.MovieCategories.ForAnalysis, emptyValueLabel),
-				AfterEnrichment: nonEmptyOr(info.MovieCategories.AfterEnrichment, emptyValueLabel),
+				ForAnalysis:     resolveWelcomeCategoryCell(info.MovieCategories.ForAnalysis, paths, pathsOK, false),
+				AfterEnrichment: resolveWelcomeCategoryCell(info.MovieCategories.AfterEnrichment, paths, pathsOK, true),
 			},
 			{
 				ContentType:     "Аниме",
-				ForAnalysis:     nonEmptyOr(info.AnimeCategories.ForAnalysis, emptyValueLabel),
-				AfterEnrichment: nonEmptyOr(info.AnimeCategories.AfterEnrichment, emptyValueLabel),
+				ForAnalysis:     resolveWelcomeCategoryCell(info.AnimeCategories.ForAnalysis, paths, pathsOK, false),
+				AfterEnrichment: resolveWelcomeCategoryCell(info.AnimeCategories.AfterEnrichment, paths, pathsOK, true),
 			},
 		},
 		AnimeStrategy:             formatAnimeStrategy(info.AnimeStrategy),
@@ -112,7 +137,11 @@ func buildWelcomeViewData(basePrefix string, info *environment.Info, showNavigat
 	case environment.ConnectionConnected:
 		data.ConnectionLabel = "подтверждён при запуске"
 		data.ConnectionBannerClass = successBannerClass
-		data.ConnectionNote = "Показан исход единственной попытки входа при старте; текущая доступность qBittorrent не проверяется при открытии обзора."
+		if hasPathsReader {
+			data.ConnectionNote = "Показан исход единственной попытки входа при старте. Пути сохранения категорий запрашиваются у qBittorrent только для чтения при открытии обзора."
+		} else {
+			data.ConnectionNote = "Показан исход единственной попытки входа при старте; текущая доступность qBittorrent не проверяется при открытии обзора."
+		}
 	case environment.ConnectionFailed:
 		data.ConnectionLabel = "не выполнен"
 		data.ConnectionBannerClass = dangerBannerClass
@@ -126,6 +155,47 @@ func buildWelcomeViewData(basePrefix string, info *environment.Info, showNavigat
 	}
 
 	return data
+}
+
+func resolveWelcomeCategoryCell(rawName string, paths map[string]string, pathsOK, required bool) welcomeCategoryCell {
+	name := strings.TrimSpace(rawName)
+	if name == "" {
+		detail := ""
+		if required {
+			detail = "укажите категорию в конфигурации"
+		}
+		return welcomeCategoryCell{
+			Name:    emptyValueLabel,
+			Detail:  detail,
+			IsError: required,
+		}
+	}
+	if !pathsOK {
+		return welcomeCategoryCell{
+			Name:   name,
+			Detail: categoryPathUnknown,
+		}
+	}
+	savePath, ok := paths[name]
+	if !ok {
+		return welcomeCategoryCell{
+			Name:    name,
+			Detail:  categoryNotFoundLabel,
+			IsError: required,
+		}
+	}
+	trimmedPath := strings.TrimSpace(savePath)
+	if trimmedPath == "" {
+		return welcomeCategoryCell{
+			Name:    name,
+			Detail:  categoryPathEmpty,
+			IsError: required,
+		}
+	}
+	return welcomeCategoryCell{
+		Name: name,
+		Path: trimmedPath,
+	}
 }
 
 func formatAnimeStrategy(strategy domain.AnimeStrategy) string {

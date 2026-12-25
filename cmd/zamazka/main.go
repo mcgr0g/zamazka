@@ -271,6 +271,7 @@ func run(ctx context.Context) error {
 
 	return runWebServer(ctx, cfg.Web, web.Dependencies{
 		Overview:        info,
+		CategoryPaths:   newQBCategoryPathsAdapter(connection.Client),
 		Downloads:       downloadsSvc,
 		MovieAnalysis:   movieAnalysisSvc,
 		SeriesAnalysis:  seriesAnalysisSvc,

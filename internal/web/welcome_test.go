@@ -343,3 +343,136 @@ func TestWelcomeHandlerRenderErrorReturns500WithoutPartialHTMLOrRawDetails(t *te
 	require.NotContains(t, rec.Body.String(), "secret internal render boom")
 	require.Contains(t, logBuf.String(), "secret internal render boom")
 }
+
+type stubCategoryPathsReader struct {
+	fn    func(ctx context.Context) (map[string]string, error)
+	calls int
+}
+
+func (s *stubCategoryPathsReader) GetCategorySavePaths(ctx context.Context) (map[string]string, error) {
+	s.calls++
+	if s.fn != nil {
+		return s.fn(ctx)
+	}
+	return nil, nil
+}
+
+func TestWelcomeCategoryPathsDiagnostics(t *testing.T) {
+	t.Run("shows live paths, highlights only target errors, refreshes without restart", func(t *testing.T) {
+		info := sampleWelcomeInfo()
+		info.SeriesCategories = environment.CategoryPair{ForAnalysis: "tv-pending", AfterEnrichment: "tv-ready"}
+		info.MovieCategories = environment.CategoryPair{ForAnalysis: "movie-pending", AfterEnrichment: "movie-ready"}
+		info.AnimeCategories = environment.CategoryPair{ForAnalysis: "ani-same", AfterEnrichment: "ani-same"}
+
+		current := map[string]string{
+			"tv-ready": "/media/tv",
+			"ani-same": "",
+		}
+		reader := &stubCategoryPathsReader{
+			fn: func(context.Context) (map[string]string, error) {
+				out := make(map[string]string, len(current))
+				for k, v := range current {
+					out[k] = v
+				}
+				return out, nil
+			},
+		}
+
+		h, err := NewHandler("/zamazka", Dependencies{
+			Overview:      info,
+			CategoryPaths: reader,
+		})
+		require.NoError(t, err)
+
+		rec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 1, reader.calls)
+
+		doc, err := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, err)
+		body := doc.Text()
+		require.Contains(t, body, "/media/tv")
+		require.Contains(t, body, "категория не найдена")
+		require.Contains(t, body, "путь не задан")
+		require.Contains(t, body, "категории «Для анализа» и «После обогащения» совпадают")
+		require.Equal(t, 2, doc.Find(".cat-cell-error").Length(), "only movie-ready (missing) and ani-same (empty target path) must be highlighted")
+
+		// Update paths in qBittorrent and refresh overview without restarting handler.
+		current["movie-ready"] = "/media/movies"
+		current["ani-same"] = "/media/anime"
+		rec2 := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, rec2.Code)
+		require.Equal(t, 2, reader.calls)
+		doc2, err := goquery.NewDocumentFromReader(rec2.Body)
+		require.NoError(t, err)
+		require.Equal(t, 0, doc2.Find(".cat-cell-error").Length())
+		require.Contains(t, doc2.Text(), "/media/movies")
+		require.Contains(t, doc2.Text(), "/media/anime")
+	})
+
+	t.Run("HEAD and failed startup skip reader; reader error shows neutral unknown without red borders", func(t *testing.T) {
+		failedInfo := sampleWelcomeInfo()
+		failedInfo.ConnectionStatus = environment.ConnectionFailed
+		failedInfo.ConnectionFailure = "connection refused"
+		readerFailed := &stubCategoryPathsReader{}
+		hFailed, err := NewHandler("/zamazka", Dependencies{
+			Overview:      failedInfo,
+			CategoryPaths: readerFailed,
+		})
+		require.NoError(t, err)
+		recFailed := doWelcomeRequest(t, hFailed, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, recFailed.Code)
+		require.Zero(t, readerFailed.calls)
+		docFailed, err := goquery.NewDocumentFromReader(recFailed.Body)
+		require.NoError(t, err)
+		require.Contains(t, docFailed.Text(), "не получено")
+		require.Zero(t, docFailed.Find(".cat-cell-error").Length())
+
+		connectedInfo := sampleWelcomeInfo()
+		readerErr := &stubCategoryPathsReader{
+			fn: func(context.Context) (map[string]string, error) {
+				return nil, errors.New("timeout")
+			},
+		}
+		hErr, err := NewHandler("/zamazka", Dependencies{
+			Overview:      connectedInfo,
+			CategoryPaths: readerErr,
+		})
+		require.NoError(t, err)
+
+		recHead := doWelcomeRequest(t, hErr, http.MethodHead, "/zamazka/")
+		require.Equal(t, http.StatusOK, recHead.Code)
+		require.Zero(t, readerErr.calls)
+
+		recErr := doWelcomeRequest(t, hErr, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, recErr.Code)
+		require.Equal(t, 1, readerErr.calls)
+		docErr, err := goquery.NewDocumentFromReader(recErr.Body)
+		require.NoError(t, err)
+		require.Contains(t, docErr.Text(), "не получено")
+		require.Zero(t, docErr.Find(".cat-cell-error").Length())
+	})
+
+	t.Run("empty category name highlights only target category", func(t *testing.T) {
+		info := sampleWelcomeInfo()
+		info.SeriesCategories = environment.CategoryPair{ForAnalysis: "", AfterEnrichment: ""}
+		info.MovieCategories = environment.CategoryPair{ForAnalysis: "mp", AfterEnrichment: "mr"}
+		info.AnimeCategories = environment.CategoryPair{ForAnalysis: "ap", AfterEnrichment: "ar"}
+		reader := &stubCategoryPathsReader{
+			fn: func(context.Context) (map[string]string, error) {
+				return map[string]string{"mr": "/m", "ar": "/a"}, nil
+			},
+		}
+		h, err := NewHandler("/zamazka", Dependencies{
+			Overview:      info,
+			CategoryPaths: reader,
+		})
+		require.NoError(t, err)
+		rec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, rec.Code)
+		doc, err := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, err)
+		require.Equal(t, 1, doc.Find(".cat-cell-error").Length())
+		require.NotContains(t, doc.Text(), "категории «Для анализа» и «После обогащения» совпадают")
+	})
+}

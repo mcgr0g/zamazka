@@ -5,8 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Обзор состояния и настроек — zamazka</title>
   <link rel="stylesheet" href="{{.StylesheetURL}}">
-  {{- if .ShowNavigation}}
   <style>
+    .break-value { overflow-wrap: anywhere; }
+    .cat-cell-error {
+      border: 1.5px dashed var(--bulma-danger, #f14668);
+      border-radius: 4px;
+      padding: 0.25rem 0.4rem;
+    }
+    .cat-cell-meta {
+      display: block;
+      margin-top: 0.2rem;
+    }
+    {{- if .ShowNavigation}}
     .app-shell-with-nav { padding-bottom: 5.5rem; }
     .app-bottom-dock {
       position: fixed;
@@ -27,9 +37,8 @@
       text-align: center;
       font-weight: 600;
     }
-    .break-value { overflow-wrap: anywhere; }
+    {{- end}}
   </style>
-  {{- end}}
 </head>
 <body>
   <main class="section{{if .ShowNavigation}} app-shell-with-nav{{end}}">
@@ -93,12 +102,35 @@
             {{- range .Categories}}
             <tr>
               <th scope="row">{{.ContentType}}</th>
-              <td><code class="break-value">{{.ForAnalysis}}</code></td>
-              <td><code class="break-value">{{.AfterEnrichment}}</code></td>
+              <td>
+                <div{{if .ForAnalysis.IsError}} class="cat-cell-error"{{end}}>
+                  <code class="break-value">{{.ForAnalysis.Name}}</code>
+                  {{- if .ForAnalysis.Path}}
+                  <span class="cat-cell-meta is-size-7 has-text-grey break-value">{{.ForAnalysis.Path}}</span>
+                  {{- else if .ForAnalysis.Detail}}
+                  <span class="cat-cell-meta is-size-7 {{if .ForAnalysis.IsError}}has-text-danger{{else}}has-text-grey{{end}} break-value">{{.ForAnalysis.Detail}}</span>
+                  {{- end}}
+                </div>
+              </td>
+              <td>
+                <div{{if .AfterEnrichment.IsError}} class="cat-cell-error"{{end}}>
+                  <code class="break-value">{{.AfterEnrichment.Name}}</code>
+                  {{- if .AfterEnrichment.Path}}
+                  <span class="cat-cell-meta is-size-7 has-text-grey break-value">{{.AfterEnrichment.Path}}</span>
+                  {{- else if .AfterEnrichment.Detail}}
+                  <span class="cat-cell-meta is-size-7 {{if .AfterEnrichment.IsError}}has-text-danger{{else}}has-text-grey{{end}} break-value">{{.AfterEnrichment.Detail}}</span>
+                  {{- end}}
+                </div>
+              </td>
             </tr>
             {{- end}}
           </tbody>
         </table>
+        {{- if .HasAnimeCategoryOverlap}}
+        <div class="notification is-warning is-light mt-3" role="alert">
+          <p class="is-size-7"><strong>Внимание:</strong> для аниме категории «Для анализа» и «После обогащения» совпадают — при обработке аниме они должны различаться.</p>
+        </div>
+        {{- end}}
       </section>
 
       <section class="box mb-5" aria-labelledby="anime-heading">
