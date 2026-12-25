@@ -239,3 +239,100 @@ func TestDeleteForbiddenReturnsAuthError(t *testing.T) {
 		t.Fatalf("expected *types.AuthError, got %v", err)
 	}
 }
+
+func TestNewOriginRefererWithPathPrefixAndNoMutation(t *testing.T) {
+	type captured struct {
+		path    string
+		origin  string
+		referer string
+	}
+	requests := make([]captured, 0, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, captured{
+			path:    r.URL.Path,
+			origin:  r.Header.Get("Origin"),
+			referer: r.Header.Get("Referer"),
+		})
+		if r.URL.Path == "/qbit"+testLoginPath {
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "test-session", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer server.Close()
+
+	rawAddress := server.URL + "/qbit///"
+	cfg := &config.QBittorrentConfig{
+		Address:  rawAddress,
+		Username: "test-user",
+		Password: "test-password",
+		Timeout:  2 * time.Second,
+	}
+	client, err := v3.New(cfg, nil)
+	if err != nil {
+		t.Fatalf("New with nil logger and path prefix failed: %v", err)
+	}
+	if cfg.Address != rawAddress {
+		t.Fatalf("New mutated caller cfg.Address: got %q, want %q", cfg.Address, rawAddress)
+	}
+	if err := client.Login(t.Context()); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if _, err := client.GetDownloads(t.Context(), "sonarr"); err != nil {
+		t.Fatalf("GetDownloads: %v", err)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(requests))
+	}
+	if requests[0].origin != server.URL || requests[0].referer != "" {
+		t.Fatalf("login headers = (Origin=%q, Referer=%q), want (%q, \"\")", requests[0].origin, requests[0].referer, server.URL)
+	}
+	wantReferer := server.URL + "/qbit"
+	if requests[1].origin != server.URL || requests[1].referer != wantReferer {
+		t.Fatalf("api headers = (Origin=%q, Referer=%q), want (%q, %q)", requests[1].origin, requests[1].referer, server.URL, wantReferer)
+	}
+}
+
+func TestNewStripsUserinfoFromOriginAndReferer(t *testing.T) {
+	var gotOrigin, gotReferer string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotOrigin = r.Header.Get("Origin")
+		gotReferer = r.Header.Get("Referer")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer server.Close()
+
+	addressWithUser := strings.Replace(server.URL, "http://", "http://user:secret@", 1) + "/sub/"
+	client, err := v3.New(&config.QBittorrentConfig{
+		Address:  addressWithUser,
+		Username: "test-user",
+		Password: "test-password",
+		Timeout:  2 * time.Second,
+	}, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := client.GetDownloads(t.Context(), "sonarr"); err != nil {
+		t.Fatalf("GetDownloads: %v", err)
+	}
+	if gotOrigin != server.URL || gotReferer != server.URL+"/sub" {
+		t.Fatalf("headers = (Origin=%q, Referer=%q), want (%q, %q)", gotOrigin, gotReferer, server.URL, server.URL+"/sub")
+	}
+}
+
+func TestNewRejectsInvalidAddresses(t *testing.T) {
+	for _, addr := range []string{"", "   ", "localhost:8080", "ftp://localhost:8080", "http://:8080", "://bad"} {
+		_, err := v3.New(&config.QBittorrentConfig{
+			Address:  addr,
+			Username: "test-user",
+			Password: "test-password",
+		}, slog.Default())
+		var adapterErr *types.AdapterError
+		if !errors.As(err, &adapterErr) {
+			t.Fatalf("address %q: expected *types.AdapterError, got %v", addr, err)
+		}
+	}
+}

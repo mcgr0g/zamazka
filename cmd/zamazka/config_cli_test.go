@@ -81,7 +81,7 @@ func TestRunCommandExampleAndInvalidFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_DIR", exampleDir)
-	for _, name := range []string{"DATA_DIR", "WEB_PORT", "QBIT_ADDRESS", "QBIT_USERNAME", "QBIT_PASSWORD"} {
+	for _, name := range []string{"DATA_DIR", "WEB_PORT", "QBIT_ADDRESS", "QBIT_SSL_IGNORE", "QBIT_USERNAME", "QBIT_PASSWORD"} {
 		t.Setenv(name, "")
 	}
 	cfg, err := config.Load()
@@ -288,6 +288,49 @@ func TestRunCommandInvalidWebPort(t *testing.T) {
 	}
 }
 
+func TestStartupConfigErrorEnvHints(t *testing.T) {
+	for _, envName := range []string{"DATA_DIR", "WEB_PORT", "QBIT_ADDRESS", "QBIT_SSL_IGNORE", "QBIT_USERNAME", "QBIT_PASSWORD"} {
+		t.Run(envName, func(t *testing.T) {
+			err := startupConfigError(&config.LoadError{
+				Stage:  config.StageValidate,
+				Source: envName,
+				Key:    "test.key",
+				Err:    errors.New("secret-value-7391"),
+			})
+			assertCLINoSecrets(t, "", err, "secret-value-7391")
+			assertCLIContains(t, err.Error(), envName, "; correct or unset the environment variable")
+			assertCLINoUpdate(t, err.Error())
+		})
+	}
+}
+
+func TestRunCommandInvalidSSLIgnore(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	fixture := newCLIConfigFixture(t, server.URL, false)
+	const invalidBool = "private-invalid-ssl-ignore-4927"
+	t.Setenv("QBIT_SSL_IGNORE", invalidBool)
+
+	var stdout bytes.Buffer
+	err := runCommand(t.Context(), nil, &stdout)
+	assertCLINoSecrets(t, stdout.String(), err, fixture.embeddedPassword, cliFilePassword, cliEnvPassword, invalidBool)
+	assertCLILoadError(t, err, config.StageDecode, "QBIT_SSL_IGNORE", "qbittorrent.ssl_ignore")
+	assertCLIContains(t, err.Error(), "QBIT_SSL_IGNORE", "boolean", "correct or unset")
+	assertCLINoUpdate(t, err.Error()+stdout.String())
+	if stdout.Len() != 0 {
+		t.Fatal("environment error must not write to stdout")
+	}
+	fixture.assertUnchanged(t)
+	fixture.assertNoRuntimeFiles(t)
+	if requests.Load() != 0 {
+		t.Fatal("environment error must stop before contacting qBittorrent")
+	}
+}
+
 func TestRunCommandValidFileDoesNotRequireUpdate(t *testing.T) {
 	var requests atomic.Int32
 	historyCheck := make(chan error, 1)
@@ -401,6 +444,7 @@ func setCLIEnvironment(t *testing.T, dir, history, address string) {
 	t.Setenv("DATA_DIR", history)
 	t.Setenv("WEB_PORT", "")
 	t.Setenv("QBIT_ADDRESS", address)
+	t.Setenv("QBIT_SSL_IGNORE", "")
 	t.Setenv("QBIT_USERNAME", "cli-test-user")
 	t.Setenv("QBIT_PASSWORD", cliEnvPassword)
 }

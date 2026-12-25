@@ -158,7 +158,7 @@ func TestLoadAnimeParserExtras(t *testing.T) {
 		writeSource(t, dir, validationConfig+"\n[anime_parser.extras]\ndirectories = {bad = \"private-bad-extras-7391\"}\n")
 		cfg, err := load(dir, absent, absent)
 		_ = requireValidationLoadError(t, cfg, err, LoadError{
-			Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: "anime_parser.extras.directories[0]",
+			Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: "anime_parser.extras.directories",
 		}, "private-bad-extras-7391")
 	})
 }

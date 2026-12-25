@@ -21,6 +21,12 @@ dir = "./private-history"
 address = "http://private-qbit.example:8080"
 username = "private-user-7391"
 password = "private-password-7391"
+category_series_pending = "sonarr"
+category_series_enriched = "series"
+category_movie_pending = "radarr"
+category_movie_enriched = "movie"
+category_anime_pending = "ani-raw"
+category_anime_enriched = "ani-ready"
 timeout = "30s"
 retry_delay = "1m30s"
 
@@ -391,15 +397,7 @@ func TestLoadEmbeddedDefaultsAndExampleRedaction(t *testing.T) {
 	if err != nil || cfg == nil {
 		t.Fatal("embedded configuration must be usable")
 	}
-	if cfg.AnimeProcessing.Strategy != domain.StrategyFlatRename || cfg.AnimeProcessing.RemuxTag != "zamazano" {
-		t.Fatalf("embedded anime processing values do not match defaults: %#v", cfg.AnimeProcessing)
-	}
-	if cfg.Redownload.Strategy != domain.RedownloadManual {
-		t.Fatalf("embedded redownload strategy = %q, want %q", cfg.Redownload.Strategy, domain.RedownloadManual)
-	}
-	if cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Timeout != 5*time.Second || cfg.ExternalLookup.APIKey != "" {
-		t.Fatalf("embedded external_lookup values do not match defaults: %#v", cfg.ExternalLookup)
-	}
+	assertEmbeddedDefaults(t, cfg)
 	var example bytes.Buffer
 	if err := WriteExample(&example); err != nil {
 		t.Fatalf("WriteExample failed: %v", err)
@@ -413,17 +411,36 @@ func TestLoadEmbeddedDefaultsAndExampleRedaction(t *testing.T) {
 	}
 }
 
+func assertEmbeddedDefaults(t *testing.T, cfg *Config) {
+	t.Helper()
+	if cfg.QBittorrent.SSLIgnore {
+		t.Fatal("embedded qbittorrent.ssl_ignore default must be false")
+	}
+	if cfg.QBittorrent.ApiVersion != testDefaultAPIVersion {
+		t.Fatalf("embedded qbittorrent.api_version = %q, want %q", cfg.QBittorrent.ApiVersion, testDefaultAPIVersion)
+	}
+	if cfg.AnimeProcessing.Strategy != domain.StrategyFlatRename || cfg.AnimeProcessing.RemuxTag != "zamazano" {
+		t.Fatalf("embedded anime processing values do not match defaults: %#v", cfg.AnimeProcessing)
+	}
+	if cfg.Redownload.Strategy != domain.RedownloadManual {
+		t.Fatalf("embedded redownload strategy = %q, want %q", cfg.Redownload.Strategy, domain.RedownloadManual)
+	}
+	if cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Timeout != 5*time.Second || cfg.ExternalLookup.APIKey != "" {
+		t.Fatalf("embedded external_lookup values do not match defaults: %#v", cfg.ExternalLookup)
+	}
+}
+
 func TestLoadDurationsRemainParsedDurations(t *testing.T) {
 	sourceEnvironment(t)
 	for _, tc := range []struct {
-		name    string
-		timeout string
-		retry   string
-		want    time.Duration
+		name      string
+		timeout   string
+		retry     string
+		wantTime  time.Duration
+		wantRetry time.Duration
 	}{
-		{"compound", "1m30s", "1m30s", 90 * time.Second},
-		{"zero", "0s", "0s", 0},
-		{"negative", "-1s", "-1s", -time.Second},
+		{"compound", "1m30s", "1m30s", 90 * time.Second, 90 * time.Second},
+		{"zero_retry_delay", "500ms", "0s", 500 * time.Millisecond, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, absent := t.TempDir(), t.TempDir()
@@ -432,10 +449,34 @@ func TestLoadDurationsRemainParsedDurations(t *testing.T) {
 			writeSource(t, dir, fixture)
 			cfg, err := load(dir, absent, absent)
 			if err != nil || cfg == nil {
-				t.Fatal("parseable explicitly supplied durations must be accepted")
+				t.Fatalf("valid durations must be accepted: %v", err)
 			}
-			if cfg.QBittorrent.Timeout != tc.want || cfg.QBittorrent.RetryDelay != tc.want {
+			if cfg.QBittorrent.Timeout != tc.wantTime || cfg.QBittorrent.RetryDelay != tc.wantRetry {
 				t.Fatal("duration fields must contain the explicitly parsed time.Duration values")
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		line    string
+		replace string
+		key     string
+		wantErr error
+	}{
+		{"zero_timeout", `timeout = "30s"`, `timeout = "0s"`, "qbittorrent.timeout", errPositiveDuration},
+		{"negative_timeout", `timeout = "30s"`, `timeout = "-1s"`, "qbittorrent.timeout", errPositiveDuration},
+		{"negative_retry_delay", `retry_delay = "1m30s"`, `retry_delay = "-1s"`, "qbittorrent.retry_delay", errNonNegativeDuration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, tc.line, tc.replace))
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: tc.key,
+			})
+			if !errors.Is(got, tc.wantErr) {
+				t.Fatalf("expected %v, got %v", tc.wantErr, got.Err)
 			}
 		})
 	}
@@ -529,7 +570,10 @@ func TestLoadParseErrorDoesNotExposeFileFragmentsOrInventKey(t *testing.T) {
 		fragment, "private_input_marker", "private-fragment-7391", "private-env-password-7391", "[qbittorrent")
 }
 
-const testWebPortEnv = "WEB_PORT"
+const (
+	testWebPortEnv        = "WEB_PORT"
+	testDefaultAPIVersion = "v3"
+)
 
 func TestLoadInvalidEnvironmentPortPreservesOriginalCauseAndRedactsValue(t *testing.T) {
 	sourceEnvironment(t)
@@ -673,6 +717,261 @@ func TestLoadValidatesWebBasePath(t *testing.T) {
 			if !errors.Is(got, errWebBasePath) {
 				t.Fatalf("expected errWebBasePath, got %v", got.Err)
 			}
+		})
+	}
+}
+
+func TestLoadRejectsWhitespaceRequiredFieldsAndTracksEnvSources(t *testing.T) {
+	sourceEnvironment(t)
+	for _, tc := range []struct {
+		name string
+		line string
+		key  string
+		env  string
+	}{
+		{"data_dir", `dir = "./private-history"`, "data.dir", "DATA_DIR"},
+		{"qbit_address", `address = "http://private-qbit.example:8080"`, "qbittorrent.address", "QBIT_ADDRESS"},
+		{"qbit_username", `username = "private-user-7391"`, "qbittorrent.username", "QBIT_USERNAME"},
+	} {
+		t.Run(tc.name+"/file", func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, tc.line, strings.Split(tc.line, "=")[0]+`= "   "`))
+			cfg, err := load(dir, absent, absent)
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: tc.key,
+			})
+		})
+		t.Run(tc.name+"/env", func(t *testing.T) {
+			sourceEnvironment(t)
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationConfig)
+			t.Setenv(tc.env, "   ")
+			cfg, err := load(dir, absent, absent)
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: tc.env, Key: tc.key,
+			})
+		})
+	}
+}
+
+func TestLoadValidatesQBittorrentAddress(t *testing.T) {
+	sourceEnvironment(t)
+	for i, valid := range []string{
+		"http://localhost:8080",
+		"https://qbit.example.com",
+		"https://qbit.example.com/qb/",
+	} {
+		t.Run("valid/"+strconv.Itoa(i), func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, `address = "http://private-qbit.example:8080"`, "address = "+strconv.Quote(valid)))
+			cfg, err := load(dir, absent, absent)
+			if err != nil || cfg == nil {
+				t.Fatalf("valid address %q must load: %v", valid, err)
+			}
+		})
+	}
+
+	for i, invalid := range []string{
+		"localhost:8080",
+		"ftp://qbit.example.com",
+		"http://:8080",
+		"http://user:secret-pass@qbit.example.com:8080",
+		"http://qbit.example.com:8080?token=secret",
+		"http://qbit.example.com:8080#fragment-secret",
+		"://bad-url",
+	} {
+		t.Run("invalid_file/"+strconv.Itoa(i), func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, `address = "http://private-qbit.example:8080"`, "address = "+strconv.Quote(invalid)))
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "qbittorrent.address",
+			}, invalid, "secret-pass", "token=secret", "fragment-secret")
+			if !errors.Is(got, errQBittorrentAddress) {
+				t.Fatalf("expected errQBittorrentAddress, got %v", got.Err)
+			}
+		})
+		t.Run("invalid_env/"+strconv.Itoa(i), func(t *testing.T) {
+			sourceEnvironment(t)
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationConfig)
+			t.Setenv("QBIT_ADDRESS", invalid)
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: "QBIT_ADDRESS", Key: "qbittorrent.address",
+			}, invalid, "secret-pass", "token=secret", "fragment-secret")
+			if !errors.Is(got, errQBittorrentAddress) {
+				t.Fatalf("expected errQBittorrentAddress, got %v", got.Err)
+			}
+		})
+	}
+}
+
+func TestLoadStrictTypingRejectsWeakConversions(t *testing.T) {
+	sourceEnvironment(t)
+	for _, tc := range []struct {
+		name        string
+		line        string
+		replacement string
+		key         string
+	}{
+		{"bool_as_port", `port = 20260`, `port = true`, "web.port"},
+		{"int_as_password", `password = "private-password-7391"`, `password = 12345`, "qbittorrent.password"},
+		{"string_as_ssl_ignore", `timeout = "30s"`, "ssl_ignore = \"true\"\ntimeout = \"30s\"", "qbittorrent.ssl_ignore"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, tc.line, tc.replacement))
+			cfg, err := load(dir, absent, absent)
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: tc.key,
+			}, "12345")
+		})
+	}
+}
+
+func TestLoadValidatesAPIVersion(t *testing.T) {
+	sourceEnvironment(t)
+	for _, tc := range []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{"omitted_defaults_to_v3", "", testDefaultAPIVersion},
+		{"empty_defaults_to_v3", `api_version = ""`, testDefaultAPIVersion},
+		{"v2_valid", `api_version = "v2"`, "v2"},
+		{"v3_valid", `api_version = "v3"`, testDefaultAPIVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			replacement := `retry_delay = "1m30s"`
+			if tc.extra != "" {
+				replacement += "\n" + tc.extra
+			}
+			writeSource(t, dir, validationReplace(t, `retry_delay = "1m30s"`, replacement))
+			cfg, err := load(dir, absent, absent)
+			if err != nil || cfg == nil {
+				t.Fatalf("expected valid api_version: %v", err)
+			}
+			if cfg.QBittorrent.ApiVersion != tc.want {
+				t.Fatalf("ApiVersion = %q, want %q", cfg.QBittorrent.ApiVersion, tc.want)
+			}
+		})
+	}
+	for _, bad := range []string{"v1", "v4", " v3 ", "   "} {
+		t.Run("invalid/"+strconv.Itoa(len(bad)), func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, `retry_delay = "1m30s"`, "retry_delay = \"1m30s\"\napi_version = "+strconv.Quote(bad)))
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "qbittorrent.api_version",
+			}, bad)
+			if !errors.Is(got, errAPIVersion) {
+				t.Fatalf("expected errAPIVersion, got %v", got.Err)
+			}
+		})
+	}
+}
+
+func TestLoadValidatesCategories(t *testing.T) {
+	sourceEnvironment(t)
+	categories := []struct {
+		key  string
+		line string
+	}{
+		{"qbittorrent.category_series_pending", `category_series_pending = "sonarr"`},
+		{"qbittorrent.category_series_enriched", `category_series_enriched = "series"`},
+		{"qbittorrent.category_movie_pending", `category_movie_pending = "radarr"`},
+		{"qbittorrent.category_movie_enriched", `category_movie_enriched = "movie"`},
+		{"qbittorrent.category_anime_pending", `category_anime_pending = "ani-raw"`},
+		{"qbittorrent.category_anime_enriched", `category_anime_enriched = "ani-ready"`},
+	}
+	for _, cat := range categories {
+		t.Run(cat.key+"/missing", func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, cat.line, ""))
+			cfg, err := load(dir, absent, absent)
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: cat.key,
+			})
+		})
+		t.Run(cat.key+"/surrounding_spaces", func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			name := strings.Split(cat.line, "=")[0]
+			writeSource(t, dir, validationReplace(t, cat.line, name+`= " padded-cat "`))
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: cat.key,
+			}, "padded-cat")
+			if !errors.Is(got, errCategoryName) {
+				t.Fatalf("expected errCategoryName, got %v", got.Err)
+			}
+		})
+	}
+	for _, pair := range []struct {
+		name string
+		line string
+		rep  string
+		key  string
+	}{
+		{"series_same", `category_series_enriched = "series"`, `category_series_enriched = "sonarr"`, "qbittorrent.category_series_enriched"},
+		{"movie_same", `category_movie_enriched = "movie"`, `category_movie_enriched = "radarr"`, "qbittorrent.category_movie_enriched"},
+		{"anime_same", `category_anime_enriched = "ani-ready"`, `category_anime_enriched = "ani-raw"`, "qbittorrent.category_anime_enriched"},
+	} {
+		t.Run(pair.name, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, pair.line, pair.rep))
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: pair.key,
+			})
+			if !errors.Is(got, errCategoryPairConflict) {
+				t.Fatalf("expected errCategoryPairConflict, got %v", got.Err)
+			}
+		})
+	}
+	t.Run("duplicate_pending", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationReplace(t, `category_movie_pending = "radarr"`, `category_movie_pending = "sonarr"`))
+		cfg, err := load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "qbittorrent.category_movie_pending",
+		})
+		if !errors.Is(got, errDuplicatePendingCategory) {
+			t.Fatalf("expected errDuplicatePendingCategory, got %v", got.Err)
+		}
+	})
+}
+
+func TestLoadValidatesVideoExtensionsAndParserStrategies(t *testing.T) {
+	sourceEnvironment(t)
+	t.Run("video_extensions_only_empty_or_dots", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationReplace(t, `video = ["mkv"]`, `video = ["", "   ", "."]`))
+		cfg, err := load(dir, absent, absent)
+		_ = requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "name_parser.extensions.video",
+		})
+	})
+
+	for _, tc := range []struct {
+		name string
+		line string
+		rep  string
+		key  string
+	}{
+		{"serial_blank_file_pattern", `strategies = [{name = "series", file_pattern = "%t"}]`, `strategies = [{name = "series", file_pattern = "   "}]`, "serial_parser.strategies[0].file_pattern"},
+		{"kino_missing_file_pattern", `strategies = [{name = "movie", file_pattern = "%t"}]`, `strategies = [{name = "movie"}]`, "kino_parser.strategies[0].file_pattern"},
+		{"anime_blank_file_pattern", `strategies = [{name = "anime", file_pattern = "%t"}]`, `strategies = [{name = "anime", file_pattern = ""}]`, "anime_parser.strategies[0].file_pattern"},
+		{"anime_root_folder_missing_pattern", `strategies = [{name = "anime", file_pattern = "%t"}]`, `strategies = [{name = "anime", has_root_folder = true, file_pattern = "%t"}]`, "anime_parser.strategies[0].folder_pattern"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, tc.line, tc.rep))
+			cfg, err := load(dir, absent, absent)
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: tc.key,
+			})
 		})
 	}
 }

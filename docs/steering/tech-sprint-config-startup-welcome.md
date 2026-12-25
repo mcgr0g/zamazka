@@ -20,7 +20,7 @@
     - `web.port` (`1..65535`) и `web.base_path` не валидируются в `config.Load()`. При невалидном порте (включая `WEB_PORT=0`/`99999` или пропущенный `[web]`) или невалидном `base_path` приложение успевает создать лог-файл, открыть и смигрировать `zamazka.db`, выполнить сетевой `Login` в qBittorrent и запустить мутирующие `RecoverStaleProcessing` / `RecoverRemuxFinalizations`, и только потом падает в `runWebServer` без `*config.LoadError` и подсказок по исправлению.
   - *Решение:* вынести/применить единую валидацию `base_path` (запретив `{`, `}`, `*`, `"`, `<`, `>`, не-ASCII или ограничив сегменты допустимыми RFC 3986 pchar) и диапазона `1 <= web.port <= 65535` в `config.Config.validate` (с сохранением `Source: "WEB_PORT"`, если порт задан через ENV); обновить фикстуру `sources_test.go` (`base_path = "configured"`) и добавить негативные тесты на `{}` в `TestNewHandlerBasePathValidation`.
 
-- [ ] **T2 (P1, безопасность / баг). Исправить `Origin`/`Referer` и валидацию `qbittorrent.address`, пересмотреть дефолт `ssl_ignore`**
+- [x] **T2 (P1, безопасность / баг). Исправить `Origin`/`Referer` и валидацию `qbittorrent.address`, пересмотреть дефолт `ssl_ignore`**
   - *Затронуто:* `docs/specs/configuration/brief.md`, `docs/specs/configuration/requirements.md`, `internal/infra/config`, `internal/infra/qbittorrent/v3/client.go`.
   - *Проблема:*
     - `v3.client.doRequest` передаёт сырой `c.config.Address` в заголовки `Origin` и `Referer`: при адресе с path-префиксом (`http://nas.local/qbit`) нарушается RFC 6454 (риск HTTP 403 от CSRF-проверки qBittorrent 5 / reverse proxy), а при userinfo в URL (`http://user:pass@nas.local:8080`) учётные данные утекают в открытые заголовки; кроме того, `v3.New` мутирует переданный `cfg.Address`, срезает лишь один хвостовой `/` (`TrimSuffix`) и паникует при `logger == nil`;
@@ -28,7 +28,7 @@
     - во встроенном `internal/infra/config/config.toml` задано `ssl_ignore = true` без ENV-переопределения — в рекомендованном контейнерном сценарии (встроенный конфиг + `QBIT_ADDRESS=https://...`) проверка TLS молча отключена.
   - *Решение:* валидировать `qbittorrent.address` и non-whitespace поля в `config.Load()` с корректным источником ENV vs файл; в `v3.New` не мутировать входной `*cfg`, использовать `strings.TrimRight`, защититься от `logger == nil`, формировать `Origin` строго как `scheme://host`, а `Referer` без `User`; сменить встроенный дефолт на `ssl_ignore = false` и добавить опциональное переопределение `QBIT_SSL_IGNORE` (с отражением в `.env.template` и документации).
 
-- [ ] **T3 (P1, баг / пробел в дизайне). Усилить валидацию настроек qBittorrent, категорий, парсеров и типизации TOML**
+- [x] **T3 (P1, баг / пробел в дизайне). Усилить валидацию настроек qBittorrent, категорий, парсеров и типизации TOML**
   - *Затронуто:* `docs/specs/configuration/requirements.md`, `docs/specs/configuration/design.md`, `internal/infra/config`, `internal/infra/qbittorrent/v3/client.go`.
   - *Проблема:*
     - `qbittorrent.timeout <= 0` и `retry_delay <= 0` принимаются валидацией, а `v3.New` создаёт голый `&http.Transport{}` вместо клона `http.DefaultTransport` — при `timeout <= 0` запросы после стартового `Login` (включая `RecoverRemuxFinalizations`) могут зависать бесконечно, а `retry_delay <= 0` даёт busy-retry;

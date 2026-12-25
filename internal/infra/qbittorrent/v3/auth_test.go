@@ -254,10 +254,12 @@ func TestLoginCanceledDuringRequest(t *testing.T) {
 
 func TestLoginMalformedAddressIsSafe(t *testing.T) {
 	address := "http://private-user:private-password@127.0.0.1:invalid-port"
-	err := loginClient(t, address, time.Second).Login(t.Context())
-	var connectionErr *types.ConnectionError
-	if !errors.As(err, &connectionErr) || connectionErr.Kind != types.ConnectionNetwork {
-		t.Fatalf("expected typed request failure, got %v", err)
+	_, err := v3.New(&config.QBittorrentConfig{
+		Address: address, Username: "private-user", Password: "private-password", Timeout: time.Second, MaxRetries: 1,
+	}, slog.Default())
+	var adapterErr *types.AdapterError
+	if !errors.As(err, &adapterErr) {
+		t.Fatalf("expected *types.AdapterError, got %v", err)
 	}
 	assertSafeLoginError(t, err, address, "private-user", "private-password", "invalid-port")
 }

@@ -4,7 +4,7 @@ orphan_scan_min = 10
 
 [qbittorrent]
 address = "http://localhost:8080"
-ssl_ignore = true
+ssl_ignore = false
 username = "admin"
 password = "adminadmin"
 

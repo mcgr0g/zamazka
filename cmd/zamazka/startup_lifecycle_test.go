@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"zamazka/internal/infra/config"
 	"zamazka/internal/infra/db"
 )
 
@@ -345,12 +346,7 @@ func TestRunConnectionFailureLogsNoSecretsAndRemainsAlive(t *testing.T) {
 		_, _ = io.WriteString(w, "private-response-body "+cliEnvPassword)
 	}))
 	defer server.Close()
-	address, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	address.User = url.UserPassword("private-url-user", "private-url-password")
-	fixture := newCLIConfigFixture(t, address.String(), false)
+	fixture := newCLIConfigFixture(t, server.URL, false)
 	contents := append([]byte("LOG_LEVEL_APP = \"ERROR\"\n"), fixture.contents...)
 	if writeErr := os.WriteFile(fixture.path, contents, 0600); writeErr != nil {
 		t.Fatal(writeErr)
@@ -364,8 +360,19 @@ func TestRunConnectionFailureLogsNoSecretsAndRemainsAlive(t *testing.T) {
 		t.Fatalf("connection refusal must not prevent normal shutdown: %v", err)
 	}
 	assertCLIContains(t, logs, `"level":"ERROR"`, "qBittorrent authentication failed")
-	assertCLINoSecrets(t, logs+standardLogs.String(), err, server.URL, address.String(), "private-url-user", "private-url-password", "private-response-body", "private-cookie-value", cliEnvPassword, cliFilePassword, fixture.embeddedPassword)
+	assertCLINoSecrets(t, logs+standardLogs.String(), err, server.URL, "private-response-body", "private-cookie-value", cliEnvPassword, cliFilePassword, fixture.embeddedPassword)
 	if requests.Load() != 1 {
 		t.Fatalf("got %d login requests, want one", requests.Load())
 	}
+
+	address, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address.User = url.UserPassword("private-url-user", "private-url-password")
+	t.Setenv("QBIT_ADDRESS", address.String())
+	err = run(t.Context())
+	assertCLINoSecrets(t, "", err, address.String(), "private-url-user", "private-url-password")
+	assertCLILoadError(t, err, config.StageValidate, "QBIT_ADDRESS", "qbittorrent.address")
+	assertCLIContains(t, err.Error(), "; correct or unset the environment variable")
 }

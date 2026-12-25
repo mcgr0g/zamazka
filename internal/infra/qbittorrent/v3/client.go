@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"zamazka/internal/infra/config"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
@@ -19,38 +20,67 @@ import (
 
 var _ qbtypes.Client = (*client)(nil)
 
+const defaultClientTimeout = 10 * time.Second
+
 type client struct {
 	config     *config.QBittorrentConfig
+	origin     string
+	referer    string
 	httpClient *http.Client
 	logger     *slog.Logger
 }
 
 // создаёт клиент для API v3
 func New(cfg *config.QBittorrentConfig, logger *slog.Logger) (qbtypes.Client, error) {
-	if cfg.Address == "" {
+	if cfg == nil {
+		return nil, &qbtypes.AdapterError{Message: "connection settings are required"}
+	}
+	settings := *cfg
+	// Нормализация: убираем завершающие слэши на локальной копии, не мутируя входной *cfg.
+	settings.Address = strings.TrimRight(settings.Address, "/")
+	if strings.TrimSpace(settings.Address) == "" {
 		return nil, &qbtypes.AdapterError{Message: "connection address is required"}
 	}
-	if cfg.Username == "" || cfg.Password == "" {
+	parsed, err := url.Parse(settings.Address)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return nil, &qbtypes.AdapterError{Message: "invalid connection address"}
+	}
+	if settings.Username == "" || settings.Password == "" {
 		return nil, &qbtypes.AdapterError{Message: "username and password are required"}
 	}
+	if logger == nil {
+		logger = slog.Default()
+	}
 
-	// Нормализация: убираем завершающий слэш
-	cfg.Address = strings.TrimSuffix(cfg.Address, "/")
+	origin := parsed.Scheme + "://" + parsed.Host
+	referer := origin + parsed.EscapedPath()
 
-	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			// #nosec G402
-			InsecureSkipVerify: cfg.SSLIgnore,
-		},
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{}
+	}
+	// #nosec G402
+	transport.TLSClientConfig.InsecureSkipVerify = settings.SSLIgnore
+
+	timeout := settings.Timeout
+	if timeout <= 0 {
+		timeout = defaultClientTimeout
 	}
 
 	httpClient := &http.Client{
-		Timeout:   cfg.Timeout,
+		Timeout:   timeout,
 		Transport: transport,
 	}
 
 	return &client{
-		config:     cfg,
+		config:     &settings,
+		origin:     origin,
+		referer:    referer,
 		logger:     logger.With("api_version", "v3"),
 		httpClient: httpClient,
 	}, nil
@@ -85,11 +115,11 @@ func (c *client) doRequest(ctx context.Context, method, path string, body io.Rea
 
 	// === КРИТИЧЕСКИ ВАЖНО ДЛЯ qBittorrent v5.0+ ===
 	// Origin обязателен для ВСЕХ запросов (включая /auth/login)
-	req.Header.Set("Origin", c.config.Address)
+	req.Header.Set("Origin", c.origin)
 
 	// Referer обязателен для всех запросов кроме /auth/login
 	if path != "/api/v2/auth/login" {
-		req.Header.Set("Referer", c.config.Address)
+		req.Header.Set("Referer", c.referer)
 	}
 	// ===========================================
 

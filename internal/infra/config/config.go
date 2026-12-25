@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,9 +22,14 @@ import (
 var defaultConfigFile []byte // Встраиваем дефолтный конфиг репозитория
 
 const (
-	minWebPort = 1
-	maxWebPort = 65535
-	webPortEnv = "WEB_PORT"
+	minWebPort       = 1
+	maxWebPort       = 65535
+	dataDirEnv       = "DATA_DIR"
+	webPortEnv       = "WEB_PORT"
+	qbitAddressEnv   = "QBIT_ADDRESS"
+	qbitSSLIgnoreEnv = "QBIT_SSL_IGNORE"
+	qbitUsernameEnv  = "QBIT_USERNAME"
+	qbitPasswordEnv  = "QBIT_PASSWORD"
 )
 
 type Config struct {
@@ -150,12 +156,12 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		Logging: decodeLoggingConfig(v),
 	}
 
-	portFromEnv, envErr := applyEnvironment(v)
+	envSources, envErr := applyEnvironment(v)
 	if envErr != nil {
 		return nil, envErr
 	}
 
-	if unmarshalErr := unmarshalConfig(v, source, &cfg); unmarshalErr != nil {
+	if unmarshalErr := unmarshalConfig(v, source, envSources, &cfg); unmarshalErr != nil {
 		return nil, unmarshalErr
 	}
 	cfg.Anime.HasExtras = v.IsSet("anime_parser.extras")
@@ -183,11 +189,7 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		return nil, err
 	}
 	cfg.ExternalLookup.Timeout = lookupTimeout
-	portSource := source
-	if portFromEnv {
-		portSource = webPortEnv
-	}
-	if err := cfg.validate(source, portSource, hasLookupTimeout); err != nil {
+	if err := cfg.validate(source, envSources, hasLookupTimeout); err != nil {
 		return nil, err
 	}
 
@@ -249,16 +251,24 @@ func decodeLoggingConfig(v *viper.Viper) LoggingConfig {
 	return logging
 }
 
-func unmarshalConfig(v *viper.Viper, source string, cfg *Config) error {
+func keySource(defaultSource string, envSources map[string]string, key string) string {
+	if envSource, ok := envSources[key]; ok {
+		return envSource
+	}
+	return defaultSource
+}
+
+func unmarshalConfig(v *viper.Viper, source string, envSources map[string]string, cfg *Config) error {
 	if err := v.Unmarshal(cfg, func(decoder *mapstructure.DecoderConfig) {
 		decoder.IgnoreUntaggedFields = true
+		decoder.WeaklyTypedInput = false
 	}); err != nil {
 		var field *mapstructure.DecodeError
 		key := ""
 		if errors.As(err, &field) {
 			key = knownDecodeKey(field.Name())
 		}
-		return &LoadError{Stage: StageDecode, Source: source, Key: key, Err: err}
+		return &LoadError{Stage: StageDecode, Source: keySource(source, envSources, key), Key: key, Err: err}
 	}
 	return nil
 }
@@ -295,26 +305,36 @@ func readSource(configDir, localDir, systemDir string) (contents []byte, source 
 	return defaultConfigFile, EmbeddedSource, nil
 }
 
-func applyEnvironment(v *viper.Viper) (bool, error) {
+func applyEnvironment(v *viper.Viper) (map[string]string, error) {
+	sources := make(map[string]string)
 	for _, override := range [...]struct{ name, key string }{
-		{"DATA_DIR", "data.dir"},
-		{"QBIT_ADDRESS", "qbittorrent.address"},
-		{"QBIT_USERNAME", "qbittorrent.username"},
-		{"QBIT_PASSWORD", "qbittorrent.password"},
+		{dataDirEnv, "data.dir"},
+		{qbitAddressEnv, "qbittorrent.address"},
+		{qbitUsernameEnv, "qbittorrent.username"},
+		{qbitPasswordEnv, "qbittorrent.password"},
 	} {
 		if value := os.Getenv(override.name); value != "" {
 			v.Set(override.key, value)
+			sources[override.key] = override.name
 		}
 	}
 	if value := os.Getenv(webPortEnv); value != "" {
 		port, err := strconv.Atoi(value)
 		if err != nil {
-			return false, &LoadError{Stage: StageDecode, Source: webPortEnv, Key: "web.port", Err: err}
+			return nil, &LoadError{Stage: StageDecode, Source: webPortEnv, Key: "web.port", Err: err}
 		}
 		v.Set("web.port", port)
-		return true, nil
+		sources["web.port"] = webPortEnv
 	}
-	return false, nil
+	if value := os.Getenv(qbitSSLIgnoreEnv); value != "" {
+		sslIgnore, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, &LoadError{Stage: StageDecode, Source: qbitSSLIgnoreEnv, Key: "qbittorrent.ssl_ignore", Err: err}
+		}
+		v.Set("qbittorrent.ssl_ignore", sslIgnore)
+		sources["qbittorrent.ssl_ignore"] = qbitSSLIgnoreEnv
+	}
+	return sources, nil
 }
 
 func decodeString(v *viper.Viper, source, key string) (string, error) {
@@ -369,16 +389,16 @@ func decodeOptionalDuration(v *viper.Viper, source, key string) (time.Duration, 
 	return duration, true, nil
 }
 
-func (c *Config) validate(source, portSource string, hasLookupTimeout bool) error {
+func (c *Config) validate(source string, envSources map[string]string, hasLookupTimeout bool) error {
 	for _, field := range [...]struct {
 		key     string
 		missing bool
 	}{
-		{"data.dir", c.Data.Dir == ""},
-		{"qbittorrent.address", c.QBittorrent.Address == ""},
-		{"qbittorrent.username", c.QBittorrent.Username == ""},
+		{"data.dir", strings.TrimSpace(c.Data.Dir) == ""},
+		{"qbittorrent.address", strings.TrimSpace(c.QBittorrent.Address) == ""},
+		{"qbittorrent.username", strings.TrimSpace(c.QBittorrent.Username) == ""},
 		{"qbittorrent.password", c.QBittorrent.Password == ""},
-		{"name_parser.extensions.video", len(c.Extensions.Extensions.Video) == 0},
+		{"name_parser.extensions.video", !hasValidVideoExtension(c.Extensions.Extensions.Video)},
 		{"serial_parser.strategies", len(c.Serial.Strategies) == 0},
 		{"kino_parser.strategies", len(c.Kino.Strategies) == 0},
 		{"anime_parser.strategies", len(c.Anime.Strategies) == 0},
@@ -387,8 +407,20 @@ func (c *Config) validate(source, portSource string, hasLookupTimeout bool) erro
 		{"redownload.strategy", c.Redownload.Strategy == ""},
 	} {
 		if field.missing {
-			return &LoadError{Stage: StageValidate, Source: source, Key: field.key, Err: errRequiredValue}
+			return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, field.key), Key: field.key, Err: errRequiredValue}
 		}
+	}
+	if err := c.validateQBittorrent(source, envSources); err != nil {
+		return err
+	}
+	if err := validateParserStrategies(source, "serial_parser.strategies", c.Serial.Strategies); err != nil {
+		return err
+	}
+	if err := validateParserStrategies(source, "kino_parser.strategies", c.Kino.Strategies); err != nil {
+		return err
+	}
+	if err := validateParserStrategies(source, "anime_parser.strategies", c.Anime.Strategies); err != nil {
+		return err
 	}
 	switch c.AnimeProcessing.Strategy {
 	case domain.StrategyFlatRename, domain.StrategyRemux:
@@ -404,20 +436,139 @@ func (c *Config) validate(source, portSource string, hasLookupTimeout bool) erro
 		return &LoadError{Stage: StageValidate, Source: source, Key: "redownload.strategy", Err: errRedownloadStrategy}
 	}
 	if c.Web.Port < minWebPort || c.Web.Port > maxWebPort {
-		return &LoadError{Stage: StageValidate, Source: portSource, Key: "web.port", Err: errWebPortRange}
+		return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, "web.port"), Key: "web.port", Err: errWebPortRange}
 	}
 	if _, err := domain.NormalizeWebBasePath(c.Web.BasePath); err != nil {
 		return &LoadError{Stage: StageValidate, Source: source, Key: "web.base_path", Err: errWebBasePath}
 	}
-	if c.ExternalLookup.Enabled {
-		if strings.TrimSpace(c.ExternalLookup.Endpoint) == "" {
-			return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.endpoint", Err: errRequiredValue}
+	return c.validateExternalLookup(source, hasLookupTimeout)
+}
+
+func (c *Config) validateQBittorrent(source string, envSources map[string]string) error {
+	if err := validateQBittorrentAddress(c.QBittorrent.Address); err != nil {
+		return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, "qbittorrent.address"), Key: "qbittorrent.address", Err: err}
+	}
+	if c.QBittorrent.Timeout <= 0 {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "qbittorrent.timeout", Err: errPositiveDuration}
+	}
+	if c.QBittorrent.RetryDelay < 0 {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "qbittorrent.retry_delay", Err: errNonNegativeDuration}
+	}
+	if c.QBittorrent.ApiVersion == "" {
+		c.QBittorrent.ApiVersion = "v3"
+	} else if c.QBittorrent.ApiVersion != "v2" && c.QBittorrent.ApiVersion != "v3" {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "qbittorrent.api_version", Err: errAPIVersion}
+	}
+	return validateCategories(source, &c.QBittorrent)
+}
+
+func (c *Config) validateExternalLookup(source string, hasLookupTimeout bool) error {
+	if !c.ExternalLookup.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(c.ExternalLookup.Endpoint) == "" {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.endpoint", Err: errRequiredValue}
+	}
+	if !hasLookupTimeout {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.timeout", Err: errRequiredValue}
+	}
+	if c.ExternalLookup.Timeout <= 0 {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.timeout", Err: errPositiveDuration}
+	}
+	return nil
+}
+
+func validateQBittorrentAddress(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return errQBittorrentAddress
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.Hostname() == "" ||
+		parsed.User != nil ||
+		parsed.RawQuery != "" ||
+		parsed.Fragment != "" {
+		return errQBittorrentAddress
+	}
+	return nil
+}
+
+func validateCategories(source string, qb *QBittorrentConfig) error {
+	categories := [...]struct {
+		key   string
+		value string
+	}{
+		{"qbittorrent.category_series_pending", qb.CategorySeriesPending},
+		{"qbittorrent.category_series_enriched", qb.CategorySeriesEnriched},
+		{"qbittorrent.category_movie_pending", qb.CategoryMoviePending},
+		{"qbittorrent.category_movie_enriched", qb.CategoryMovieEnriched},
+		{"qbittorrent.category_anime_pending", qb.CategoryAnimePending},
+		{"qbittorrent.category_anime_enriched", qb.CategoryAnimeEnriched},
+	}
+	for _, cat := range categories {
+		if cat.value == "" {
+			return &LoadError{Stage: StageValidate, Source: source, Key: cat.key, Err: errRequiredValue}
 		}
-		if !hasLookupTimeout {
-			return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.timeout", Err: errRequiredValue}
+		if strings.TrimSpace(cat.value) != cat.value {
+			return &LoadError{Stage: StageValidate, Source: source, Key: cat.key, Err: errCategoryName}
 		}
-		if c.ExternalLookup.Timeout <= 0 {
-			return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.timeout", Err: errPositiveDuration}
+	}
+	for _, pair := range [...]struct {
+		enrichedKey string
+		pending     string
+		enriched    string
+	}{
+		{"qbittorrent.category_series_enriched", qb.CategorySeriesPending, qb.CategorySeriesEnriched},
+		{"qbittorrent.category_movie_enriched", qb.CategoryMoviePending, qb.CategoryMovieEnriched},
+		{"qbittorrent.category_anime_enriched", qb.CategoryAnimePending, qb.CategoryAnimeEnriched},
+	} {
+		if pair.pending == pair.enriched {
+			return &LoadError{Stage: StageValidate, Source: source, Key: pair.enrichedKey, Err: errCategoryPairConflict}
+		}
+	}
+	seenPending := make(map[string]bool, 3)
+	for _, pending := range [...]struct {
+		key   string
+		value string
+	}{
+		{"qbittorrent.category_series_pending", qb.CategorySeriesPending},
+		{"qbittorrent.category_movie_pending", qb.CategoryMoviePending},
+		{"qbittorrent.category_anime_pending", qb.CategoryAnimePending},
+	} {
+		if seenPending[pending.value] {
+			return &LoadError{Stage: StageValidate, Source: source, Key: pending.key, Err: errDuplicatePendingCategory}
+		}
+		seenPending[pending.value] = true
+	}
+	return nil
+}
+
+func hasValidVideoExtension(extensions []string) bool {
+	for _, ext := range extensions {
+		if strings.TrimPrefix(strings.TrimSpace(ext), ".") != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func validateParserStrategies(source, key string, strategies []Strategy) error {
+	for i := range strategies {
+		if strings.TrimSpace(strategies[i].FilePattern) == "" {
+			return &LoadError{
+				Stage:  StageValidate,
+				Source: source,
+				Key:    key + "[" + strconv.Itoa(i) + "].file_pattern",
+				Err:    errRequiredValue,
+			}
+		}
+		if strategies[i].HasRootFolder && strings.TrimSpace(strategies[i].FolderPattern) == "" {
+			return &LoadError{
+				Stage:  StageValidate,
+				Source: source,
+				Key:    key + "[" + strconv.Itoa(i) + "].folder_pattern",
+				Err:    errRequiredValue,
+			}
 		}
 	}
 	return nil

@@ -20,15 +20,21 @@ const (
 )
 
 var (
-	errNotRegular         = errors.New("not a regular file")
-	errExpectedText       = errors.New("expected a string")
-	errRequiredValue      = errors.New("required value is missing or empty")
-	errAnimeStrategy      = errors.New("expected flat_rename or remux")
-	errRemuxTag           = errors.New("expected a non-empty tag without commas or surrounding spaces")
-	errRedownloadStrategy = errors.New("expected manual or auto")
-	errPositiveDuration   = errors.New("expected a positive duration")
-	errWebPortRange       = errors.New("expected a port between 1 and 65535")
-	errWebBasePath        = errors.New("expected empty, '/', or a safe ASCII path starting with '/'")
+	errNotRegular               = errors.New("not a regular file")
+	errExpectedText             = errors.New("expected a string")
+	errRequiredValue            = errors.New("required value is missing or empty")
+	errQBittorrentAddress       = errors.New("expected an http or https URL without userinfo, query, or fragment")
+	errAPIVersion               = errors.New("expected v2 or v3")
+	errCategoryName             = errors.New("expected a non-empty category without surrounding spaces")
+	errCategoryPairConflict     = errors.New("pending and enriched categories must differ")
+	errDuplicatePendingCategory = errors.New("pending categories must be unique")
+	errAnimeStrategy            = errors.New("expected flat_rename or remux")
+	errRemuxTag                 = errors.New("expected a non-empty tag without commas or surrounding spaces")
+	errRedownloadStrategy       = errors.New("expected manual or auto")
+	errPositiveDuration         = errors.New("expected a positive duration")
+	errNonNegativeDuration      = errors.New("expected a non-negative duration")
+	errWebPortRange             = errors.New("expected a port between 1 and 65535")
+	errWebBasePath              = errors.New("expected empty, '/', or a safe ASCII path starting with '/'")
 )
 
 // LoadError describes a configuration failure without rendering the input.
@@ -87,6 +93,8 @@ func (e *LoadError) decodeReason() string {
 		return "integer out of range"
 	case e.Source == webPortEnv:
 		return "expected an integer"
+	case e.Source == qbitSSLIgnoreEnv:
+		return "expected a boolean"
 	case e.Key == "qbittorrent.timeout" || e.Key == "qbittorrent.retry_delay" || e.Key == "external_lookup.timeout":
 		return "expected a duration string such as 30s"
 	case errors.Is(e.Err, errExpectedText):
@@ -98,6 +106,16 @@ func (e *LoadError) decodeReason() string {
 
 func (e *LoadError) validateReason() string {
 	switch {
+	case errors.Is(e.Err, errQBittorrentAddress):
+		return errQBittorrentAddress.Error()
+	case errors.Is(e.Err, errAPIVersion):
+		return errAPIVersion.Error()
+	case errors.Is(e.Err, errCategoryName):
+		return errCategoryName.Error()
+	case errors.Is(e.Err, errCategoryPairConflict):
+		return errCategoryPairConflict.Error()
+	case errors.Is(e.Err, errDuplicatePendingCategory):
+		return errDuplicatePendingCategory.Error()
 	case errors.Is(e.Err, errAnimeStrategy):
 		return errAnimeStrategy.Error()
 	case errors.Is(e.Err, errRemuxTag):
@@ -106,6 +124,8 @@ func (e *LoadError) validateReason() string {
 		return errRedownloadStrategy.Error()
 	case errors.Is(e.Err, errPositiveDuration):
 		return errPositiveDuration.Error()
+	case errors.Is(e.Err, errNonNegativeDuration):
+		return errNonNegativeDuration.Error()
 	case errors.Is(e.Err, errWebPortRange):
 		return errWebPortRange.Error()
 	case errors.Is(e.Err, errWebBasePath):

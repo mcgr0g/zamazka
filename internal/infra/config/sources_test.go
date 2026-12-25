@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-var sourceOverrideNames = []string{"DATA_DIR", "WEB_PORT", "QBIT_ADDRESS", "QBIT_USERNAME", "QBIT_PASSWORD"}
+var sourceOverrideNames = []string{"DATA_DIR", "WEB_PORT", "QBIT_ADDRESS", "QBIT_SSL_IGNORE", "QBIT_USERNAME", "QBIT_PASSWORD"}
 
 // Remove inherited settings, including unsupported names, without turning an
 // absent variable into an empty one. Every mutation is restored by testing.
@@ -153,31 +153,41 @@ port = 12345
 base_path = "/file"
 [qbittorrent]
 address = "https://file.invalid"
+ssl_ignore = false
 username = "file-user"
 password = "file-password"
 timeout = "1s"
 retry_delay = "1s"
+category_series_pending = "sonarr"
+category_series_enriched = "series"
+category_movie_pending = "radarr"
+category_movie_enriched = "movie"
+category_anime_pending = "ani-raw"
+category_anime_enriched = "ani-ready"
 [name_parser.extensions]
 video = ["mkv"]
 [[serial_parser.strategies]]
 name = "series"
+file_pattern = "%t"
 [[kino_parser.strategies]]
 name = "movies"
+file_pattern = "%t"
 [[anime_parser.strategies]]
 name = "anime"
+file_pattern = "%t"
 [anime_processing]
 strategy = "flat_rename"
 remux_tag = "zamazano"
 [redownload]
 strategy = "manual"
 `)
-			wantDir, wantPort := "./file-history", 12345
+			wantDir, wantPort, wantSSLIgnore := "./file-history", 12345, false
 			//nolint:gosec // G101: тестовые фиктивные учётные данные
 			wantAddress, wantUser, wantPassword := "https://file.invalid", "file-user", "file-password"
-			values := []string{filepath.Join(t.TempDir(), "independent-history"), "31234", "https://environment.invalid", "environment-user", "environment-password"}
+			values := []string{filepath.Join(t.TempDir(), "independent-history"), "31234", "https://environment.invalid", "true", "environment-user", "environment-password"}
 			if state == "nonempty" {
-				wantDir, wantPort = values[0], 31234
-				wantAddress, wantUser, wantPassword = values[2], values[3], values[4]
+				wantDir, wantPort, wantSSLIgnore = values[0], 31234, true
+				wantAddress, wantUser, wantPassword = values[2], values[4], values[5]
 			}
 			for i, name := range sourceOverrideNames {
 				switch state {
@@ -191,7 +201,7 @@ strategy = "manual"
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Data.Dir != wantDir || cfg.Web.Port != wantPort || cfg.QBittorrent.Address != wantAddress || cfg.QBittorrent.Username != wantUser || cfg.QBittorrent.Password != wantPassword {
+			if cfg.Data.Dir != wantDir || cfg.Web.Port != wantPort || cfg.QBittorrent.Address != wantAddress || cfg.QBittorrent.SSLIgnore != wantSSLIgnore || cfg.QBittorrent.Username != wantUser || cfg.QBittorrent.Password != wantPassword {
 				t.Fatalf("incorrect values for %s environment", state)
 			}
 			if cfg.Web.BasePath != "/file" {
@@ -240,6 +250,21 @@ func TestLoadInvalidEnvironmentPortIsRedacted(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "WEB_PORT") || strings.Contains(err.Error(), secret) {
 		t.Fatal("WEB_PORT error must identify the variable without its value")
+	}
+}
+
+func TestLoadInvalidEnvironmentSSLIgnoreIsRedacted(t *testing.T) {
+	sourceEnvironment(t)
+	dir, absent := t.TempDir(), t.TempDir()
+	writeSource(t, dir, sourceFixture("/selected"))
+	const secret = "private-not-a-bool-7391"
+	t.Setenv("QBIT_SSL_IGNORE", secret)
+	cfg, err := load(dir, absent, absent)
+	got := requireValidationLoadError(t, cfg, err, LoadError{
+		Stage: StageDecode, Source: "QBIT_SSL_IGNORE", Key: "qbittorrent.ssl_ignore",
+	}, secret)
+	if !strings.Contains(got.Error(), "expected a boolean") {
+		t.Fatalf("expected boolean decode reason, got %q", got.Error())
 	}
 }
 
