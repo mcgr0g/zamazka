@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	skipAllSentinel     = "__none__"
-	seriesParserVersion = "series-parser/v1"
-	configLenBytes      = 4
+	skipAllSentinel            = "__none__"
+	seriesParserVersion        = "series-parser/v1"
+	configLenBytes             = 4
+	maxDetailedMissingEpisodes = 100
 )
 
 // TorrentDownload описывает метаданные раздачи, необходимые для анализа сериала.
@@ -125,7 +126,8 @@ func (s *Service) AnalyzeSeries(ctx context.Context, req domain.SeriesAnalysisRe
 		return result, nil
 	}
 
-	mixedSeasons := hasMixedExtractedSeasons(outcome.MatchedVideos) && (!req.ManualSubmitted || strings.TrimSpace(req.Season) == "")
+	manualSeasonValid := formatSeasonCode(req.Season) != ""
+	mixedSeasons := hasMixedExtractedSeasons(outcome.MatchedVideos) && (!req.ManualSubmitted || !manualSeasonValid)
 	title, season := resolveSeriesMetadata(&req, outcome.MatchedVideos, mixedSeasons)
 	seasonCode := formatSeasonCode(season)
 
@@ -135,13 +137,26 @@ func (s *Service) AnalyzeSeries(ctx context.Context, req domain.SeriesAnalysisRe
 
 	selectionByEp := indexEpisodeSelections(req.EpisodeSelections)
 	groups, recognizedEntries, hasEpisodeConflict := buildEpisodeGroups(outcome.MatchedVideos, sizeByPath, selectionByEp, title, season)
-	missingEpisodes := findMissingEpisodes(groups)
+	missingEpisodes, missingCount, missingTruncated := findMissingEpisodes(groups)
 
 	result.EpisodeGroups = groups
 	result.MissingEpisodes = missingEpisodes
+	result.MissingEpisodesCount = missingCount
+	result.MissingEpisodesTruncated = missingTruncated
 	result.AllFiles = collectAllFiles(recognizedEntries, unrecEntries, auxEntries, nonMediaEntries)
 
-	warnings, conflicts := collectSeriesIssues(&outcome, groups, missingEpisodes, title, season, mixedSeasons, hasEpisodeConflict)
+	warnings, conflicts := collectSeriesIssues(
+		&outcome,
+		groups,
+		missingEpisodes,
+		missingCount,
+		missingTruncated,
+		title,
+		season,
+		seasonCode,
+		mixedSeasons,
+		hasEpisodeConflict,
+	)
 	result.Warnings = append(result.Warnings, warnings...)
 	result.Conflicts = conflicts
 
@@ -227,6 +242,7 @@ func (s *Service) BuildSeriesSnapshot(ctx context.Context, req domain.SeriesAnal
 		Warnings:              append([]string(nil), analysis.Warnings...),
 		Conflicts:             append([]string(nil), analysis.Conflicts...),
 		MissingEpisodes:       append([]int(nil), analysis.MissingEpisodes...),
+		MissingEpisodesCount:  analysis.MissingEpisodesCount,
 		PlanUnavailableReason: analysis.PlanUnavailableReason,
 	}, nil
 }
@@ -460,35 +476,34 @@ func resolveEpisodeSelectedFile(epNum int, videos []mediaparse.SeriesVideoMatch,
 	return bestPath
 }
 
-func findMissingEpisodes(groups []domain.SeriesEpisodeGroup) []int {
+func findMissingEpisodes(groups []domain.SeriesEpisodeGroup) (missing []int, totalMissing int, truncated bool) {
 	if len(groups) < 2 {
-		return nil
+		return nil, 0, false
 	}
 	minEp := groups[0].EpisodeNumber
 	maxEp := groups[len(groups)-1].EpisodeNumber
-	if maxEp-minEp+1 == len(groups) {
-		return nil
+	totalMissing = (maxEp - minEp + 1) - len(groups)
+	if totalMissing <= 0 {
+		return nil, 0, false
 	}
 
-	present := make(map[int]struct{}, len(groups))
-	for _, g := range groups {
-		present[g.EpisodeNumber] = struct{}{}
-	}
-
-	var missing []int
-	for ep := minEp; ep <= maxEp; ep++ {
-		if _, ok := present[ep]; !ok {
+	limit := min(totalMissing, maxDetailedMissingEpisodes)
+	missing = make([]int, 0, limit)
+	for i := 0; i < len(groups)-1 && len(missing) < limit; i++ {
+		for ep := groups[i].EpisodeNumber + 1; ep < groups[i+1].EpisodeNumber && len(missing) < limit; ep++ {
 			missing = append(missing, ep)
 		}
 	}
-	return missing
+	return missing, totalMissing, totalMissing > maxDetailedMissingEpisodes
 }
 
 func collectSeriesIssues(
 	outcome *mediaparse.SeriesParseOutcome,
 	groups []domain.SeriesEpisodeGroup,
 	missingEpisodes []int,
-	title, season string,
+	missingCount int,
+	missingTruncated bool,
+	title, season, seasonCode string,
 	mixedSeasons, hasEpisodeConflict bool,
 ) (warnings, conflicts []string) {
 	if mixedSeasons {
@@ -497,7 +512,9 @@ func collectSeriesIssues(
 	if hasEpisodeConflict {
 		conflicts = append(conflicts, "Для некоторых эпизодов найдено несколько видеофайлов — выберите по одному основному файлу или пропустите спорный эпизод.")
 	}
-	if len(missingEpisodes) > 0 {
+	if missingTruncated {
+		conflicts = append(conflicts, fmt.Sprintf("Обнаружен большой разрыв в нумерации эпизодов (пропущено %d, показаны первые %d) — проверьте паттерн извлечения номера серии.", missingCount, len(missingEpisodes)))
+	} else if len(missingEpisodes) > 0 {
 		conflicts = append(conflicts, "Обнаружены пропуски в нумерации эпизодов.")
 	}
 	if len(outcome.UnrecognizedVideos) > 0 {
@@ -506,7 +523,9 @@ func collectSeriesIssues(
 	if title == "" {
 		conflicts = append(conflicts, "Не удалось определить название сериала.")
 	}
-	if season == "" && !mixedSeasons {
+	if season != "" && seasonCode == "" {
+		conflicts = append(conflicts, "Указан некорректный номер сезона — введите неотрицательное целое число.")
+	} else if season == "" && !mixedSeasons {
 		conflicts = append(conflicts, "Не удалось определить номер сезона.")
 	}
 	for _, g := range groups {

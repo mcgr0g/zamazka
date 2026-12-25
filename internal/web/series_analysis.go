@@ -383,7 +383,7 @@ func (h *appHandler) buildSeriesAnalysisViewData(res *domain.SeriesAnalysisResul
 		HasConflictsSection:   len(conflictGroups) > 0 || len(res.MissingEpisodes) > 0 || len(unrecognized) > 0,
 		ConflictGroups:        conflictGroups,
 		MissingEpisodes:       res.MissingEpisodes,
-		MissingEpisodesLabel:  formatEpisodeCodes(res.MissingEpisodes),
+		MissingEpisodesLabel:  formatMissingEpisodesLabel(res.MissingEpisodes, res.MissingEpisodesCount, res.MissingEpisodesTruncated),
 		UnrecognizedVideos:    unrecognized,
 		AllFiles:              allFiles,
 		Placeholders:          defaultSeriesPlaceholders(),
@@ -615,6 +615,24 @@ func seriesValidationMessage(err error) string {
 	default:
 		return ""
 	}
+}
+
+func formatMissingEpisodesLabel(episodes []int, totalCount int, truncated bool) string {
+	if len(episodes) == 0 {
+		return ""
+	}
+	if !truncated {
+		return formatEpisodeCodes(episodes)
+	}
+	const previewLimit = 10
+	preview := episodes
+	if len(preview) > previewLimit {
+		preview = episodes[:previewLimit]
+	}
+	if totalCount < len(episodes) {
+		totalCount = len(episodes)
+	}
+	return fmt.Sprintf("%s ... (всего пропущено %d)", formatEpisodeCodes(preview), totalCount)
 }
 
 func formatEpisodeCodes(episodes []int) string {

@@ -935,3 +935,59 @@ func TestAnalyzeSeries_DetectsTargetPathCollisionWithExistingFile(t *testing.T) 
 	require.NotContains(t, res.PlanUnavailableReason, "invalid apply plan")
 	require.NotEmpty(t, res.Conflicts)
 }
+
+func TestAnalyzeSeries_CapsHugeMissingEpisodesGap(t *testing.T) {
+	ctx := context.Background()
+	parser := mediaparse.NewSeriesParser(
+		[]mediaparse.ParseStrategy{{Name: "Standard", FilePattern: "%t S%sE%e.%*"}},
+		mediaparse.MediaExtensions{Video: []string{".mkv"}},
+	)
+	svc := NewService(&fakeTorrentReader{
+		download: TorrentDownload{Hash: "h-huge-gap", Name: "Show", Category: "serial", Progress: 1},
+		files: []TorrentFile{
+			{Name: "Show S01E01.mkv", Size: 1000},
+			{Name: "Show S01E999999.mkv", Size: 1000},
+		},
+	}, parser)
+
+	res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{TorrentHash: "h-huge-gap"})
+	require.NoError(t, err)
+	require.Equal(t, domain.SeriesAnalysisStateConflicts, res.State)
+	require.True(t, res.MissingEpisodesTruncated)
+	require.Equal(t, 999997, res.MissingEpisodesCount)
+	require.Len(t, res.MissingEpisodes, maxDetailedMissingEpisodes)
+	require.Equal(t, 2, res.MissingEpisodes[0])
+	require.Equal(t, 101, res.MissingEpisodes[len(res.MissingEpisodes)-1])
+	require.NotEmpty(t, res.Conflicts)
+	require.Contains(t, res.Conflicts[0], "999997")
+}
+
+func TestAnalyzeSeries_InvalidManualSeasonAddsConflictAndKeepsMixedSeasons(t *testing.T) {
+	ctx := context.Background()
+	parser := mediaparse.NewSeriesParser(
+		[]mediaparse.ParseStrategy{{Name: "Standard", FilePattern: "%t S%sE%e.%*"}},
+		mediaparse.MediaExtensions{Video: []string{".mkv"}},
+	)
+	svc := NewService(&fakeTorrentReader{
+		download: TorrentDownload{Hash: "h-bad-season", Name: "Show", Category: "serial", Progress: 1},
+		files: []TorrentFile{
+			{Name: "Show S01E01.mkv", Size: 1000},
+			{Name: "Show S02E02.mkv", Size: 1000},
+		},
+	}, parser)
+
+	res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+		TorrentHash:     "h-bad-season",
+		ManualSubmitted: true,
+		Pattern:         "%t S%sE%e.%*",
+		Title:           "Show",
+		Season:          "abc",
+	})
+	require.NoError(t, err)
+	require.Equal(t, domain.SeriesAnalysisStateConflicts, res.State)
+	require.Nil(t, res.Plan)
+	require.Equal(t, "abc", res.Season)
+	require.Empty(t, res.SeasonCode)
+	require.Contains(t, res.Conflicts, "Обнаружены файлы разных сезонов — укажите номер сезона вручную.")
+	require.Contains(t, res.Conflicts, "Указан некорректный номер сезона — введите неотрицательное целое число.")
+}

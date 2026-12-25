@@ -91,30 +91,32 @@ type SeriesRenamePlan struct {
 
 // SeriesAnalysisResult представляет полный результат анализа загрузки сериала для UI.
 type SeriesAnalysisResult struct {
-	State                 SeriesAnalysisState
-	TorrentHash           string
-	TorrentName           string
-	Category              string
-	TotalSize             int64
-	TotalFiles            int
-	IsIncomplete          bool
-	Title                 string
-	Season                string
-	SeasonCode            string
-	MatchedStrategyName   string
-	MatchedPattern        string
-	EditablePattern       string
-	SampleFile            string
-	Warnings              []string
-	Conflicts             []string
-	MissingEpisodes       []int
-	EpisodeGroups         []SeriesEpisodeGroup
-	UnrecognizedVideos    []SeriesFileEntry
-	AuxiliaryMediaFiles   []SeriesFileEntry
-	IgnoredNonMediaFiles  []SeriesFileEntry
-	AllFiles              []SeriesFileEntry
-	Plan                  *SeriesRenamePlan
-	PlanUnavailableReason string
+	State                    SeriesAnalysisState
+	TorrentHash              string
+	TorrentName              string
+	Category                 string
+	TotalSize                int64
+	TotalFiles               int
+	IsIncomplete             bool
+	Title                    string
+	Season                   string
+	SeasonCode               string
+	MatchedStrategyName      string
+	MatchedPattern           string
+	EditablePattern          string
+	SampleFile               string
+	Warnings                 []string
+	Conflicts                []string
+	MissingEpisodes          []int
+	MissingEpisodesCount     int
+	MissingEpisodesTruncated bool
+	EpisodeGroups            []SeriesEpisodeGroup
+	UnrecognizedVideos       []SeriesFileEntry
+	AuxiliaryMediaFiles      []SeriesFileEntry
+	IgnoredNonMediaFiles     []SeriesFileEntry
+	AllFiles                 []SeriesFileEntry
+	Plan                     *SeriesRenamePlan
+	PlanUnavailableReason    string
 }
 
 // SeriesSnapshotStrategy описывает правило разбора сериала в диагностическом снимке.
@@ -159,6 +161,7 @@ type SeriesDiagnosticSnapshot struct {
 	Warnings              []string             `json:"warnings,omitempty"`
 	Conflicts             []string             `json:"conflicts,omitempty"`
 	MissingEpisodes       []int                `json:"missing_episodes,omitempty"`
+	MissingEpisodesCount  int                  `json:"missing_episodes_count,omitempty"`
 	Errors                []string             `json:"errors,omitempty"`
 	PlanUnavailableReason string               `json:"plan_unavailable_reason,omitempty"`
 }
