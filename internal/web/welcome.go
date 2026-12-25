@@ -80,6 +80,7 @@ func buildWelcomeViewDataWithPaths(
 	prefix := strings.TrimRight(basePrefix, "/")
 	animePending := strings.TrimSpace(info.AnimeCategories.ForAnalysis)
 	animeEnriched := strings.TrimSpace(info.AnimeCategories.AfterEnrichment)
+	externalProvider := strings.TrimSpace(info.ExternalLookupProvider)
 	data := welcomeViewData{
 		StylesheetURL:           prefix + staticBulmaSuffix,
 		ShowNavigation:          showNavigation,
@@ -118,8 +119,8 @@ func buildWelcomeViewDataWithPaths(
 		ExternalLookupEnabled:     info.ExternalLookupEnabled,
 		ExternalLookupLabel:       "Выключен",
 		ExternalLookupTagClass:    lightTagClass,
-		HasExternalLookupProvider: info.ExternalLookupEnabled && info.ExternalLookupProvider != "",
-		ExternalLookupProvider:    info.ExternalLookupProvider,
+		HasExternalLookupProvider: info.ExternalLookupEnabled && externalProvider != "",
+		ExternalLookupProvider:    externalProvider,
 		ExternalLookupEndpoint:    nonEmptyOr(info.ExternalLookupEndpoint, environment.UnavailableAddressText),
 	}
 
@@ -221,8 +222,9 @@ func formatRedownloadStrategy(strategy domain.RedownloadStrategy) string {
 }
 
 func nonEmptyOr(value, fallback string) string {
-	if value == "" {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
 		return fallback
 	}
-	return value
+	return trimmed
 }

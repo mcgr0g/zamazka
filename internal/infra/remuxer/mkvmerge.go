@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"zamazka/internal/domain"
 )
@@ -19,6 +20,7 @@ const (
 	targetDirPerms     = 0750
 	mkvmergeExecutable = "mkvmerge"
 	mkvExtension       = ".mkv"
+	mkvmergeWaitDelay  = 2 * time.Second
 )
 
 // PlanEpisodeInput задаёт параметры сборки одного эпизода по подтверждённому плану обогащения.
@@ -174,6 +176,7 @@ func (r *MKVMergeRunner) runMKVMergeCommand(ctx context.Context, mkvmergePath st
 
 	// #nosec G204
 	cmd := exec.CommandContext(ctx, mkvmergePath, args...)
+	cmd.WaitDelay = mkvmergeWaitDelay
 	output, err := cmd.CombinedOutput()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("mkvmerge execution interrupted: %w", ctxErr)

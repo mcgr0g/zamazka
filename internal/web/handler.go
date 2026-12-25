@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"zamazka/internal/domain"
@@ -16,7 +17,11 @@ import (
 	"zamazka/internal/usecase/environment"
 )
 
-const maxFormBytes = 1 << 20
+const (
+	maxFormBytes          = 1 << 20
+	contentSecurityPolicy = "default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'"
+	cssCacheControl       = "public, max-age=86400"
+)
 
 // DownloadsService — минимальный потребительский интерфейс прикладного сервиса списков загрузок.
 type DownloadsService interface {
@@ -269,6 +274,50 @@ func (h *appHandler) hasAnalysisRoutes() bool {
 		h.applyProcessing != nil
 }
 
+type scenarioRoute struct {
+	method  string
+	suffix  string
+	enabled bool
+	useCSRF bool
+	handler http.HandlerFunc
+}
+
+func (h *appHandler) scenarioRoutes() []scenarioRoute {
+	downloadsEnabled := h.downloads != nil
+	retryEnabled := h.downloads != nil || h.hasAnimeRetryService() || h.animeRetryHandler != nil
+	analysisEnabled := h.hasAnalysisRoutes()
+	historyEnabled := h.history != nil
+
+	return []scenarioRoute{
+		{http.MethodGet, "/downloads", downloadsEnabled, false, h.handleDownloadsList},
+		{http.MethodHead, "/downloads", downloadsEnabled, false, h.handleDownloadsList},
+		{http.MethodGet, "/downloads/delete", downloadsEnabled, false, h.handleDownloadDeleteForm},
+		{http.MethodHead, "/downloads/delete", downloadsEnabled, false, h.handleDownloadDeleteForm},
+		{http.MethodPost, "/downloads/delete", downloadsEnabled, true, h.handleDownloadDeleteSubmit},
+
+		{http.MethodGet, "/anime/retry", retryEnabled, false, h.handleAnimeRetryHandoff},
+		{http.MethodHead, "/anime/retry", retryEnabled, false, h.handleAnimeRetryHandoff},
+		{http.MethodPost, "/anime/retry", retryEnabled, true, h.handleAnimeRetryHandoff},
+
+		{http.MethodGet, "/analysis", analysisEnabled, false, h.handleAnalysisHandoff},
+		{http.MethodHead, "/analysis", analysisEnabled, false, h.handleAnalysisHandoff},
+		{http.MethodPost, "/analysis", analysisEnabled, false, h.handleAnalysisPost},
+		{http.MethodGet, "/analysis/snapshot", analysisEnabled, false, h.handleAnalysisSnapshotGet},
+		{http.MethodHead, "/analysis/snapshot", analysisEnabled, false, h.handleAnalysisSnapshotGet},
+		{http.MethodPost, "/analysis/apply", analysisEnabled, true, h.handleAnalysisApplyPost},
+
+		{http.MethodGet, "/history", historyEnabled, false, h.handleHistoryList},
+		{http.MethodHead, "/history", historyEnabled, false, h.handleHistoryList},
+		{http.MethodGet, "/history/{type}/{id}", historyEnabled, false, h.handleHistoryDetail},
+		{http.MethodHead, "/history/{type}/{id}", historyEnabled, false, h.handleHistoryDetail},
+		{http.MethodGet, "/history/{type}/{id}/report", historyEnabled, false, h.handleHistoryReport},
+		{http.MethodHead, "/history/{type}/{id}/report", historyEnabled, false, h.handleHistoryReport},
+		{http.MethodGet, "/history/{type}/{id}/confirm/{action}", historyEnabled, false, h.handleHistoryConfirmGet},
+		{http.MethodHead, "/history/{type}/{id}/confirm/{action}", historyEnabled, false, h.handleHistoryConfirmGet},
+		{http.MethodPost, "/history/{type}/{id}/confirm/{action}", historyEnabled, true, h.handleHistoryConfirmPost},
+	}
+}
+
 func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 	overviewPath := h.prefix + "/{$}"
 	cssPath := h.prefix + staticBulmaSuffix
@@ -285,92 +334,27 @@ func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("HEAD "+h.prefix, handleRedirect)
 	}
 
+	routes := h.scenarioRoutes()
 	if h.overviewOnly {
-		h.registerOverviewOnlyRoutes(mux)
+		h.registerOverviewOnlyRoutes(mux, routes)
 		return
 	}
 
 	csrf := http.NewCrossOriginProtection()
-
-	if h.downloads != nil {
-		downloadsPath := h.prefix + "/downloads"
-		deletePath := h.prefix + "/downloads/delete"
-
-		mux.HandleFunc("GET "+downloadsPath, h.handleDownloadsList)
-		mux.HandleFunc("HEAD "+downloadsPath, h.handleDownloadsList)
-
-		mux.HandleFunc("GET "+deletePath, h.handleDownloadDeleteForm)
-		mux.HandleFunc("HEAD "+deletePath, h.handleDownloadDeleteForm)
-		mux.Handle("POST "+deletePath, csrf.Handler(http.HandlerFunc(h.handleDownloadDeleteSubmit)))
-	}
-
-	if h.downloads != nil || h.hasAnimeRetryService() || h.animeRetryHandler != nil {
-		retryPath := h.prefix + "/anime/retry"
-		mux.HandleFunc("GET "+retryPath, h.handleAnimeRetryHandoff)
-		mux.HandleFunc("HEAD "+retryPath, h.handleAnimeRetryHandoff)
-		mux.Handle("POST "+retryPath, csrf.Handler(http.HandlerFunc(h.handleAnimeRetryHandoff)))
-	}
-
-	if h.hasAnalysisRoutes() {
-		analysisPath := h.prefix + "/analysis"
-		snapshotPath := h.prefix + "/analysis/snapshot"
-		applyPath := h.prefix + "/analysis/apply"
-
-		mux.HandleFunc("GET "+analysisPath, h.handleAnalysisHandoff)
-		mux.HandleFunc("HEAD "+analysisPath, h.handleAnalysisHandoff)
-		mux.HandleFunc("POST "+analysisPath, h.handleAnalysisPost)
-		mux.HandleFunc("GET "+snapshotPath, h.handleAnalysisSnapshotGet)
-		mux.HandleFunc("HEAD "+snapshotPath, h.handleAnalysisSnapshotGet)
-		mux.Handle("POST "+applyPath, csrf.Handler(http.HandlerFunc(h.handleAnalysisApplyPost)))
-	}
-
-	if h.history != nil {
-		historyListPath := h.prefix + "/history"
-		historyDetailPath := h.prefix + "/history/{type}/{id}"
-		historyReportPath := h.prefix + "/history/{type}/{id}/report"
-		historyConfirmPath := h.prefix + "/history/{type}/{id}/confirm/{action}"
-
-		mux.HandleFunc("GET "+historyListPath, h.handleHistoryList)
-		mux.HandleFunc("HEAD "+historyListPath, h.handleHistoryList)
-		mux.HandleFunc("GET "+historyDetailPath, h.handleHistoryDetail)
-		mux.HandleFunc("HEAD "+historyDetailPath, h.handleHistoryDetail)
-		mux.HandleFunc("GET "+historyReportPath, h.handleHistoryReport)
-		mux.HandleFunc("HEAD "+historyReportPath, h.handleHistoryReport)
-		mux.HandleFunc("GET "+historyConfirmPath, h.handleHistoryConfirmGet)
-		mux.HandleFunc("HEAD "+historyConfirmPath, h.handleHistoryConfirmGet)
-		mux.Handle("POST "+historyConfirmPath, csrf.Handler(http.HandlerFunc(h.handleHistoryConfirmPost)))
+	for _, rt := range routes {
+		if !rt.enabled {
+			continue
+		}
+		pattern := rt.method + " " + h.prefix + rt.suffix
+		if rt.useCSRF {
+			mux.Handle(pattern, csrf.Handler(rt.handler))
+			continue
+		}
+		mux.HandleFunc(pattern, rt.handler)
 	}
 }
 
-func (h *appHandler) registerOverviewOnlyRoutes(mux *http.ServeMux) {
-	routes := []struct {
-		method string
-		suffix string
-	}{
-		{http.MethodGet, "/downloads"},
-		{http.MethodHead, "/downloads"},
-		{http.MethodGet, "/downloads/delete"},
-		{http.MethodHead, "/downloads/delete"},
-		{http.MethodPost, "/downloads/delete"},
-		{http.MethodGet, "/anime/retry"},
-		{http.MethodHead, "/anime/retry"},
-		{http.MethodPost, "/anime/retry"},
-		{http.MethodGet, "/analysis"},
-		{http.MethodHead, "/analysis"},
-		{http.MethodPost, "/analysis"},
-		{http.MethodGet, "/analysis/snapshot"},
-		{http.MethodHead, "/analysis/snapshot"},
-		{http.MethodPost, "/analysis/apply"},
-		{http.MethodGet, "/history"},
-		{http.MethodHead, "/history"},
-		{http.MethodGet, "/history/{type}/{id}"},
-		{http.MethodHead, "/history/{type}/{id}"},
-		{http.MethodGet, "/history/{type}/{id}/report"},
-		{http.MethodHead, "/history/{type}/{id}/report"},
-		{http.MethodGet, "/history/{type}/{id}/confirm/{action}"},
-		{http.MethodHead, "/history/{type}/{id}/confirm/{action}"},
-		{http.MethodPost, "/history/{type}/{id}/confirm/{action}"},
-	}
+func (h *appHandler) registerOverviewOnlyRoutes(mux *http.ServeMux, routes []scenarioRoute) {
 	for _, rt := range routes {
 		mux.HandleFunc(rt.method+" "+h.prefix+rt.suffix, h.handleOverviewOnlyUnavailable)
 	}
@@ -435,11 +419,35 @@ func (h *appHandler) handleOverview(w http.ResponseWriter, r *http.Request) {
 func (*appHandler) handleCSS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("ETag", bulmaETag)
+	w.Header().Set("Cache-Control", cssCacheControl)
+	if ifNoneMatchMatches(r.Header.Values("If-None-Match"), bulmaETag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(bulmaCSS)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(bulmaCSS)
 	}
+}
+
+func ifNoneMatchMatches(headers []string, etag string) bool {
+	for _, header := range headers {
+		for candidate := range strings.SplitSeq(header, ",") {
+			tag := strings.TrimSpace(candidate)
+			if tag == "" {
+				continue
+			}
+			if tag == "*" {
+				return true
+			}
+			if strings.TrimPrefix(tag, "W/") == etag {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (h *appHandler) renderTemplate(w http.ResponseWriter, r *http.Request, status int, tmpl *template.Template, data any, pageName string) {
@@ -455,7 +463,13 @@ func (h *appHandler) renderTemplate(w http.ResponseWriter, r *http.Request, stat
 func writeHTMLResponse(w http.ResponseWriter, r *http.Request, status int, body []byte) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodHead {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	}
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(body)

@@ -3,6 +3,7 @@ package v3
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -10,6 +11,8 @@ import (
 
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 )
+
+const maxLoginDrainBytes = 4096
 
 func (c *client) Login(ctx context.Context) error {
 	// A new attempt must neither send nor retain the previous session.
@@ -24,7 +27,10 @@ func (c *client) Login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxLoginDrainBytes))
+		_ = resp.Body.Close()
+	}()
 
 	if resp.StatusCode == http.StatusForbidden {
 		return &qbtypes.AuthError{Message: "login rejected by server (HTTP 403)"}

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"testing"
 	"time"
@@ -382,5 +383,37 @@ func TestLoginSessionRespectsRedirectHostAndScheme(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestLoginDrainsBodyForKeepAlive(t *testing.T) {
+	body := strings.Repeat("Ok.", 512)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == testLoginPath {
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "test-session", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, body)
+			return
+		}
+		_, _ = io.WriteString(w, "[]")
+	}))
+	defer server.Close()
+
+	client := loginClient(t, server.URL, time.Second)
+	if err := client.Login(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	var reused bool
+	traceCtx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			reused = info.Reused
+		},
+	})
+	if _, err := client.GetDownloads(traceCtx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !reused {
+		t.Fatal("expected subsequent request after Login to reuse keep-alive connection")
 	}
 }

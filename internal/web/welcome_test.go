@@ -255,25 +255,72 @@ func doWelcomeRequest(t *testing.T, handler http.Handler, method, target string)
 	return rec
 }
 
+func assertHTMLSecurityHeaders(t *testing.T, headers http.Header) {
+	t.Helper()
+	require.Equal(t, "nosniff", headers.Get("X-Content-Type-Options"))
+	require.Equal(t, contentSecurityPolicy, headers.Get("Content-Security-Policy"))
+	require.Equal(t, "DENY", headers.Get("X-Frame-Options"))
+	require.Equal(t, "same-origin", headers.Get("Referrer-Policy"))
+	require.Equal(t, "no-store", headers.Get("Cache-Control"))
+}
+
 func assertWelcomeOverviewAndCSS(t *testing.T, handler http.Handler, overviewPath, cssPath string) {
 	t.Helper()
 	getPage := doWelcomeRequest(t, handler, http.MethodGet, overviewPath)
 	require.Equal(t, http.StatusOK, getPage.Code)
 	require.True(t, strings.HasPrefix(getPage.Header().Get("Content-Type"), "text/html"))
+	assertHTMLSecurityHeaders(t, getPage.Header())
 	require.Contains(t, getPage.Body.String(), `href="`+cssPath+`"`)
 
 	headPage := doWelcomeRequest(t, handler, http.MethodHead, overviewPath)
 	require.Equal(t, http.StatusOK, headPage.Code)
+	assertHTMLSecurityHeaders(t, headPage.Header())
+	require.Empty(t, headPage.Header().Get("Content-Length"))
 	require.Empty(t, headPage.Body.Bytes())
 
 	getCSS := doWelcomeRequest(t, handler, http.MethodGet, cssPath)
 	require.Equal(t, http.StatusOK, getCSS.Code)
 	require.True(t, strings.HasPrefix(getCSS.Header().Get("Content-Type"), "text/css"))
+	require.Equal(t, "nosniff", getCSS.Header().Get("X-Content-Type-Options"))
+	require.Equal(t, bulmaETag, getCSS.Header().Get("ETag"))
+	require.Equal(t, cssCacheControl, getCSS.Header().Get("Cache-Control"))
 	require.Equal(t, bulmaCSS, getCSS.Body.Bytes())
 
 	headCSS := doWelcomeRequest(t, handler, http.MethodHead, cssPath)
 	require.Equal(t, http.StatusOK, headCSS.Code)
+	require.Equal(t, bulmaETag, headCSS.Header().Get("ETag"))
+	require.Equal(t, cssCacheControl, headCSS.Header().Get("Cache-Control"))
 	require.Empty(t, headCSS.Body.Bytes())
+
+	for _, tc := range []struct {
+		name        string
+		method      string
+		ifNoneMatch string
+		wantStatus  int
+		wantBody    bool
+	}{
+		{name: "exact ETag", method: http.MethodGet, ifNoneMatch: bulmaETag, wantStatus: http.StatusNotModified},
+		{name: "weak ETag", method: http.MethodGet, ifNoneMatch: "W/" + bulmaETag, wantStatus: http.StatusNotModified},
+		{name: "ETag list", method: http.MethodGet, ifNoneMatch: `"other", W/` + bulmaETag, wantStatus: http.StatusNotModified},
+		{name: "wildcard", method: http.MethodGet, ifNoneMatch: "*", wantStatus: http.StatusNotModified},
+		{name: "HEAD exact ETag", method: http.MethodHead, ifNoneMatch: bulmaETag, wantStatus: http.StatusNotModified},
+		{name: "mismatch ETag", method: http.MethodGet, ifNoneMatch: `"other"`, wantStatus: http.StatusOK, wantBody: true},
+	} {
+		t.Run("css conditional "+tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, cssPath, http.NoBody)
+			req.Header.Set("If-None-Match", tc.ifNoneMatch)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			require.Equal(t, tc.wantStatus, rec.Code)
+			require.Equal(t, bulmaETag, rec.Header().Get("ETag"))
+			require.Equal(t, cssCacheControl, rec.Header().Get("Cache-Control"))
+			if tc.wantBody {
+				require.Equal(t, bulmaCSS, rec.Body.Bytes())
+			} else {
+				require.Empty(t, rec.Body.Bytes())
+			}
+		})
+	}
 }
 
 func TestWelcomeHandlerRoutes(t *testing.T) {
@@ -443,6 +490,7 @@ func TestWelcomeCategoryPathsDiagnostics(t *testing.T) {
 
 		recHead := doWelcomeRequest(t, hErr, http.MethodHead, "/zamazka/")
 		require.Equal(t, http.StatusOK, recHead.Code)
+		require.Empty(t, recHead.Header().Get("Content-Length"))
 		require.Zero(t, readerErr.calls)
 
 		recErr := doWelcomeRequest(t, hErr, http.MethodGet, "/zamazka/")
@@ -476,4 +524,33 @@ func TestWelcomeCategoryPathsDiagnostics(t *testing.T) {
 		require.Equal(t, 1, doc.Find(".cat-cell-error").Length())
 		require.NotContains(t, doc.Text(), "категории «Для анализа» и «После обогащения» совпадают")
 	})
+}
+
+func TestWelcomeWhitespaceOnlyValuesUseFallbacks(t *testing.T) {
+	require.Equal(t, "fallback", nonEmptyOr("   \t\n  ", "fallback"))
+	require.Equal(t, "value", nonEmptyOr("  value  ", "fallback"))
+
+	info := environment.Info{
+		Version:                "   ",
+		QBittorrentAddress:     "\t\n",
+		AnimeStrategy:          domain.AnimeStrategy("  "),
+		AnimeRemuxTag:          "   ",
+		RedownloadStrategy:     domain.RedownloadStrategy("\t"),
+		ExternalLookupEnabled:  true,
+		ExternalLookupProvider: "   \t  ",
+		ExternalLookupEndpoint: "  ",
+		ConnectionStatus:       environment.ConnectionFailed,
+		ConnectionFailure:      "   ",
+	}
+
+	data := buildWelcomeViewData("/zamazka", &info, false)
+	require.Equal(t, emptyValueLabel, data.Version)
+	require.Equal(t, environment.UnavailableAddressText, data.QBittorrentAddress)
+	require.Equal(t, emptyValueLabel, data.AnimeStrategy)
+	require.Equal(t, emptyValueLabel, data.AnimeRemuxTag)
+	require.Equal(t, emptyValueLabel, data.RedownloadStrategy)
+	require.False(t, data.HasExternalLookupProvider)
+	require.Empty(t, data.ExternalLookupProvider)
+	require.Equal(t, environment.UnavailableAddressText, data.ExternalLookupEndpoint)
+	require.Equal(t, "Причина не указана", data.ConnectionFailure)
 }

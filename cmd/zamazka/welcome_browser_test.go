@@ -28,14 +28,15 @@ import (
 )
 
 const (
-	e2eAppVersion  = "v9.8.7-browser"
-	e2eBasePath    = "/custom-prefix"
-	e2eBuildLimit  = 60 * time.Second
-	e2eReadyLimit  = 10 * time.Second
-	e2eExitLimit   = 8 * time.Second
-	e2eDialTimeout = 300 * time.Millisecond
-	e2eQBLoginPath = "/api/v2/auth/login"
-	aboutBlankURL  = "about:blank"
+	e2eAppVersion       = "v9.8.7-browser"
+	e2eBasePath         = "/custom-prefix"
+	e2eBuildLimit       = 60 * time.Second
+	e2eReadyLimit       = 10 * time.Second
+	e2eExitLimit        = 8 * time.Second
+	e2eDialTimeout      = 300 * time.Millisecond
+	e2eQBLoginPath      = "/api/v2/auth/login"
+	e2eQBCategoriesPath = "/api/v2/torrents/categories"
+	aboutBlankURL       = "about:blank"
 )
 
 type welcomeBrowserDOM struct {
@@ -88,7 +89,11 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 
 	t.Run("failed qBittorrent login keeps settings visible with embedded CSS and zero external requests", func(t *testing.T) {
 		var logins atomic.Int32
+		var categoryFetches atomic.Int32
 		qbStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == e2eQBCategoriesPath {
+				categoryFetches.Add(1)
+			}
 			if r.Method != http.MethodPost || r.URL.Path != e2eQBLoginPath {
 				t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)
@@ -108,6 +113,7 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 		assertCommonWelcomeDOM(t, &snap, cfg.port, e2eBasePath, qbStub.URL, "Да", "переупаковка (remux)")
 		require.Contains(t, snap.DiagnosticsText, "не выполнен")
 		require.Contains(t, snap.DiagnosticsText, "qBittorrent authentication failed")
+		require.Contains(t, snap.BodyText, "не получено")
 		require.NotContains(t, snap.BodyText, "подтверждён при запуске")
 		require.NotContains(t, snap.BodyText, "raw-secret-response")
 		require.Zero(t, snap.SuccessBannerCount)
@@ -116,6 +122,7 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 		// Reloading and second opening happened inside inspectWelcomeInIsolatedBrowser;
 		// qBittorrent must only see the single startup attempt and TOML stays intact.
 		require.Equal(t, int32(1), logins.Load())
+		require.Zero(t, categoryFetches.Load())
 		assertFileUnchanged(t, cfg.configPath, cfg.configRaw, cfg.configStat)
 
 		stopE2EBinaryAndVerifyClosed(t, proc, cfg.port)
@@ -123,15 +130,35 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 
 	t.Run("successful qBittorrent login renders connected status without repeat logins", func(t *testing.T) {
 		var logins atomic.Int32
+		var categoryFetches atomic.Int32
+		const categoriesJSON = `{
+			"e2e-series-pending":{"name":"e2e-series-pending","savePath":"/e2e-paths/series-pending"},
+			"e2e-series-enriched":{"name":"e2e-series-enriched","savePath":"/e2e-paths/series-enriched"},
+			"e2e-movies-pending":{"name":"e2e-movies-pending","savePath":"/e2e-paths/movies-pending"},
+			"e2e-movies-enriched":{"name":"e2e-movies-enriched","savePath":"/e2e-paths/movies-enriched"},
+			"e2e-anime-pending":{"name":"e2e-anime-pending","savePath":"/e2e-paths/anime-pending"},
+			"e2e-anime-enriched":{"name":"e2e-anime-enriched","savePath":"/e2e-paths/anime-enriched"}
+		}`
 		qbStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodPost || r.URL.Path != e2eQBLoginPath {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == e2eQBLoginPath:
+				logins.Add(1)
+				http.SetCookie(w, &http.Cookie{Name: "e2e-sid", Value: "e2e-secret-cookie", Path: "/"})
+				_, _ = io.WriteString(w, "Ok.")
+			case r.Method == http.MethodGet && r.URL.Path == e2eQBCategoriesPath:
+				cookie, err := r.Cookie("e2e-sid")
+				if err != nil || cookie.Value != "e2e-secret-cookie" {
+					t.Errorf("categories request missing expected session cookie: %v", err)
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				categoryFetches.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, categoriesJSON)
+			default:
 				t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)
-				return
 			}
-			logins.Add(1)
-			http.SetCookie(w, &http.Cookie{Name: "e2e-sid", Value: "e2e-secret-cookie", Path: "/"})
-			_, _ = io.WriteString(w, "Ok.")
 		}))
 		defer qbStub.Close()
 
@@ -144,7 +171,33 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 		require.Contains(t, snap.DiagnosticsText, "подтверждён при запуске")
 		require.Equal(t, 1, snap.SuccessBannerCount)
 		require.NotContains(t, snap.BodyText, "e2e-secret-cookie")
+		for _, wantPath := range []string{
+			"/e2e-paths/series-pending",
+			"/e2e-paths/series-enriched",
+			"/e2e-paths/movies-pending",
+			"/e2e-paths/movies-enriched",
+			"/e2e-paths/anime-pending",
+			"/e2e-paths/anime-enriched",
+		} {
+			require.Contains(t, snap.BodyText, wantPath)
+		}
 		assertOnlyPrefixLoopbackRequests(t, cfg.port, e2eBasePath, netReqs)
+
+		fetchesAfterBrowser := categoryFetches.Load()
+		require.Equal(t, int32(2), fetchesAfterBrowser)
+
+		headReq, err := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodHead,
+			fmt.Sprintf("http://%s:%d%s/", webListenHost, cfg.port, e2eBasePath),
+			http.NoBody,
+		)
+		require.NoError(t, err)
+		headResp, err := http.DefaultClient.Do(headReq)
+		require.NoError(t, err)
+		require.NoError(t, headResp.Body.Close())
+		require.Equal(t, http.StatusOK, headResp.StatusCode)
+		require.Equal(t, fetchesAfterBrowser, categoryFetches.Load(), "HEAD overview must not fetch qBittorrent categories")
 
 		require.Equal(t, int32(1), logins.Load())
 		assertFileUnchanged(t, cfg.configPath, cfg.configRaw, cfg.configStat)

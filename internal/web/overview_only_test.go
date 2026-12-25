@@ -289,3 +289,51 @@ func TestDownloadsPageIncludesHistoryNavOnlyWhenHistoryAttached(t *testing.T) {
 	require.Equal(t, 3, docWithHist.Find(`nav[aria-label="Основная навигация"] a`).Length())
 	require.Equal(t, 1, docWithHist.Find(`nav[aria-label="Основная навигация"] a[href="/zamazka/history"]`).Length())
 }
+
+func TestOverviewOnlyRouteParity(t *testing.T) {
+	guard := &panicOnCallServices{t: t}
+	histGuard := &panicHistoryService{t: t}
+	info := sampleWelcomeInfo()
+
+	fullHandler, err := NewHandler("/zamazka", Dependencies{
+		Overview:          info,
+		Downloads:         guard,
+		MovieAnalysis:     guard,
+		SeriesAnalysis:    guard,
+		AnimeAnalysis:     guard,
+		AnimeProcessing:   guard,
+		ApplyProcessing:   guard,
+		History:           histGuard,
+		AnalysisHandler:   func(http.ResponseWriter, *http.Request, domain.DownloadSelection) {},
+		AnimeRetryHandler: func(http.ResponseWriter, *http.Request, string) {},
+	})
+	require.NoError(t, err)
+
+	overviewOnlyHandler, err := NewHandler("/zamazka", Dependencies{
+		Overview:     info,
+		OverviewOnly: true,
+	})
+	require.NoError(t, err)
+
+	fullMux, ok := fullHandler.(*http.ServeMux)
+	require.True(t, ok)
+	ovMux, ok := overviewOnlyHandler.(*http.ServeMux)
+	require.True(t, ok)
+
+	h := &appHandler{prefix: "/zamazka"}
+	replacer := strings.NewReplacer("{type}", "serial", "{id}", "uuid-1", "{action}", "forget")
+	for _, rt := range h.scenarioRoutes() {
+		samplePath := h.prefix + replacer.Replace(rt.suffix)
+		req := httptest.NewRequestWithContext(t.Context(), rt.method, samplePath, http.NoBody)
+
+		_, fullPattern := fullMux.Handler(req)
+		_, ovPattern := ovMux.Handler(req)
+		wantPattern := rt.method + " " + h.prefix + rt.suffix
+		require.Equal(t, wantPattern, fullPattern, "full mode missing route %s", wantPattern)
+		require.Equal(t, wantPattern, ovPattern, "overview-only mode missing route %s", wantPattern)
+
+		rec := httptest.NewRecorder()
+		ovMux.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s %s", rt.method, samplePath)
+	}
+}

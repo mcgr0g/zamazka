@@ -19,6 +19,8 @@ const (
 	minWebPort           = 1
 	maxWebPort           = 65535
 	webReadHeaderTimeout = 5 * time.Second
+	webReadTimeout       = 15 * time.Second
+	webIdleTimeout       = 60 * time.Second
 	webShutdownTimeout   = 5 * time.Second
 )
 
@@ -71,6 +73,8 @@ func serveWebServer(
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: webReadHeaderTimeout,
+		ReadTimeout:       webReadTimeout,
+		IdleTimeout:       webIdleTimeout,
 		ErrorLog:          slog.NewLogLogger(webLogger.Handler(), slog.LevelError),
 	}
 

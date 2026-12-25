@@ -61,12 +61,12 @@
     - `WriteExample` пересобирает TOML через `viper.WriteConfigTo`, теряя все комментарии и порядок разделов исходного `config.toml`.
   - *Решение:* обрабатывать `--example-config` и `--help`/`-h`, а на неизвестные флаги/аргументы возвращать ошибку usage до запуска `run(ctx)`; удалить `[log]` из `config.toml` и мёртвые поля из `QBittorrentConfig`; формировать вывод `WriteExample` на основе исходного текста `defaultConfigFile` с подстановкой `CHANGE_ME` / пустого `api_key` и проверкой результата через `decodeTOML`.
 
-- [ ] **T7 (P1, баг). Починить браузерный smoke-тест `TestWelcomeBuiltBinaryBrowserSmoke` после внедрения `CategoryPathsReader` (`W1`)**
+- [x] **T7 (P1, баг). Починить браузерный smoke-тест `TestWelcomeBuiltBinaryBrowserSmoke` после внедрения `CategoryPathsReader` (`W1`)**
   - *Затронуто:* `cmd/zamazka/welcome_browser_test.go`.
   - *Проблема:* после подключения `CategoryPaths` в `cmd/zamazka/main.go` открытие `GET /custom-prefix/` выполняет `GET /api/v2/torrents/categories`, однако `qbStub` в подтесте успешного входа разрешает только `POST /api/v2/auth/login` и падает с `unexpected qBittorrent request`. Браузерная проверка путей категорий из `welcome/design.md` не реализована.
   - *Решение:* поддержать `GET /api/v2/torrents/categories` в `qbStub` для успешного входа, проверить отображение путей сохранения категорий в DOM (и «не получено» + 0 запросов категорий при отказе входа).
 
-- [ ] **T8 (P1, эксплуатация / безопасность). Задать таймауты `http.Server`, HTTP-заголовки безопасности и кэширование `bulma.min.css`**
+- [x] **T8 (P1, эксплуатация / безопасность). Задать таймауты `http.Server`, HTTP-заголовки безопасности и кэширование `bulma.min.css`**
   - *Затронуто:* `cmd/zamazka/web.go`, `internal/web/handler.go`, `internal/web/assets.go`, `internal/web/welcome_test.go`, `internal/web/assets_test.go`.
   - *Проблема:*
     - на `http.Server` задан только `ReadHeaderTimeout` (`IdleTimeout` и `ReadTimeout` равны `0` — висящие keep-alive соединения за reverse proxy и медленные `POST`);
@@ -74,7 +74,7 @@
     - встроенный `bulma.min.css` (662 КБ) раздаётся без `ETag`/`If-None-Match` и `Cache-Control`, перезагружаясь при каждом переходе между экранами.
   - *Решение:* задать `IdleTimeout` и `ReadTimeout` в `serveWebServer`; добавить заголовки безопасности и `Cache-Control: no-store` в `writeHTMLResponse`; добавить вычисляемый один раз `ETag`, поддержку `304 Not Modified` и `Cache-Control` в `handleCSS`.
 
-- [ ] **T9 (P2, краевые случаи). Устранить мелкие краевые случаи веб-слоя, `mkvmerge` и `Login`**
+- [x] **T9 (P2, краевые случаи). Устранить мелкие краевые случаи веб-слоя, `mkvmerge` и `Login`**
   - *Затронуто:* `internal/web/handler.go`, `internal/web/welcome.go`, `internal/infra/remuxer/mkvmerge.go`, `internal/infra/qbittorrent/v3/auth.go`.
   - *Проблема:*
     - в `registerOverviewOnlyRoutes` вручную продублирован список из 23 маршрутов — при добавлении новых экранов легко забыть маршрут и получить `404` вместо `503`;
