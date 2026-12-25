@@ -34,7 +34,7 @@ flowchart LR
     Web --> Browser[Браузер]
 ```
 
-Открытие HTTP-слушателя следует за готовностью истории и получением начального результата входа, включая отказ. При отмене до запуска слушателя обзор не стартует. `cmd/zamazka` запускает `http.Server` и возвращает ошибку привязки порта или неожиданного отказа сервера. При сигнале сервер завершает запросы через `Shutdown` с отдельным контекстом на 5 секунд; при истечении срока закрывает соединения. `http.ErrServerClosed` при штатной остановке не ошибка приложения. Выпуск не превращает отказ истории в работающий обзор.
+Открытие HTTP-слушателя следует за готовностью истории и получением начального результата входа, включая отказ. При отказе стартового входа включается режим «Только Обзор» (`OverviewOnly`): доступны только экран обзора и встроенный CSS, запросы к остальным сценариям возвращают `503 Service Unavailable`. При отмене до запуска слушателя сервер не стартует. `cmd/zamazka` запускает `http.Server` (с `ReadHeaderTimeout`, `ReadTimeout` и `IdleTimeout`) и возвращает ошибку привязки порта или неожиданного отказа сервера. При сигнале сервер завершает запросы через `Shutdown` с отдельным контекстом на 5 секунд; при истечении срока закрывает соединения. `http.ErrServerClosed` при штатной остановке не ошибка приложения. Выпуск не превращает отказ истории в работающий обзор.
 
 ### Technology Stack
 
@@ -45,10 +45,13 @@ flowchart LR
 | Файл | Ответственность |
 |---|---|
 | `internal/infra/config/config.go`, `internal/infra/config/config.toml`, `internal/infra/config/config_test.go` | Поставщик типизированных параметров аниме. Изменение реализуется в задачах `configuration`, согласно её проекту. |
-| `cmd/zamazka/main.go`, `cmd/zamazka/web.go`, `cmd/zamazka/main_test.go` | Сборка снимка, замена пробного вывода обзора, слушатель и его жизненный цикл. Сборка использует результат `first-run`, не повторяет вход. |
-| `internal/usecase/environment/service.go` → `internal/usecase/environment/info.go` | Модель снимка. Убрать прежний сервис, который держит полный `Config`, и вызов `GetInfo`; отдельный сервис для возврата неизменяемых данных не нужен. |
-| `internal/web/welcome.go`, `internal/web/welcome_test.go` | HTML-обработчик, регистрация маршрутов и статического ресурса, проверка вывода и маршрутов. |
-| `internal/web/templates/welcome.html` | Семантический HTML: диагностика, общие настройки, назначения категорий и настройки аниме. |
+| `cmd/zamazka/main.go`, `cmd/zamazka/web.go`, `cmd/zamazka/welcome_info.go`, `cmd/zamazka/welcome_info_test.go`, `cmd/zamazka/welcome_browser_test.go`, `cmd/zamazka/main_test.go` | Сборка снимка, адаптер `qbCategoryPathsAdapter`, слушатель с таймаутами (`ReadHeaderTimeout`, `ReadTimeout`, `IdleTimeout`) и его жизненный цикл, режим `OverviewOnly`, браузерный smoke-тест. |
+| `internal/domain/web_base_path.go` | Общая валидация и нормализация `web.base_path` (`NormalizeWebBasePath`), используемая `config.Load` и `internal/web`. |
+| `internal/usecase/environment/info.go` | Неизменяемая модель снимка `Info` (передаётся по значению, без указателя на `Config`). |
+| `internal/web/handler.go` | Единый HTTP-обработчик `NewHandler(basePath string, deps Dependencies)`, единый реестр маршрутов `scenarioRoutes`, режим `OverviewOnly`, `CategoryPathsReader`, заголовки безопасности/CSP и `Cache-Control: no-store` для HTML. |
+| `internal/web/welcome.go`, `internal/web/welcome_test.go`, `internal/web/overview_only_test.go` | Формирование модели представления обзора (`HasAnimeCategoryOverlap`, диагностика путей категорий, `strings.TrimSpace` в `nonEmptyOr`), тесты вывода и паритета маршрутов `OverviewOnly`. |
+| `internal/web/assets.go`, `internal/web/assets_test.go` | Встроенный `bulma.min.css`, вычисляемый один раз `ETag`, поддержка `If-None-Match` (`304 Not Modified`) и `Cache-Control`. |
+| `internal/web/templates/welcome.html` | Семантический HTML: диагностика, общие настройки, назначения и пути категорий, настройки аниме, перезагрузки и внешнего поиска. |
 | `internal/web/static/bulma.min.css`, `internal/web/static/BULMA-LICENSE` | Закреплённый артефакт с лицензией. Раздаётся только CSS, а не дерево ресурсов. |
 | `mise.toml` | Передавать `APP_VERSION` в `main.appVersion` в командах `build` и `rung`, иначе обзор показывает `dev` вместо версии сборки. |
 | `docs/specs/welcome/brief.md`, `docs/specs/first-run/brief.md`, `docs/steering/tech.md`, `docs/steering/structure.md` | Синхронизация фактов после реализации: работающий HTTP-обзор, границы слоя, исправление передачи версии; не объявлять реализацией списков или аниме-обработки. |
@@ -99,13 +102,15 @@ type CategoryPathsReader interface {
 
 ### HTTP-адаптер
 
-`web.NewWelcomeHandler(basePath string, info environment.Info) (http.Handler, error)` собирает маршруты и разбирает шаблон один раз до открытия слушателя. Пустой `basePath` и `/` означают корень. Непустой префикс начинается с `/`; один завершающий `/` нормализуется, сегменты `.` и `..`, пустые внутренние сегменты, экранированные и служебные разделители не допускаются. Для пилота слушать `127.0.0.1` на настроенном `web.port` (1–65535); ошибка порта или префикса диагностируется как ошибка запуска Web UI, не как отказ qBittorrent. Это локальная граница пилота, не выбор схемы развёртывания NAS.
+`web.NewHandler(basePath string, deps Dependencies) (http.Handler, error)` собирает маршруты (обзор, встроенный CSS и подключённые сценарии рабочего Web UI) и разбирает шаблоны один раз до открытия слушателя. Нормализация `basePath` делегируется в `domain.NormalizeWebBasePath`: пустой `basePath` и `/` означают корень; непустой префикс начинается с `/`, завершающий `/` нормализуется, а символы `{`, `}`, `*`, кавычки, разделители, пробелы, не-ASCII, пустые, `.` и `..` сегменты не допускаются. При `deps.OverviewOnly || deps.Overview.ConnectionStatus == environment.ConnectionFailed` все маршруты из единого реестра `scenarioRoutes()` регистрируются на обработчик режима «Только Обзор» и отвечают `503 Service Unavailable`.
+
+В `cmd/zamazka/web.go` сервер слушает `127.0.0.1` на настроенном `web.port` (1–65535) с таймаутами `ReadHeaderTimeout` (`5s`), `ReadTimeout` (`15s`), `IdleTimeout` (`60s`) и штатным завершением `Shutdown` (`5s`). Ошибка порта или префикса диагностируется как ошибка конфигурации (или запуска Web UI при прямом вызове), не как отказ qBittorrent. Это локальная граница пилота, не выбор схемы развёртывания NAS.
 
 | Метод | Путь | Результат |
 |---|---|---|
-| `GET`, `HEAD` | `<base>/` | HTML-обзор; `HEAD` без тела |
-| `GET`, `HEAD` | `<base>` при непустом префиксе | Перенаправление на `<base>/` |
-| `GET`, `HEAD` | `<base>/static/bulma.min.css` | Локальный CSS с типом `text/css` |
+| `GET`, `HEAD` | `<base>/` | HTML-обзор с заголовками безопасности (`Content-Security-Policy`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`); `HEAD` без тела и без неточного `Content-Length` |
+| `GET`, `HEAD` | `<base>` при непустом префиксе | Перенаправление (`302 Found`) на `<base>/` |
+| `GET`, `HEAD` | `<base>/static/bulma.min.css` | Локальный CSS с типом `text/css; charset=utf-8`, `X-Content-Type-Options: nosniff`, `ETag` (`304 Not Modified` при совпадении `If-None-Match`) и `Cache-Control: public, max-age=86400` |
 
 Прочие пути возвращают `404`, неподдерживаемые методы известных путей — `405`. Разметка не содержит редактируемых полей, действий записи или внешних ресурсов. При ошибке рендера вернуть `500` без частичного HTML и без внутренних подробностей; записать причину в локальный лог. Снимок и данные запроса не превращаются в доверенный HTML. Сетевые ошибки qBittorrent и состояние записи — диагностические данные обзора, не HTTP-ошибка страницы.
 

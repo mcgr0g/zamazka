@@ -92,7 +92,7 @@
     - добавить прямой тест `runMain()` на код возврата `1` при ошибке конфига/БД;
     - добавить тест отказа `RecoverStaleProcessing` / `RecoverRemuxFinalizations` на старте `run(ctx)` с проверкой, что Web UI не запускается.
 
-- [ ] **T11 (P2, документация). Синхронизировать спецификации `configuration`, `first-run`, `welcome` и эксплуатационную документацию**
+- [x] **T11 (P2, документация). Синхронизировать спецификации `configuration`, `first-run`, `welcome` и эксплуатационную документацию**
   - *Затронуто:* `docs/operations/configuration.md`, `docs/specs/configuration/{brief,requirements}.md`, `docs/specs/first-run/{brief,design}.md`, `docs/specs/welcome/{brief,design,tasks}.md`, `docs/system/context.md`, `docs/steering/tech.md`.
   - *Задачи:*
     - `docs/operations/configuration.md`: устранить прямое противоречие по `external_lookup.timeout` при `enabled = false`, явно указать требование размещения `LOG_*` до первого `[table]`, обновить устаревшее описание «только read-only экран `welcome`»;

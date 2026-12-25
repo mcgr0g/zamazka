@@ -76,3 +76,11 @@
   - _Boundary: internal/web, cmd/zamazka, docs/specs/welcome/brief.md, docs/design/screen-map.md, docs/steering/roadmap.md (интеграция)_
   - _Depends: 6.1_
   - _Requirements: 1.1, 7.2, 7.5, 8.1, 8.2, 8.3_
+
+- [x] 7. Добавить read-only диагностику путей сохранения категорий (`W1`)
+  - В `internal/web/handler.go` и `cmd/zamazka/welcome_info.go`: добавить необязательный интерфейс `CategoryPathsReader` и адаптер `qbCategoryPathsAdapter` (`GET /api/v2/torrents/categories` с таймаутом `5s` только при `GET /` и подтверждённом входе; нейтральное «не получено» при ошибке, таймауте или недоступном клиенте; отсутствие запросов при `HEAD /` и отказе входа).
+  - В `internal/web/welcome.go` и `internal/web/templates/welcome.html`: отображать фактические пути категорий с подсветкой проблем только для целевых категорий (`AfterEnrichment`) и предупреждение `HasAnimeCategoryOverlap` при совпадении непустых категорий аниме после `strings.TrimSpace`.
+  - В `cmd/zamazka/welcome_browser_test.go`: обновить `TestWelcomeBuiltBinaryBrowserSmoke` (поддержка `GET /api/v2/torrents/categories` в заглушке успешного входа, проверка путей категорий в DOM, нейтрального «не получено» и нулевого числа запросов при отказе входа и `HEAD /`).
+  - _Boundary: internal/web, cmd/zamazka/welcome_info.go, cmd/zamazka/welcome_browser_test.go_
+  - _Depends: 6.2_
+  - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6_
