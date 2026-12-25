@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -134,7 +135,11 @@ func (*guardCoordRepo) SaveCompletedSerial(_ context.Context, _ *domain.Serial, 
 func (r *guardCoordRepo) GetAnimeByHash(_ context.Context, _ string) (*domain.Anime, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.anime, nil
+	if r.anime == nil {
+		return nil, nil
+	}
+	cp := *r.anime
+	return &cp, nil
 }
 
 func (r *guardCoordRepo) SaveAnime(_ context.Context, anime *domain.Anime) error {
@@ -365,4 +370,272 @@ func TestTorrentMutationGuard_CoordinatesAnimeBackgroundWithHistoryWithoutDeadlo
 		_, e := repo.GetCompleted(ctx, domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-prev"})
 		return e
 	}(), domain.ErrHistoryNotFound))
+}
+
+type syncFilesApplyQB struct {
+	mu    sync.Mutex
+	qb    *integrationQBClient
+	files []applyprocessing.TorrentFile
+	calls atomic.Int32
+}
+
+func (s *syncFilesApplyQB) GetDownload(ctx context.Context, hash string) (applyprocessing.TorrentDownload, error) {
+	return (&integrationApplyQB{qb: s.qb}).GetDownload(ctx, hash)
+}
+
+func (s *syncFilesApplyQB) GetFiles(_ context.Context, _ string) ([]applyprocessing.TorrentFile, error) {
+	s.calls.Add(1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]applyprocessing.TorrentFile(nil), s.files...), nil
+}
+
+func (s *syncFilesApplyQB) GetCategorySavePath(ctx context.Context, category string) (string, error) {
+	return (&integrationApplyQB{qb: s.qb}).GetCategorySavePath(ctx, category)
+}
+
+func (*syncFilesApplyQB) RenameFile(_ context.Context, _, _, _ string) error { return nil }
+func (*syncFilesApplyQB) SetCategory(_ context.Context, _, _ string) error   { return nil }
+
+func (s *syncFilesApplyQB) setFiles(files []applyprocessing.TorrentFile) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.files = append([]applyprocessing.TorrentFile(nil), files...)
+}
+
+type countingGuard struct {
+	inner  *torrentMutationGuard
+	locks  atomic.Int32
+	active atomic.Int32
+}
+
+func (g *countingGuard) Lock(ctx context.Context, hash string) (func(), error) {
+	release, err := g.inner.Lock(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	g.locks.Add(1)
+	g.active.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.active.Add(-1)
+			release()
+		})
+	}, nil
+}
+
+func TestApplyAnime_SnapshotCheckRunsInsideMutationGuard(t *testing.T) {
+	ctx := t.Context()
+	rawDir := t.TempDir()
+	mediaRoot := t.TempDir()
+	const hash = "h-toctou-apply"
+
+	plan := newIntegrationRemuxPlan(t, hash, rawDir)
+	qb := &integrationQBClient{
+		downloads: []animeprocessing.TorrentDownload{{
+			Hash:     hash,
+			Category: "ani-raw",
+			SavePath: rawDir,
+		}},
+		categorySavePath: map[string]string{"ani-ready": mediaRoot},
+	}
+	applyQB := &syncFilesApplyQB{
+		qb: qb,
+		files: []applyprocessing.TorrentFile{
+			{Name: "Show/ep01.mkv", Size: 1000},
+			{Name: "Show/ep02.mkv", Size: 1000},
+		},
+	}
+	repo := &guardCoordRepo{}
+	guard := &countingGuard{inner: newTorrentMutationGuard()}
+	silent := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	animeSvc := animeprocessing.NewService(ctx, qb, repo, &integrationRemuxRunner{}, &integrationMKVChecker{}, integrationDiskChecker{}, animeprocessing.Options{
+		EnrichedCategory: "ani-ready",
+		RemuxTag:         "zamazano",
+	}, silent)
+	animeSvc.SetMutationGuard(guard)
+	applySvc := applyprocessing.NewService(applyQB, repo, animeSvc, applyprocessing.Options{}, silent)
+	applySvc.SetMutationGuard(guard)
+
+	// Удерживаем блокировку по хешу: проверка отпечатка в ApplyAnime должна ждать её освобождения.
+	release, err := guard.inner.Lock(ctx, hash)
+	require.NoError(t, err)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, applyErr := applySvc.ApplyAnime(ctx, &domain.AnimeApplyRequest{
+			Plan:     plan,
+			Strategy: domain.StrategyRemux,
+		})
+		errCh <- applyErr
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	require.Zero(t, applyQB.calls.Load(), "snapshot check must not run before MutationGuard is acquired")
+
+	// Параллельная мутация меняет файл до снятия блокировки.
+	applyQB.setFiles([]applyprocessing.TorrentFile{
+		{Name: "Show/ep01.mkv", Size: 1001},
+		{Name: "Show/ep02.mkv", Size: 1000},
+	})
+	release()
+
+	applyErr := <-errCh
+	require.ErrorIs(t, applyErr, domain.ErrApplySnapshotMismatch)
+	require.Equal(t, int32(1), applyQB.calls.Load())
+	require.Equal(t, int32(1), guard.locks.Load())
+	require.Zero(t, guard.active.Load())
+}
+
+func TestRetryAnimeRemux_StagedAndPlanVerifiedInsideSingleGuardLock(t *testing.T) {
+	ctx := t.Context()
+	rawDir := t.TempDir()
+	mediaRoot := t.TempDir()
+	const hash = "h-toctou-retry"
+
+	plan := newIntegrationRemuxPlan(t, hash, rawDir)
+	planBytes, err := json.Marshal(plan)
+	require.NoError(t, err)
+	planDigest := domain.ComputePlanDigest(planBytes)
+
+	qb := &integrationQBClient{
+		downloads: []animeprocessing.TorrentDownload{{
+			Hash:     hash,
+			Category: "ani-raw",
+			SavePath: rawDir,
+		}},
+		categorySavePath: map[string]string{"ani-ready": mediaRoot},
+	}
+	applyQB := &syncFilesApplyQB{
+		qb: qb,
+		files: []applyprocessing.TorrentFile{
+			{Name: "Show/ep01.mkv", Size: 1000},
+			{Name: "Show/ep02.mkv", Size: 1000},
+		},
+	}
+	repo := &guardCoordRepo{
+		staged: &domain.RemuxCompletion{ID: "stage-race", TorrentHash: hash, Tag: "zamazano"},
+		anime: &domain.Anime{
+			ID:               "a-race",
+			TorrentHash:      hash,
+			Title:            plan.Title,
+			Season:           1,
+			Strategy:         string(domain.StrategyRemux),
+			ProcessingStatus: string(domain.StatusFailed),
+			PlanJSON:         string(planBytes),
+			PlanDigest:       planDigest,
+		},
+	}
+	guard := &countingGuard{inner: newTorrentMutationGuard()}
+	silent := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	animeSvc := animeprocessing.NewService(ctx, qb, repo, &integrationRemuxRunner{}, &integrationMKVChecker{}, integrationDiskChecker{}, animeprocessing.Options{
+		EnrichedCategory: "ani-ready",
+		RemuxTag:         "zamazano",
+	}, silent)
+	animeSvc.SetMutationGuard(guard)
+	applySvc := applyprocessing.NewService(applyQB, repo, animeSvc, applyprocessing.Options{}, silent)
+	applySvc.SetMutationGuard(guard)
+
+	// Удерживаем блокировку, удаляем стадию и портим дайджест плана до того, как RetryAnimeRemux получит лок.
+	// Повтор обязан увидеть состояние после лока и отклонить пересборку с ErrApplyPlanCorrupted.
+	release, err := guard.inner.Lock(ctx, hash)
+	require.NoError(t, err)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, retryErr := applySvc.RetryAnimeRemux(ctx, hash)
+		errCh <- retryErr
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	repo.mu.Lock()
+	repo.staged = nil
+	repo.anime.PlanDigest = "corrupted"
+	repo.mu.Unlock()
+	release()
+
+	retryErr := <-errCh
+	require.ErrorIs(t, retryErr, domain.ErrApplyPlanCorrupted)
+	require.Zero(t, applyQB.calls.Load(), "snapshot check must not run after PlanDigest mismatch")
+	require.Equal(t, int32(1), guard.locks.Load(), "RetryAnimeRemux must acquire MutationGuard exactly once")
+	require.Zero(t, guard.active.Load())
+}
+
+func TestRetryAnimeRemux_ResetAndRebuildHoldsSingleGuardLockUntilDone(t *testing.T) {
+	ctx := t.Context()
+	rawDir := t.TempDir()
+	mediaRoot := t.TempDir()
+	const hash = "h-toctou-reset-ok"
+
+	plan := newIntegrationRemuxPlan(t, hash, rawDir)
+	planBytes, err := json.Marshal(plan)
+	require.NoError(t, err)
+	planDigest := domain.ComputePlanDigest(planBytes)
+
+	qb := &integrationQBClient{
+		downloads: []animeprocessing.TorrentDownload{{
+			Hash:     hash,
+			Category: "ani-raw",
+			SavePath: rawDir,
+		}},
+		categorySavePath: map[string]string{"ani-ready": mediaRoot},
+	}
+	applyQB := &syncFilesApplyQB{
+		qb: qb,
+		files: []applyprocessing.TorrentFile{
+			{Name: "Show/ep01.mkv", Size: 1000},
+			{Name: "Show/ep02.mkv", Size: 1000},
+		},
+	}
+	repo := &guardCoordRepo{
+		staged: &domain.RemuxCompletion{ID: "stage-reset-ok", TorrentHash: hash, Tag: "zamazano"},
+		anime: &domain.Anime{
+			ID:               "a-reset-ok",
+			TorrentHash:      hash,
+			Title:            plan.Title,
+			Season:           1,
+			Strategy:         string(domain.StrategyRemux),
+			ProcessingStatus: string(domain.StatusProcessing),
+			PlanJSON:         string(planBytes),
+			PlanDigest:       planDigest,
+		},
+	}
+	runner := &blockingRemuxRunner{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	guard := &countingGuard{inner: newTorrentMutationGuard()}
+	silent := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	animeSvc := animeprocessing.NewService(ctx, qb, repo, runner, &integrationMKVChecker{}, integrationDiskChecker{}, animeprocessing.Options{
+		EnrichedCategory: "ani-ready",
+		RemuxTag:         "zamazano",
+	}, silent)
+	animeSvc.SetScopeCapturer(fakeCoordScopeCapturer{})
+	animeSvc.SetRemuxStageChecker(&integrationStageChecker{
+		outcome: animeprocessing.RemuxStageCheckMissingOrCorrupted,
+		reason:  "artifact missing",
+	})
+	animeSvc.SetMutationGuard(guard)
+
+	applySvc := applyprocessing.NewService(applyQB, repo, animeSvc, applyprocessing.Options{}, silent)
+	applySvc.SetMutationGuard(guard)
+
+	res, retryErr := applySvc.RetryAnimeRemux(ctx, hash)
+	require.NoError(t, retryErr)
+	require.Equal(t, domain.AnimeProcessStateStarted, res.State)
+
+	// Ждём старта фоновой сборки: тот же единственный захват MutationGuard должен удерживаться.
+	<-runner.started
+	require.Equal(t, int32(1), applyQB.calls.Load(), "snapshot check must run once after stage reset")
+	require.Equal(t, int32(1), guard.locks.Load(), "reset + verify + rebuild must use a single MutationGuard lock")
+	require.Equal(t, int32(1), guard.active.Load(), "MutationGuard must stay held while background remux is running")
+
+	close(runner.release)
+	animeSvc.Wait()
+	require.Zero(t, guard.active.Load(), "MutationGuard must be released once background remux finishes")
+	require.Equal(t, int32(1), guard.locks.Load())
 }

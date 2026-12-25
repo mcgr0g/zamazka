@@ -13,7 +13,7 @@
 
 ## Задачи спринта
 
-- [ ] **T1 (P0, гонка — `R1`). Закрыть TOCTOU в `applyprocessing.ApplyAnime` и `RetryAnimeRemux`**
+- [x] **T1 (P0, гонка — `R1`). Закрыть TOCTOU в `applyprocessing.ApplyAnime` и `RetryAnimeRemux`**
   - *Затронуто:* `apply-processing`, `anime-processing`, `internal/usecase/applyprocessing`, `internal/usecase/animeprocessing`, `cmd/zamazka/torrent_mutation_guard.go`.
   - *Проблема:* `applySync` держит `lockMutation(ctx, hash)` на весь цикл «проверка снимка → мутации → сохранение истории», но `ApplyAnime` и `RetryAnimeRemux` выполняют `verifyTorrentSnapshot`, `GetRemuxFinalization` и `loadAndVerifyRetryPlan` **вне** лока, а затем вызывают `animeprocessing`, который захватывает тот же нереентрантный `torrentMutationGuard` (прямой захват в `applyprocessing` дал бы deadlock). Между проверкой и захватом лока параллельная мутация (`Delete`, повторный `ApplyAnime`/`RetryAnimeRemux`, фоновая финализация) может изменить файлы, стадию или `anime.plan_json`; `animeprocessing.RetryAnimeRemux` перечитывает `GetAnimeByHash` без повторной сверки `PlanDigest` и `InputSnapshot`.
   - *Решение:* выполнять проверку снимка, стадии и дайджеста плана внутри критической секции под захваченным `lockMutation` (через проверку/callback внутри `animeprocessing` или единый уровень владения локом на границе шлюза).
@@ -57,6 +57,11 @@
     - удалить дублирующую локальную `newUUIDv7()` в `sync_apply.go` и использовать `domain.NewUUIDv7()`;
     - заменить дублированный рендер `501 handoff_unavailable` в `handleSeriesApplyPost` на общий `renderApplyUnavailableHandoff`;
     - перевести форму подтверждения плана сериала в `series_analysis.html` на `multipart/form-data` (по аналогии с крупными аниме-формами), чтобы снизить раздувание URL-encoding на сезонах с большим числом серий.
+
+- [ ] **T8 (P2, линт). Устранить 2 предсуществующих `gocyclo`-предупреждения в `internal/usecase/animeprocessing`**
+  - *Затронуто:* `internal/usecase/animeprocessing/flat_rename.go` (`computeIgnoreSubdirs`, сложность 17 > 15) и `internal/usecase/animeprocessing/remux.go` (`collectSupersededRemuxArtifacts`, сложность 16 > 15).
+  - *Причина:* предупреждения выявлены при прогоне `golangci-lint` в ходе `T1` и блокируют полностью зелёный `mise run check`.
+  - *Решение:* выделить небольшие чистые хелперы без изменения поведения, чтобы вернуть цикломатическую сложность обеих функций в предел `<= 15`.
 
 ## Смежный кандидат в отдельное уточнение (`welcome`)
 

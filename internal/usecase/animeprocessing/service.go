@@ -227,6 +227,18 @@ func (s *Service) Wait() {
 // RetryAnimeRemux запускает повторную переупаковку по сохранённому плану обогащения из истории
 // или завершает/сбрасывает уже подготовленную стадию финализации без проверки mkvmerge.
 func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error) {
+	return s.RetryAnimeRemuxWithVerifier(ctx, hash, nil)
+}
+
+// RetryAnimeRemuxWithVerifier выполняет проверку подготовленной стадии, чтение сохранённого плана
+// и опциональную верификацию verifyPlan под единым захватом MutationGuard без окна TOCTOU.
+// Если подготовленная стадия была сброшена (RemuxStageReset) и задан verifyPlan, пересборка
+// продолжается под той же блокировкой после успешной проверки плана и снимка.
+func (s *Service) RetryAnimeRemuxWithVerifier(
+	ctx context.Context,
+	hash string,
+	verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+) (domain.AnimeProcessResult, error) {
 	trimmedHash := strings.TrimSpace(hash)
 	if trimmedHash == "" {
 		return domain.AnimeProcessResult{}, errors.New("torrent hash is required")
@@ -249,35 +261,20 @@ func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.Anim
 		}
 	}()
 
-	staged, err := s.history.GetRemuxFinalization(ctx, trimmedHash)
-	if err != nil {
-		return domain.AnimeProcessResult{}, fmt.Errorf("load remux finalization: %w", err)
-	}
-	if staged != nil {
-		return s.retryStagedRemux(ctx, trimmedHash, staged)
+	if stagedRes, handled, stageErr := s.handleStagedRetryLocked(ctx, trimmedHash, verifyPlan); handled || stageErr != nil {
+		return stagedRes, stageErr
 	}
 	if s.isActive(trimmedHash) {
 		return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
 	}
-	if depErr := s.validateRemuxDependencies(); depErr != nil {
-		return domain.AnimeProcessResult{}, depErr
-	}
-
-	plan, err := s.loadRetryRemuxPlan(ctx, trimmedHash)
+	plan, err := s.loadAndVerifyRetryPlanLocked(ctx, trimmedHash, verifyPlan)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
 
-	if s.torrents == nil {
-		return domain.AnimeProcessResult{}, domain.ErrAnimeProcQBittorrentUnavailable
-	}
-	dl, err := s.torrents.GetDownload(ctx, trimmedHash)
+	dl, err := s.loadDownloadForRemux(ctx, trimmedHash)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
-	}
-	dl.SavePath = strings.TrimSpace(dl.SavePath)
-	if dl.SavePath == "" {
-		return domain.AnimeProcessResult{}, domain.ErrAnimeProcSourcePathMissing
 	}
 
 	res, err := s.startRemux(ctx, &dl, &plan, false, release)
@@ -287,14 +284,74 @@ func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.Anim
 	return res, err
 }
 
-func (s *Service) loadRetryRemuxPlan(ctx context.Context, hash string) (domain.AnimeEnrichmentPlan, error) {
+func (s *Service) handleStagedRetryLocked(
+	ctx context.Context,
+	hash string,
+	verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+) (domain.AnimeProcessResult, bool, error) {
+	staged, err := s.history.GetRemuxFinalization(ctx, hash)
+	if err != nil {
+		return domain.AnimeProcessResult{}, false, fmt.Errorf("load remux finalization: %w", err)
+	}
+	if staged == nil {
+		return domain.AnimeProcessResult{}, false, nil
+	}
+	res, retryErr := s.retryStagedRemux(ctx, hash, staged)
+	if retryErr != nil {
+		return domain.AnimeProcessResult{}, false, retryErr
+	}
+	if res.State != domain.AnimeProcessStateRemuxStageReset || verifyPlan == nil {
+		return res, true, nil
+	}
+	return domain.AnimeProcessResult{}, false, nil
+}
+
+func (s *Service) loadDownloadForRemux(ctx context.Context, hash string) (TorrentDownload, error) {
+	if s.torrents == nil {
+		return TorrentDownload{}, domain.ErrAnimeProcQBittorrentUnavailable
+	}
+	dl, err := s.torrents.GetDownload(ctx, hash)
+	if err != nil {
+		return TorrentDownload{}, err
+	}
+	dl.SavePath = strings.TrimSpace(dl.SavePath)
+	if dl.SavePath == "" {
+		return TorrentDownload{}, domain.ErrAnimeProcSourcePathMissing
+	}
+	return dl, nil
+}
+
+func (s *Service) loadAndVerifyRetryPlanLocked(
+	ctx context.Context,
+	hash string,
+	verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+) (domain.AnimeEnrichmentPlan, error) {
+	if verifyPlan == nil {
+		if depErr := s.validateRemuxDependencies(); depErr != nil {
+			return domain.AnimeEnrichmentPlan{}, depErr
+		}
+	}
+
 	anime, err := s.history.GetAnimeByHash(ctx, hash)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, domain.ErrAnimeProcNoRetryPlan) {
 			return domain.AnimeEnrichmentPlan{}, domain.ErrAnimeProcNoRetryPlan
 		}
 		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("load anime retry plan: %w", err)
 	}
+	if verifyPlan != nil {
+		if verifyErr := verifyPlan(ctx, anime); verifyErr != nil {
+			return domain.AnimeEnrichmentPlan{}, verifyErr
+		}
+		if depErr := s.validateRemuxDependencies(); depErr != nil {
+			return domain.AnimeEnrichmentPlan{}, depErr
+		}
+	}
+
+	return decodeRetryRemuxPlan(hash, anime)
+}
+
+func decodeRetryRemuxPlan(hash string, anime *domain.Anime) (domain.AnimeEnrichmentPlan, error) {
 	if anime == nil || strings.TrimSpace(anime.PlanJSON) == "" {
 		return domain.AnimeEnrichmentPlan{}, domain.ErrAnimeProcNoRetryPlan
 	}
@@ -489,6 +546,18 @@ func (s *Service) checkPosterReservationLocked(hash string, built *remuxBuildPla
 //
 //nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
 func (s *Service) ProcessAnime(ctx context.Context, req domain.AnimeProcessRequest) (domain.AnimeProcessResult, error) {
+	return s.ProcessAnimeWithVerifier(ctx, req, nil)
+}
+
+// ProcessAnimeWithVerifier запускает обработку плана сложной аниме-загрузки, выполняя опциональную
+// проверку предусловий verify (например, сверку InputSnapshot) под захваченным MutationGuard до любых мутаций.
+//
+//nolint:gocritic // hugeParam: контракт публичного сервиса принимает структуру запроса по значению
+func (s *Service) ProcessAnimeWithVerifier(
+	ctx context.Context,
+	req domain.AnimeProcessRequest,
+	verify func(ctx context.Context) error,
+) (domain.AnimeProcessResult, error) {
 	if err := validateProcessPlan(&req.Plan); err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
@@ -523,6 +592,11 @@ func (s *Service) ProcessAnime(ctx context.Context, req domain.AnimeProcessReque
 
 	if stageErr := s.ensureNoPreparedRemuxStage(ctx, hash); stageErr != nil {
 		return domain.AnimeProcessResult{}, stageErr
+	}
+	if verify != nil {
+		if verifyErr := verify(ctx); verifyErr != nil {
+			return domain.AnimeProcessResult{}, verifyErr
+		}
 	}
 	res, procErr := s.dispatchAnimeProcess(ctx, hash, strategy, &req, release)
 	if procErr == nil && strategy == domain.StrategyRemux {

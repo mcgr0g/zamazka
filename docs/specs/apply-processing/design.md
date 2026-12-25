@@ -356,15 +356,15 @@ func ComputePlanDigest(planJSON []byte) string
 **Responsibilities & Constraints**
 - До первого побочного эффекта в обычном режиме (`!DryRun`) проверяет валидность плана и `InputSnapshot`, доступность qBittorrent, наличие загрузки и точное совпадение `ComputeFilesFingerprint` по актуальным файлам из qBittorrent.
 - Выполняет строго переданный набор операций `Changes` без повторного разбора или пересчёта `SkippedFiles`.
-- При `DryRun == true` не вызывает мутирующие методы `TorrentClient`, `HistoryStore` и `AnimeProcessor` (для аниме передаёт `DryRun: true` в `AnimeProcessor.ProcessAnime`), формирует такой же перечень операций и пишет структурированный JSON-план в `slog.Logger`.
+- При `DryRun == true` не вызывает мутирующие методы `TorrentClient`, `HistoryStore` и `AnimeProcessor` (для аниме передаёт `DryRun: true` и `verify == nil` в `AnimeProcessor.ProcessAnimeWithVerifier`), формирует такой же перечень операций и пишет структурированный JSON-план в `slog.Logger`.
 - Для синхронного применения (`ApplyMovie`, `ApplySeries`) учитывает `AutoTMM`: до переименований запрашивает путь целевой категории `GetCategorySavePath`, выполняет `RenameFile` по очереди, вызывает `SetCategory`, при `AutoTMM == true` и отличающемся пути категории ожидает завершения переноса `State != "moving"` с обновлением фактического `SavePath`, после чего сохраняет запись в `HistoryStore` с `PlanJSON` и `PlanDigest`.
 - При ошибке на любом этапе немедленно прерывает оставшиеся шаги, не вызывает `SaveKino`/`SaveSerial` при сбое qBittorrent и возвращает `*domain.ApplyPartialError`, если хотя бы один внешний шаг выполнен или внешние шаги завершились успешно, но отказало сохранение истории (`4.4`).
-- Для `RetryAnimeRemux` до делегирования в `AnimeProcessor.RetryAnimeRemux` загружает `Anime` из `HistoryStore`, проверяет неизменность `PlanJSON` по `PlanDigest`, валидирует `plan.Snapshot` и сверяет `Snapshot.FilesFingerprint` с текущим составом файлов в qBittorrent (`6.1–6.2`).
+- Для `RetryAnimeRemux` делегирует проверку подготовленной стадии, чтение `Anime` из истории и пересборку в `AnimeProcessor.RetryAnimeRemuxWithVerifier` под единым захватом `MutationGuard`, передавая callback `verifyRetryAnimePlan` для сверки `PlanDigest`, `plan.Snapshot` и `Snapshot.FilesFingerprint` с актуальными файлами qBittorrent до старта пересборки (`6.1–6.2`).
 
 **Dependencies**
 - Outbound: `TorrentClient` — чтение загрузки/файлов/категорий, переименование и смена категории (P0).
-- Outbound: `HistoryStore` — чтение записи аниме для `retry` и сохранение `Kino`/`Serial` (P0).
-- Outbound: `AnimeProcessor` — делегирование `ProcessAnime` и `RetryAnimeRemux` (P0).
+- Outbound: `HistoryStore` — публикация завершённых `Kino`/`Serial` (P0).
+- Outbound: `AnimeProcessor` — делегирование `ProcessAnimeWithVerifier` и `RetryAnimeRemuxWithVerifier` (P0).
 
 **Contracts**: Service [x]
 
@@ -394,14 +394,21 @@ type TorrentClient interface {
 }
 
 type HistoryStore interface {
-	SaveKino(ctx context.Context, kino *domain.Kino) error
-	SaveSerial(ctx context.Context, serial *domain.Serial) error
-	GetAnimeByHash(ctx context.Context, hash string) (*domain.Anime, error)
+	SaveCompletedKino(ctx context.Context, row *domain.Kino, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
+	SaveCompletedSerial(ctx context.Context, row *domain.Serial, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
 }
 
 type AnimeProcessor interface {
-	ProcessAnime(ctx context.Context, req domain.AnimeProcessRequest) (domain.AnimeProcessResult, error)
-	RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error)
+	ProcessAnimeWithVerifier(
+		ctx context.Context,
+		req domain.AnimeProcessRequest,
+		verify func(ctx context.Context) error,
+	) (domain.AnimeProcessResult, error)
+	RetryAnimeRemuxWithVerifier(
+		ctx context.Context,
+		hash string,
+		verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+	) (domain.AnimeProcessResult, error)
 }
 
 type Options struct {

@@ -2,7 +2,6 @@ package applyprocessing
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,24 +182,25 @@ func (s *Service) ApplyAnime(ctx context.Context, req *domain.AnimeApplyRequest)
 		return domain.AnimeProcessResult{}, err
 	}
 
-	if !req.DryRun {
-		if _, err := s.verifyTorrentSnapshot(ctx, hash, &req.Plan.Snapshot); err != nil {
-			s.logApplyFailed(ctx, domain.CategoryAnime, hash, false, err)
-			return domain.AnimeProcessResult{}, err
-		}
-	}
-
 	if s.anime == nil {
 		err := errors.New("anime processor is required")
 		s.logApplyFailed(ctx, domain.CategoryAnime, hash, req.DryRun, err)
 		return domain.AnimeProcessResult{}, err
 	}
 
-	res, err := s.anime.ProcessAnime(ctx, domain.AnimeProcessRequest{
+	var verify func(context.Context) error
+	if !req.DryRun {
+		verify = func(verifyCtx context.Context) error {
+			_, err := s.verifyTorrentSnapshot(verifyCtx, hash, &req.Plan.Snapshot)
+			return err
+		}
+	}
+
+	res, err := s.anime.ProcessAnimeWithVerifier(ctx, domain.AnimeProcessRequest{
 		Plan:     req.Plan,
 		Strategy: strategy,
 		DryRun:   req.DryRun,
-	})
+	}, verify)
 	if err != nil {
 		s.logApplyFailed(ctx, domain.CategoryAnime, hash, req.DryRun, err)
 		return domain.AnimeProcessResult{}, err
@@ -215,9 +215,10 @@ func (s *Service) ApplyAnime(ctx context.Context, req *domain.AnimeApplyRequest)
 	return res, nil
 }
 
-// RetryAnimeRemux проверяет целостность сохранённого плана и актуальность файлов до запуска повтора переупаковки.
-// При наличии подготовленной стадии финализации запрос направляется напрямую в финализатор без проверки InputSnapshot;
-// при типизированном исходе сброса выполняется штатная проверка PlanDigest и InputSnapshot перед пересборкой.
+// RetryAnimeRemux делегирует повтор переупаковки обработчику аниме, передавая проверку целостности
+// сохранённого плана и актуальности файлов для выполнения под единой блокировкой мутаций.
+// При наличии подготовленной стадии финализации обработчик направляет запрос в финализатор без
+// проверки InputSnapshot; после сброса стадии верификация выполняется до пересборки под тем же локом.
 func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error) {
 	trimmedHash := strings.TrimSpace(hash)
 	if trimmedHash == "" {
@@ -225,60 +226,18 @@ func (s *Service) RetryAnimeRemux(ctx context.Context, hash string) (domain.Anim
 		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, err)
 		return domain.AnimeProcessResult{}, err
 	}
-	if s.history == nil {
-		err := errors.New("history store is required")
-		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, err)
-		return domain.AnimeProcessResult{}, err
-	}
-
-	staged, stageErr := s.history.GetRemuxFinalization(ctx, trimmedHash)
-	if stageErr != nil {
-		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, stageErr)
-		return domain.AnimeProcessResult{}, fmt.Errorf("check remux finalization: %w", stageErr)
-	}
-	if staged != nil {
-		if s.anime == nil {
-			procErr := errors.New("anime processor is required")
-			s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, procErr)
-			return domain.AnimeProcessResult{}, procErr
-		}
-		res, err := s.anime.RetryAnimeRemux(ctx, trimmedHash)
-		if err != nil {
-			s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, err)
-			return domain.AnimeProcessResult{}, err
-		}
-		if res.State != domain.AnimeProcessStateRemuxStageReset {
-			s.logApplyCompleted(ctx, domain.CategoryAnime, trimmedHash, len(res.Operations))
-			return res, nil
-		}
-	}
-
-	plan, err := s.loadAndVerifyRetryPlan(ctx, trimmedHash)
-	if err != nil {
-		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, err)
-		return domain.AnimeProcessResult{}, err
-	}
-
-	if _, snapErr := s.verifyTorrentSnapshot(ctx, trimmedHash, &plan.Snapshot); snapErr != nil {
-		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, snapErr)
-		return domain.AnimeProcessResult{}, snapErr
-	}
-
 	if s.anime == nil {
 		procErr := errors.New("anime processor is required")
 		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, procErr)
 		return domain.AnimeProcessResult{}, procErr
 	}
 
-	res, err := s.anime.RetryAnimeRemux(ctx, trimmedHash)
+	res, err := s.anime.RetryAnimeRemuxWithVerifier(ctx, trimmedHash, func(verifyCtx context.Context, anime *domain.Anime) error {
+		return s.verifyRetryAnimePlan(verifyCtx, trimmedHash, anime)
+	})
 	if err != nil {
 		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, err)
 		return domain.AnimeProcessResult{}, err
-	}
-	if res.State == domain.AnimeProcessStateRemuxStageReset {
-		conflictErr := fmt.Errorf("%w: remux finalization stage appeared and was reset for %s", domain.ErrHistoryRemuxStageConflict, trimmedHash)
-		s.logApplyFailed(ctx, domain.CategoryAnime, trimmedHash, false, conflictErr)
-		return domain.AnimeProcessResult{}, conflictErr
 	}
 
 	s.logApplyCompleted(ctx, domain.CategoryAnime, trimmedHash, len(res.Operations))
@@ -321,40 +280,30 @@ func validateSeriesPlan(plan *domain.SeriesRenamePlan) error {
 	return nil
 }
 
-func (s *Service) loadAndVerifyRetryPlan(ctx context.Context, hash string) (domain.AnimeEnrichmentPlan, error) {
-	if s.history == nil {
-		return domain.AnimeEnrichmentPlan{}, errors.New("history store is required")
-	}
-
-	anime, err := s.history.GetAnimeByHash(ctx, hash)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, domain.ErrAnimeProcNoRetryPlan) {
-			return domain.AnimeEnrichmentPlan{}, domain.ErrAnimeProcNoRetryPlan
-		}
-		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("load anime retry plan: %w", err)
-	}
+func (s *Service) verifyRetryAnimePlan(ctx context.Context, hash string, anime *domain.Anime) error {
 	if anime == nil || strings.TrimSpace(anime.PlanJSON) == "" {
-		return domain.AnimeEnrichmentPlan{}, domain.ErrAnimeProcNoRetryPlan
+		return domain.ErrAnimeProcNoRetryPlan
 	}
 	if anime.Strategy != "" && anime.Strategy != string(domain.StrategyRemux) {
-		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("%w: saved strategy %q is not remux", domain.ErrAnimeProcNoRetryPlan, anime.Strategy)
+		return fmt.Errorf("%w: saved strategy %q is not remux", domain.ErrAnimeProcNoRetryPlan, anime.Strategy)
 	}
 
 	storedDigest := strings.TrimSpace(anime.PlanDigest)
 	actualDigest := domain.ComputePlanDigest([]byte(anime.PlanJSON))
 	if storedDigest == "" || actualDigest == "" || storedDigest != actualDigest {
-		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("%w: saved plan checksum mismatch", domain.ErrApplyPlanCorrupted)
+		return fmt.Errorf("%w: saved plan checksum mismatch", domain.ErrApplyPlanCorrupted)
 	}
 
 	var plan domain.AnimeEnrichmentPlan
 	if unmarshalErr := json.Unmarshal([]byte(anime.PlanJSON), &plan); unmarshalErr != nil {
-		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("%w: decode saved plan: %w", domain.ErrApplyPlanCorrupted, unmarshalErr)
+		return fmt.Errorf("%w: decode saved plan: %w", domain.ErrApplyPlanCorrupted, unmarshalErr)
 	}
 	if planHash := strings.TrimSpace(plan.TorrentHash); planHash != "" && planHash != hash {
-		return domain.AnimeEnrichmentPlan{}, fmt.Errorf("%w: saved plan torrent hash %q does not match %q", domain.ErrApplyPlanCorrupted, planHash, hash)
+		return fmt.Errorf("%w: saved plan torrent hash %q does not match %q", domain.ErrApplyPlanCorrupted, planHash, hash)
 	}
 
-	return plan, nil
+	_, err := s.verifyTorrentSnapshot(ctx, hash, &plan.Snapshot)
+	return err
 }
 
 func (s *Service) verifyTorrentSnapshot(ctx context.Context, hash string, snap *domain.InputSnapshot) (TorrentDownload, error) {

@@ -37,14 +37,21 @@ type TorrentClient interface {
 type HistoryStore interface {
 	SaveCompletedKino(ctx context.Context, row *domain.Kino, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
 	SaveCompletedSerial(ctx context.Context, row *domain.Serial, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
-	GetAnimeByHash(ctx context.Context, hash string) (*domain.Anime, error)
-	GetRemuxFinalization(ctx context.Context, hash string) (*domain.RemuxCompletion, error)
 }
 
-// AnimeProcessor определяет минимальный потребительский интерфейс делегирования сценариев обработки аниме.
+// AnimeProcessor определяет минимальный потребительский интерфейс делегирования сценариев обработки аниме
+// с выполнением проверок снимка и плана внутри блокировки мутаций загрузки.
 type AnimeProcessor interface {
-	ProcessAnime(ctx context.Context, req domain.AnimeProcessRequest) (domain.AnimeProcessResult, error)
-	RetryAnimeRemux(ctx context.Context, hash string) (domain.AnimeProcessResult, error)
+	ProcessAnimeWithVerifier(
+		ctx context.Context,
+		req domain.AnimeProcessRequest,
+		verify func(ctx context.Context) error,
+	) (domain.AnimeProcessResult, error)
+	RetryAnimeRemuxWithVerifier(
+		ctx context.Context,
+		hash string,
+		verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+	) (domain.AnimeProcessResult, error)
 }
 
 // MutationGuard задаёт потребительский интерфейс взаимного исключения мутаций одной загрузки внутри процесса.

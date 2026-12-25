@@ -190,6 +190,8 @@ func (f *fakeHistoryStore) GetRemuxFinalization(_ context.Context, _ string) (*d
 }
 
 type fakeAnimeProcessor struct {
+	history *fakeHistoryStore
+
 	processResult domain.AnimeProcessResult
 	processErr    error
 	retryResult   domain.AnimeProcessResult
@@ -202,7 +204,16 @@ type fakeAnimeProcessor struct {
 }
 
 //nolint:gocritic // hugeParam: тестовый двойник реализует контракт AnimeProcessor
-func (f *fakeAnimeProcessor) ProcessAnime(_ context.Context, req domain.AnimeProcessRequest) (domain.AnimeProcessResult, error) {
+func (f *fakeAnimeProcessor) ProcessAnimeWithVerifier(
+	ctx context.Context,
+	req domain.AnimeProcessRequest,
+	verify func(ctx context.Context) error,
+) (domain.AnimeProcessResult, error) {
+	if verify != nil {
+		if err := verify(ctx); err != nil {
+			return domain.AnimeProcessResult{}, err
+		}
+	}
 	f.processCalls++
 	f.lastProcess = req
 	if f.processErr != nil {
@@ -211,7 +222,44 @@ func (f *fakeAnimeProcessor) ProcessAnime(_ context.Context, req domain.AnimePro
 	return f.processResult, nil
 }
 
-func (f *fakeAnimeProcessor) RetryAnimeRemux(_ context.Context, hash string) (domain.AnimeProcessResult, error) {
+func (f *fakeAnimeProcessor) RetryAnimeRemuxWithVerifier(
+	ctx context.Context,
+	hash string,
+	verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+) (domain.AnimeProcessResult, error) {
+	if f.history != nil {
+		staged, err := f.history.GetRemuxFinalization(ctx, hash)
+		if err != nil {
+			return domain.AnimeProcessResult{}, err
+		}
+		if staged != nil {
+			f.retryCalls++
+			f.lastRetry = hash
+			if f.retryErr != nil {
+				return domain.AnimeProcessResult{}, f.retryErr
+			}
+			if f.retryResult.State != domain.AnimeProcessStateRemuxStageReset {
+				return f.retryResult, nil
+			}
+		}
+
+		anime, err := f.history.GetAnimeByHash(ctx, hash)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, domain.ErrAnimeProcNoRetryPlan) {
+				return domain.AnimeProcessResult{}, domain.ErrAnimeProcNoRetryPlan
+			}
+			return domain.AnimeProcessResult{}, err
+		}
+		if verifyPlan != nil {
+			if verifyErr := verifyPlan(ctx, anime); verifyErr != nil {
+				return domain.AnimeProcessResult{}, verifyErr
+			}
+		}
+	} else if verifyPlan != nil {
+		if verifyErr := verifyPlan(ctx, nil); verifyErr != nil {
+			return domain.AnimeProcessResult{}, verifyErr
+		}
+	}
 	f.retryCalls++
 	f.lastRetry = hash
 	if f.retryErr != nil {
@@ -690,35 +738,36 @@ func TestRetryAnimeRemux_IntegrityAndSnapshotCheck(t *testing.T) {
 	})
 
 	t.Run("returns no retry plan when record missing or PlanJSON empty or non-remux", func(t *testing.T) {
-		ap := &fakeAnimeProcessor{}
-
-		svcNoRows := applyprocessing.NewService(&fakeTorrentClient{}, &fakeHistoryStore{animeErr: sql.ErrNoRows}, ap, applyprocessing.Options{}, nil)
+		hsNoRows := &fakeHistoryStore{animeErr: sql.ErrNoRows}
+		svcNoRows := applyprocessing.NewService(&fakeTorrentClient{}, hsNoRows, &fakeAnimeProcessor{history: hsNoRows}, applyprocessing.Options{}, nil)
 		_, retryErr := svcNoRows.RetryAnimeRemux(ctx, hash)
 		require.ErrorIs(t, retryErr, domain.ErrAnimeProcNoRetryPlan)
 
-		svcEmptyPlan := applyprocessing.NewService(&fakeTorrentClient{}, &fakeHistoryStore{
+		hsEmptyPlan := &fakeHistoryStore{
 			animeRecord: &domain.Anime{TorrentHash: hash, Strategy: string(domain.StrategyRemux), PlanJSON: "  "},
-		}, ap, applyprocessing.Options{}, nil)
+		}
+		svcEmptyPlan := applyprocessing.NewService(&fakeTorrentClient{}, hsEmptyPlan, &fakeAnimeProcessor{history: hsEmptyPlan}, applyprocessing.Options{}, nil)
 		_, retryErr = svcEmptyPlan.RetryAnimeRemux(ctx, hash)
 		require.ErrorIs(t, retryErr, domain.ErrAnimeProcNoRetryPlan)
 
-		svcFlat := applyprocessing.NewService(&fakeTorrentClient{}, &fakeHistoryStore{
+		hsFlat := &fakeHistoryStore{
 			animeRecord: &domain.Anime{
 				TorrentHash: hash,
 				Strategy:    string(domain.StrategyFlatRename),
 				PlanJSON:    string(validPlanBytes),
 				PlanDigest:  validDigest,
 			},
-		}, ap, applyprocessing.Options{}, nil)
+		}
+		apFlat := &fakeAnimeProcessor{history: hsFlat}
+		svcFlat := applyprocessing.NewService(&fakeTorrentClient{}, hsFlat, apFlat, applyprocessing.Options{}, nil)
 		_, retryErr = svcFlat.RetryAnimeRemux(ctx, hash)
 		require.ErrorIs(t, retryErr, domain.ErrAnimeProcNoRetryPlan)
 
-		require.Zero(t, ap.retryCalls)
+		require.Zero(t, apFlat.retryCalls)
 	})
 
 	t.Run("blocks on corrupted or missing plan digest and malformed JSON", func(t *testing.T) {
 		tc := &fakeTorrentClient{}
-		ap := &fakeAnimeProcessor{}
 
 		cases := []struct {
 			name   string
@@ -769,33 +818,35 @@ func TestRetryAnimeRemux_IntegrityAndSnapshotCheck(t *testing.T) {
 
 		for _, tcCase := range cases {
 			t.Run(tcCase.name, func(t *testing.T) {
-				svc := applyprocessing.NewService(tc, &fakeHistoryStore{animeRecord: tcCase.record}, ap, applyprocessing.Options{}, nil)
+				hsCase := &fakeHistoryStore{animeRecord: tcCase.record}
+				apCase := &fakeAnimeProcessor{history: hsCase}
+				svc := applyprocessing.NewService(tc, hsCase, apCase, applyprocessing.Options{}, nil)
 				_, retryErr := svc.RetryAnimeRemux(ctx, hash)
 				require.ErrorIs(t, retryErr, domain.ErrApplyPlanCorrupted)
 				require.Zero(t, tc.getDownloadCalls)
-				require.Zero(t, ap.retryCalls)
+				require.Zero(t, apCase.retryCalls)
 			})
 		}
 	})
 
 	t.Run("blocks when saved plan snapshot is invalid or torrent files changed", func(t *testing.T) {
-		ap := &fakeAnimeProcessor{}
-
 		noSnapPlan := validPlan
 		noSnapPlan.Snapshot = domain.InputSnapshot{}
 		noSnapBytes, marshalErr := json.Marshal(noSnapPlan)
 		require.NoError(t, marshalErr)
-		svcNoSnap := applyprocessing.NewService(&fakeTorrentClient{}, &fakeHistoryStore{
+		hsNoSnap := &fakeHistoryStore{
 			animeRecord: &domain.Anime{
 				TorrentHash: hash,
 				Strategy:    string(domain.StrategyRemux),
 				PlanJSON:    string(noSnapBytes),
 				PlanDigest:  domain.ComputePlanDigest(noSnapBytes),
 			},
-		}, ap, applyprocessing.Options{}, nil)
+		}
+		apNoSnap := &fakeAnimeProcessor{history: hsNoSnap}
+		svcNoSnap := applyprocessing.NewService(&fakeTorrentClient{}, hsNoSnap, apNoSnap, applyprocessing.Options{}, nil)
 		_, retryErr := svcNoSnap.RetryAnimeRemux(ctx, hash)
 		require.ErrorIs(t, retryErr, domain.ErrApplyInvalidSnapshot)
-		require.Zero(t, ap.retryCalls)
+		require.Zero(t, apNoSnap.retryCalls)
 
 		hsValid := &fakeHistoryStore{
 			animeRecord: &domain.Anime{
@@ -805,6 +856,7 @@ func TestRetryAnimeRemux_IntegrityAndSnapshotCheck(t *testing.T) {
 				PlanDigest:  validDigest,
 			},
 		}
+		ap := &fakeAnimeProcessor{history: hsValid}
 
 		tcMismatch := &fakeTorrentClient{
 			download: applyprocessing.TorrentDownload{Hash: hash, SavePath: "/downloads"},
@@ -851,7 +903,7 @@ func TestRetryAnimeRemux_IntegrityAndSnapshotCheck(t *testing.T) {
 			ReusedEpisodesCount: 1,
 			BuildEpisodesCount:  0,
 		}
-		ap := &fakeAnimeProcessor{retryResult: wantRes}
+		ap := &fakeAnimeProcessor{history: hs, retryResult: wantRes}
 		svc := applyprocessing.NewService(tc, hs, ap, applyprocessing.Options{}, nil)
 
 		res, retryErr := svc.RetryAnimeRemux(ctx, " "+hash+" ")

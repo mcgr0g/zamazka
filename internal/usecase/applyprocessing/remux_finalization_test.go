@@ -11,29 +11,47 @@ import (
 	"zamazka/internal/usecase/applyprocessing"
 )
 
-type sequenceAnimeProcessor struct {
-	results []domain.AnimeProcessResult
-	errs    []error
-	calls   int
+type singleCallStagedAnimeProcessor struct {
+	history     *fakeHistoryStore
+	stagedState domain.AnimeProcessState
+	retryResult domain.AnimeProcessResult
+	calls       int
+	rebuilt     bool
 }
 
 //nolint:gocritic // hugeParam: контракт AnimeProcessor принимает AnimeProcessRequest по значению
-func (*sequenceAnimeProcessor) ProcessAnime(_ context.Context, _ domain.AnimeProcessRequest) (domain.AnimeProcessResult, error) {
+func (*singleCallStagedAnimeProcessor) ProcessAnimeWithVerifier(
+	_ context.Context,
+	_ domain.AnimeProcessRequest,
+	_ func(ctx context.Context) error,
+) (domain.AnimeProcessResult, error) {
 	return domain.AnimeProcessResult{}, nil
 }
 
-func (s *sequenceAnimeProcessor) RetryAnimeRemux(_ context.Context, _ string) (domain.AnimeProcessResult, error) {
-	idx := s.calls
+func (s *singleCallStagedAnimeProcessor) RetryAnimeRemuxWithVerifier(
+	ctx context.Context,
+	hash string,
+	verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+) (domain.AnimeProcessResult, error) {
 	s.calls++
-	var res domain.AnimeProcessResult
-	var err error
-	if idx < len(s.results) {
-		res = s.results[idx]
+	staged, err := s.history.GetRemuxFinalization(ctx, hash)
+	if err != nil {
+		return domain.AnimeProcessResult{}, err
 	}
-	if idx < len(s.errs) {
-		err = s.errs[idx]
+	if staged != nil && s.stagedState != domain.AnimeProcessStateRemuxStageReset {
+		return s.retryResult, nil
 	}
-	return res, err
+	anime, err := s.history.GetAnimeByHash(ctx, hash)
+	if err != nil {
+		return domain.AnimeProcessResult{}, err
+	}
+	if verifyPlan != nil {
+		if verifyErr := verifyPlan(ctx, anime); verifyErr != nil {
+			return domain.AnimeProcessResult{}, verifyErr
+		}
+	}
+	s.rebuilt = true
+	return s.retryResult, nil
 }
 
 func TestRetryAnimeRemux_StagedFinalizationGateway(t *testing.T) {
@@ -57,7 +75,7 @@ func TestRetryAnimeRemux_StagedFinalizationGateway(t *testing.T) {
 			State:       domain.AnimeProcessStateCompleted,
 			HistoryID:   "hist-1",
 		}
-		ap := &fakeAnimeProcessor{retryResult: want}
+		ap := &fakeAnimeProcessor{history: hs, retryResult: want}
 		svc := applyprocessing.NewService(tc, hs, ap, applyprocessing.Options{}, nil)
 
 		res, retryErr := svc.RetryAnimeRemux(ctx, hash)
@@ -70,7 +88,7 @@ func TestRetryAnimeRemux_StagedFinalizationGateway(t *testing.T) {
 		require.Equal(t, 1, ap.retryCalls)
 	})
 
-	t.Run("verifies PlanDigest and InputSnapshot after typed reset before calling rebuild", func(t *testing.T) {
+	t.Run("verifies PlanDigest and InputSnapshot after typed reset in single processor call", func(t *testing.T) {
 		tc := &fakeTorrentClient{
 			download: applyprocessing.TorrentDownload{Hash: hash, SavePath: "/downloads"},
 			files: []applyprocessing.TorrentFile{
@@ -92,18 +110,19 @@ func TestRetryAnimeRemux_StagedFinalizationGateway(t *testing.T) {
 			Strategy:    domain.StrategyRemux,
 			State:       domain.AnimeProcessStateStarted,
 		}
-		ap := &sequenceAnimeProcessor{
-			results: []domain.AnimeProcessResult{
-				{TorrentHash: hash, Strategy: domain.StrategyRemux, State: domain.AnimeProcessStateRemuxStageReset},
-				wantStarted,
-			},
+		ap := &singleCallStagedAnimeProcessor{
+			history:     hs,
+			stagedState: domain.AnimeProcessStateRemuxStageReset,
+			retryResult: wantStarted,
 		}
 		svc := applyprocessing.NewService(tc, hs, ap, applyprocessing.Options{}, nil)
 
 		res, retryErr := svc.RetryAnimeRemux(ctx, hash)
 		require.NoError(t, retryErr)
 		require.Equal(t, wantStarted, res)
-		require.Equal(t, 2, ap.calls)
+		require.Equal(t, 1, ap.calls)
+		require.True(t, ap.rebuilt)
+		require.Equal(t, 1, hs.getStageCalls)
 		require.Equal(t, 1, hs.getAnimeCalls)
 		require.Equal(t, 1, tc.getDownloadCalls)
 		require.Equal(t, 1, tc.getFilesCalls)
@@ -123,45 +142,23 @@ func TestRetryAnimeRemux_StagedFinalizationGateway(t *testing.T) {
 				PlanDigest:  validDigest,
 			},
 		}
-		ap := &sequenceAnimeProcessor{
-			results: []domain.AnimeProcessResult{
-				{TorrentHash: hash, Strategy: domain.StrategyRemux, State: domain.AnimeProcessStateRemuxStageReset},
-			},
+		ap := &singleCallStagedAnimeProcessor{
+			history:     hs,
+			stagedState: domain.AnimeProcessStateRemuxStageReset,
 		}
 		svc := applyprocessing.NewService(tc, hs, ap, applyprocessing.Options{}, nil)
 
 		_, retryErr := svc.RetryAnimeRemux(ctx, hash)
 		require.ErrorIs(t, retryErr, domain.ErrApplySnapshotMismatch)
 		require.Equal(t, 1, ap.calls)
+		require.False(t, ap.rebuilt)
 	})
 
-	t.Run("returns conflict if concurrent stage appeared and reset on second call", func(t *testing.T) {
-		files := make([]applyprocessing.TorrentFile, 0, len(snap.Files))
-		for i := range snap.Files {
-			files = append(files, applyprocessing.TorrentFile{Name: snap.Files[i].Path, Size: snap.Files[i].Size})
-		}
-		tc := &fakeTorrentClient{
-			download: applyprocessing.TorrentDownload{Hash: hash, SavePath: "/downloads"},
-			files:    files,
-		}
-		hs := &fakeHistoryStore{
-			animeRecord: &domain.Anime{
-				TorrentHash: hash,
-				Strategy:    string(domain.StrategyRemux),
-				PlanJSON:    string(validPlanBytes),
-				PlanDigest:  validDigest,
-			},
-		}
-		ap := &sequenceAnimeProcessor{
-			results: []domain.AnimeProcessResult{
-				{TorrentHash: hash, Strategy: domain.StrategyRemux, State: domain.AnimeProcessStateRemuxStageReset},
-			},
-		}
-		svc := applyprocessing.NewService(tc, hs, ap, applyprocessing.Options{}, nil)
-
+	t.Run("requires anime processor when retrying without history reads outside lock", func(t *testing.T) {
+		svc := applyprocessing.NewService(&fakeTorrentClient{}, &fakeHistoryStore{}, nil, applyprocessing.Options{}, nil)
 		_, retryErr := svc.RetryAnimeRemux(ctx, hash)
-		require.ErrorIs(t, retryErr, domain.ErrHistoryRemuxStageConflict)
-		require.Equal(t, 1, ap.calls)
+		require.Error(t, retryErr)
+		require.Contains(t, retryErr.Error(), "anime processor is required")
 	})
 }
 
