@@ -511,7 +511,11 @@ func TestRemuxPlanEpisode_FailureAndCancelCleanUpTmp(t *testing.T) {
 		}, 5*time.Second, 20*time.Millisecond)
 
 		cancel()
-		<-done
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("remux goroutine did not finish after cancel")
+		}
 
 		require.Error(t, remuxErr)
 		require.ErrorIs(t, remuxErr, context.Canceled)

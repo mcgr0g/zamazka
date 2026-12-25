@@ -2082,7 +2082,11 @@ func TestService_ProcessAnime_RemuxBackgroundLifecycleAndTagging(t *testing.T) {
 	require.NotEmpty(t, saved[0].PlanDigest)
 
 	// Ждём входа воркера в сборку первого эпизода и проверяем блокировку дублирующего запуска.
-	<-startedCh
+	select {
+	case <-startedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("remux worker did not start before timeout")
+	}
 	_, dupErr := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
 	require.ErrorIs(t, dupErr, domain.ErrAnimeProcAlreadyActive)
 
@@ -2268,7 +2272,11 @@ func TestService_ProcessAnime_RemuxFailureAndCancellation(t *testing.T) {
 		_, err := svc.ProcessAnime(context.Background(), domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
 		require.NoError(t, err)
 
-		<-inRemuxCh
+		select {
+		case <-inRemuxCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("remux did not enter before timeout")
+		}
 		bgCancel()
 		svc.Wait()
 
@@ -2909,7 +2917,11 @@ func TestService_RetryAnimeRemux(t *testing.T) {
 
 		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
 		require.NoError(t, err)
-		<-startedCh
+		select {
+		case <-startedCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("remux worker did not start before timeout")
+		}
 
 		_, retryErr := svc.RetryAnimeRemux(ctx, "h-frieren")
 		require.ErrorIs(t, retryErr, domain.ErrAnimeProcAlreadyActive)
@@ -3328,10 +3340,14 @@ func TestService_ProcessAnime_RemuxSharedSeasonProtectionAndAssetReuse(t *testin
 		started := make(chan struct{})
 		release := make(chan struct{})
 		runner1 := &fakeRemuxRunner{
-			remuxFn: func(_ context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+			remuxFn: func(runCtx context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
 				if in.TargetName == "Frieren - S01E00.mkv" {
 					close(started)
-					<-release
+					select {
+					case <-release:
+					case <-runCtx.Done():
+						return RemuxEpisodeOutput{}, runCtx.Err()
+					}
 				}
 				finalPath := filepath.Join(in.TargetDir, in.TargetName)
 				writeTestFile(t, finalPath, 1024)
@@ -3352,7 +3368,11 @@ func TestService_ProcessAnime_RemuxSharedSeasonProtectionAndAssetReuse(t *testin
 
 		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan1, Strategy: domain.StrategyRemux})
 		require.NoError(t, err)
-		<-started
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first remux worker did not start before timeout")
+		}
 
 		_, err = svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan2, Strategy: domain.StrategyRemux})
 		require.ErrorIs(t, err, domain.ErrAnimeProcTargetPathConflict)

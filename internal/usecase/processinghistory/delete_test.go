@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -622,7 +623,11 @@ func TestExecuteRechecksRevisionUnderLock(t *testing.T) {
 				errCh <- execErr
 			}()
 
-			<-firstReadDone
+			select {
+			case <-firstReadDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("first repository read did not complete before timeout")
+			}
 			// Меняем ревизию пока первая горутина ждёт блокировку.
 			base.repo.mu.Lock()
 			agg := base.repo.completed[remuxKeyStr]

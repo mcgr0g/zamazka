@@ -427,6 +427,17 @@ func (f failingAcceptListener) Accept() (net.Conn, error) { return nil, f.err }
 func (failingAcceptListener) Close() error                { return nil }
 func (f failingAcceptListener) Addr() net.Addr            { return f.addr }
 
+func waitForEntered(t *testing.T, entered <-chan struct{}, earlyErr <-chan error) {
+	t.Helper()
+	select {
+	case <-entered:
+	case err := <-earlyErr:
+		t.Fatalf("client finished before handler entered: err=%v", err)
+	case <-time.After(testReadyTimeout):
+		t.Fatal("handler was not entered before timeout")
+	}
+}
+
 func TestServeWebServerGracefulShutdownAndTimeoutForceClose(t *testing.T) {
 	t.Run("finishes active request within shutdown timeout", func(t *testing.T) {
 		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -434,9 +445,13 @@ func TestServeWebServerGracefulShutdownAndTimeoutForceClose(t *testing.T) {
 
 		entered := make(chan struct{})
 		release := make(chan struct{})
-		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			close(entered)
-			<-release
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
 			_, _ = io.WriteString(w, "graceful-ok")
 		})
 
@@ -457,14 +472,17 @@ func TestServeWebServerGracefulShutdownAndTimeoutForceClose(t *testing.T) {
 			err    error
 		}
 		clientDone := make(chan clientResult, 1)
+		clientEarlyErr := make(chan error, 1)
 		go func() {
 			req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+ln.Addr().String()+"/", http.NoBody)
 			if reqErr != nil {
+				clientEarlyErr <- reqErr
 				clientDone <- clientResult{err: reqErr}
 				return
 			}
 			resp, doErr := (&http.Client{Timeout: testReadyTimeout}).Do(req)
 			if doErr != nil {
+				clientEarlyErr <- doErr
 				clientDone <- clientResult{err: doErr}
 				return
 			}
@@ -473,7 +491,7 @@ func TestServeWebServerGracefulShutdownAndTimeoutForceClose(t *testing.T) {
 			clientDone <- clientResult{status: resp.StatusCode, body: string(raw), err: readErr}
 		}()
 
-		<-entered
+		waitForEntered(t, entered, clientEarlyErr)
 		cancel()
 
 		require.Eventually(t, func() bool {
@@ -498,9 +516,13 @@ func TestServeWebServerGracefulShutdownAndTimeoutForceClose(t *testing.T) {
 		release := make(chan struct{})
 		t.Cleanup(func() { close(release) })
 
-		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			close(entered)
-			<-release
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
 			_, _ = io.WriteString(w, "late")
 		})
 
@@ -531,7 +553,7 @@ func TestServeWebServerGracefulShutdownAndTimeoutForceClose(t *testing.T) {
 			clientErrCh <- nil
 		}()
 
-		<-entered
+		waitForEntered(t, entered, clientErrCh)
 		cancel()
 
 		select {

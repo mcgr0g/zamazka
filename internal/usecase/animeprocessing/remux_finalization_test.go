@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -582,9 +583,13 @@ func TestService_MutationGuardLifecycle(t *testing.T) {
 		releaseJob := make(chan struct{})
 		var startOnce sync.Once
 		runner := &fakeRemuxRunner{
-			remuxFn: func(_ context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+			remuxFn: func(runCtx context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
 				startOnce.Do(func() { close(started) })
-				<-releaseJob
+				select {
+				case <-releaseJob:
+				case <-runCtx.Done():
+					return RemuxEpisodeOutput{}, runCtx.Err()
+				}
 				finalPath := filepath.Join(in.TargetDir, in.TargetName)
 				writeTestFile(t, finalPath, 1024)
 				return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 1024}, nil
@@ -607,7 +612,11 @@ func TestService_MutationGuardLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, domain.AnimeProcessStateStarted, res.State)
 
-		<-started
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("remux job did not start before timeout")
+		}
 		require.True(t, guard.isLocked("h-frieren"))
 
 		close(releaseJob)
