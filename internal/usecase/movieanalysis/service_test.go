@@ -200,6 +200,23 @@ func TestService_AnalyzeMovie_ThreeStatesAndReadOnly(t *testing.T) {
 		require.NotNil(t, res.Plan)
 	})
 
+	t.Run("equal-sized competing videos pick lexicographically first path", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-tie", Name: "Blade.Runner", Category: "radarr"},
+			files: []TorrentFile{
+				{Name: "Blade.Runner.1982.Theatrical.BDRip.mkv", Size: 3000},
+				{Name: "Blade.Runner.1982.Final.BDRip.mkv", Size: 3000},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "h-tie"})
+		require.NoError(t, err)
+		require.Equal(t, "Blade.Runner.1982.Final.BDRip.mkv", res.SelectedMainFile)
+	})
+
 	t.Run("collision with existing file blocks plan generation", func(t *testing.T) {
 		t.Parallel()
 

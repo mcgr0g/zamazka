@@ -150,6 +150,20 @@ func TestMovieParser_ParseMovieWithStrategies_PriorityAndMultiFile(t *testing.T)
 		require.Equal(t, "Matrix", outOK.MatchedVideos[0].Title)
 		require.Equal(t, "1999", outOK.MatchedVideos[0].Year)
 	})
+
+	t.Run("dot version pattern without trailing dot matches base name without ext", func(t *testing.T) {
+		t.Parallel()
+
+		dotParser := NewMovieParser(
+			[]ParseStrategy{{Name: "Dot", FilePattern: "%t.%y.%v"}},
+			MediaExtensions{Video: []string{".mkv"}},
+		)
+		out := dotParser.ParseMovieWithStrategies([]string{"Matrix.1999.DirectorsCut.mkv"})
+		require.Len(t, out.MatchedVideos, 1)
+		require.Equal(t, "Matrix", out.MatchedVideos[0].Title)
+		require.Equal(t, "1999", out.MatchedVideos[0].Year)
+		require.Equal(t, "DirectorsCut", out.MatchedVideos[0].Version)
+	})
 }
 
 func TestMovieParser_ParseMovieWithPattern_AndDefaults(t *testing.T) {

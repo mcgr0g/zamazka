@@ -289,7 +289,7 @@ func resolveSelectedMain(req *domain.MovieAnalysisRequest, matched []mediaparse.
 	bestPath := matched[0].Path
 	bestSize := sizeByPath[bestPath]
 	for _, m := range matched[1:] {
-		if sz := sizeByPath[m.Path]; sz > bestSize {
+		if sz := sizeByPath[m.Path]; sz > bestSize || (sz == bestSize && m.Path < bestPath) {
 			bestSize = sz
 			bestPath = m.Path
 		}
