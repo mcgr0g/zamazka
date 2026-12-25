@@ -9,6 +9,9 @@ var (
 	// ErrQBittorrentAuth означает отказ авторизации или истёкшую сессию qBittorrent.
 	ErrQBittorrentAuth = errors.New("qbittorrent authentication required")
 
+	// ErrQBittorrentRejected означает отказ сервера qBittorrent (HTTP 4xx/5xx) без потери связи.
+	ErrQBittorrentRejected = errors.New("qbittorrent rejected request")
+
 	// ErrCategoryNotConfigured означает, что для выбранного типа контента не задана категория анализа.
 	ErrCategoryNotConfigured = errors.New("download category is not configured")
 
@@ -23,6 +26,12 @@ var (
 
 	// ErrDeleteFailed означает ошибку API qBittorrent при удалении загрузки.
 	ErrDeleteFailed = errors.New("failed to delete download")
+
+	// ErrDeleteOutcomeUnknown означает таймаут при удалении загрузки: сервер мог уже удалить торрент и файлы.
+	ErrDeleteOutcomeUnknown = errors.New("delete outcome unknown due to timeout")
+
+	// ErrHistoryCleanupFailed означает, что торрент в qBittorrent уже удалён, но очистка записи попытки в БД завершилась ошибкой.
+	ErrHistoryCleanupFailed = errors.New("failed to clean pending history after torrent delete")
 
 	// ErrExternalCleanupBlocked означает, что предварительная проверка внешних артефактов
 	// выявила отказ доступа, символическую ссылку или выход за корень до удаления торрента.

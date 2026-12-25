@@ -154,6 +154,67 @@ func TestService_AnalyzeMovie_ThreeStatesAndReadOnly(t *testing.T) {
 		require.Equal(t, "Dune (2021).mkv", res.Plan.Changes[0].TargetPath)
 	})
 
+	t.Run("collision with existing file blocks plan generation", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-col", Name: "Movie", Category: "radarr"},
+			files: []TorrentFile{
+				{Name: "Movie.2021.mkv", Size: 4000},
+				{Name: "Movie (2021).mkv", Size: 2000},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{
+			TorrentHash:      "h-col",
+			ManualSubmitted:  true,
+			Pattern:          "%t.%y",
+			Title:            "Movie",
+			Year:             "2021",
+			SelectedMainFile: "Movie.2021.mkv",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.MovieAnalysisStateConflicts, res.State)
+		require.Nil(t, res.Plan)
+		require.Contains(t, res.PlanUnavailableReason, "конфликтует")
+		require.NotEmpty(t, res.Conflicts)
+	})
+
+	t.Run("invalid year and symbol-only title report conflicts without plan", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-val", Name: "Movie", Category: "radarr"},
+			files:    []TorrentFile{{Name: "Movie (2021).mkv", Size: 4000}},
+		}
+		svc := NewService(reader, testParser())
+
+		resBadYear, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{
+			TorrentHash:     "h-val",
+			ManualSubmitted: true,
+			Pattern:         "%t (%y)",
+			Title:           "Movie",
+			Year:            "abc",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.MovieAnalysisStateConflicts, resBadYear.State)
+		require.Nil(t, resBadYear.Plan)
+		require.NotEmpty(t, resBadYear.Conflicts)
+
+		resBadTitle, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{
+			TorrentHash:     "h-val",
+			ManualSubmitted: true,
+			Pattern:         "%t (%y)",
+			Title:           ":::",
+			Year:            "2021",
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.MovieAnalysisStateConflicts, resBadTitle.State)
+		require.Nil(t, resBadTitle.Plan)
+		require.NotEmpty(t, resBadTitle.Conflicts)
+	})
+
 	t.Run("conflicts when multiple recognized and unrecognized videos exist", func(t *testing.T) {
 		t.Parallel()
 

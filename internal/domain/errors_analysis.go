@@ -7,6 +7,8 @@ import "errors"
 var (
 	// ErrAnalysisQBittorrentUnavailable означает, что клиент qBittorrent недоступен или сессия недействительна.
 	ErrAnalysisQBittorrentUnavailable = errors.New("qbittorrent unavailable")
+	// ErrAnalysisQBittorrentRejected означает отказ сервера qBittorrent (HTTP 4xx/5xx) при чтении данных анализа.
+	ErrAnalysisQBittorrentRejected = errors.New("qbittorrent rejected request")
 	// ErrAnalysisDownloadNotFound означает, что загрузка с указанным хешем не найдена в qBittorrent.
 	ErrAnalysisDownloadNotFound = errors.New("download not found")
 	// ErrAnalysisEmptyPattern означает попытку ручного пересчёта с пустым паттерном имён файлов.

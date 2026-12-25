@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"zamazka/internal/domain"
 )
+
+const pendingHistoryCleanupTimeout = 5 * time.Second
 
 // Categories задаёт имена категорий qBittorrent для необработанных загрузок каждого типа контента.
 type Categories struct {
@@ -244,8 +247,10 @@ func (s *Service) Delete(ctx context.Context, contentType domain.DownloadCategor
 	}
 
 	if s.history != nil {
-		if err := s.history.DeletePendingByHash(ctx, contentType, item.Hash); err != nil {
-			return fmt.Errorf("delete pending history for %s: %w", item.Hash, err)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pendingHistoryCleanupTimeout)
+		defer cancel()
+		if err := s.history.DeletePendingByHash(cleanupCtx, contentType, item.Hash); err != nil {
+			return fmt.Errorf("%w: %w", ErrHistoryCleanupFailed, err)
 		}
 	}
 

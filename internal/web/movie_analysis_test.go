@@ -141,6 +141,7 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 		require.Contains(t, doc.Find(`[data-state="success"]`).Text(), "Dune (2021)")
 		require.Contains(t, doc.Text(), "Dune (2021).mkv")
 		require.Equal(t, "Dune (2021)/Dune (2021).mkv", doc.Find(`input[name="target_path"]`).AttrOr("value", ""))
+		require.Equal(t, "multipart/form-data", doc.Find(`form[action="/zamazka/analysis/apply"]`).AttrOr("enctype", ""))
 		require.Contains(t, doc.Text(), "readme.txt")
 		require.Contains(t, doc.Text(), "%t")
 		require.Equal(t, 1, doc.Find(`form[action="/zamazka/analysis/apply"] button[name="dry_run"][value="1"]`).Length())
@@ -374,9 +375,9 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 
 		formWithDir := url.Values{
 			"hash":        {"h1"},
-			"main_file":   {"Matrix (1999)/Matrix.1999.mkv"},
+			"main_file":   {" Matrix (1999)/Matrix.1999.mkv "},
 			"target_name": {"Матрица (1999).mkv"},
-			"target_path": {"Matrix (1999)/Матрица (1999).mkv"},
+			"target_path": {" Matrix (1999)/Матрица (1999).mkv "},
 			"dry_run":     {"0"},
 		}
 		reqDir := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(formWithDir.Encode()))
@@ -384,7 +385,8 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 		recDir := httptest.NewRecorder()
 		hWithApply.ServeHTTP(recDir, reqDir)
 		require.Equal(t, http.StatusAccepted, recDir.Code)
-		require.Equal(t, "Matrix (1999)/Матрица (1999).mkv", appliedPlan.Changes[0].TargetPath)
+		require.Equal(t, " Matrix (1999)/Matrix.1999.mkv ", appliedPlan.MainSourceFile)
+		require.Equal(t, " Matrix (1999)/Матрица (1999).mkv ", appliedPlan.Changes[0].TargetPath)
 
 		req3 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(formDry.Encode()))
 		req3.Header.Set("Content-Type", "application/x-www-form-urlencoded")

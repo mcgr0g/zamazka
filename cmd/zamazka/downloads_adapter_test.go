@@ -74,12 +74,14 @@ func TestQBDownloadsAdapterMapsErrors(t *testing.T) {
 			{name: "auth", in: &qbtypes.AuthError{Message: "expired"}, want: downloads.ErrQBittorrentAuth},
 			{name: "connection", in: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork}, want: downloads.ErrQBittorrentUnavailable},
 			{name: "deadline", in: context.DeadlineExceeded, want: downloads.ErrQBittorrentUnavailable},
-			{name: "other", in: errors.New("API error 500"), want: downloads.ErrQBittorrentUnavailable},
+			{name: "canceled", in: context.Canceled, want: downloads.ErrQBittorrentUnavailable},
+			{name: "other", in: errors.New("API error 500: secret body"), want: downloads.ErrQBittorrentRejected},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				adapter := newQBDownloadsAdapter(&stubQBClient{listErr: tc.in})
 				_, err := adapter.ListByCategory(t.Context(), "sonarr")
 				require.ErrorIs(t, err, tc.want)
+				require.NotContains(t, err.Error(), "secret body")
 			})
 		}
 	})
@@ -91,14 +93,17 @@ func TestQBDownloadsAdapterMapsErrors(t *testing.T) {
 			want error
 		}{
 			{name: "auth", in: &qbtypes.AuthError{Message: "expired"}, want: downloads.ErrQBittorrentAuth},
-			{name: "connection", in: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionTimeout}, want: downloads.ErrQBittorrentUnavailable},
-			{name: "deadline", in: context.DeadlineExceeded, want: downloads.ErrQBittorrentUnavailable},
-			{name: "api failure", in: errors.New("API error 500"), want: downloads.ErrDeleteFailed},
+			{name: "connection timeout", in: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionTimeout}, want: downloads.ErrDeleteOutcomeUnknown},
+			{name: "connection network", in: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork}, want: downloads.ErrQBittorrentUnavailable},
+			{name: "deadline", in: context.DeadlineExceeded, want: downloads.ErrDeleteOutcomeUnknown},
+			{name: "canceled", in: context.Canceled, want: downloads.ErrQBittorrentUnavailable},
+			{name: "api failure", in: errors.New("API error 500: secret body"), want: downloads.ErrDeleteFailed},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				adapter := newQBDownloadsAdapter(&stubQBClient{deleteErr: tc.in})
 				err := adapter.Delete(t.Context(), "h1", true)
 				require.ErrorIs(t, err, tc.want)
+				require.NotContains(t, err.Error(), "secret body")
 			})
 		}
 	})

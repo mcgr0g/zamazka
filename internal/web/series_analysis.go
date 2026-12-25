@@ -284,6 +284,9 @@ func (h *appHandler) renderSeriesAnalysisError(w http.ResponseWriter, r *http.Re
 		status = http.StatusNotFound
 		msg = "Выбранная загрузка больше не найдена в qBittorrent. Вернитесь к списку загрузок и обновите его."
 		canRetry = false
+	} else if errors.Is(err, domain.ErrAnalysisQBittorrentRejected) {
+		status = http.StatusBadGateway
+		msg = "qBittorrent отклонил запрос данных сериала. Проверьте настройки клиента и журнал приложения."
 	}
 
 	data := seriesAnalysisViewData{

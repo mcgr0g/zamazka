@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
@@ -70,18 +71,45 @@ func parseQBTags(raw string) []string {
 }
 
 func mapQBDownloadsError(err error, isDelete bool) error {
+	if err == nil {
+		return nil
+	}
+
+	safeErr := safeQBHistoryError{err: err}
+
 	var authErr *qbtypes.AuthError
 	if errors.As(err, &authErr) {
-		return fmt.Errorf("%w: %w", downloads.ErrQBittorrentAuth, err)
+		return fmt.Errorf("%w: %w", downloads.ErrQBittorrentAuth, safeErr)
 	}
 
 	var connErr *qbtypes.ConnectionError
-	if errors.As(err, &connErr) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %w", downloads.ErrQBittorrentUnavailable, err)
+	if errors.As(err, &connErr) {
+		if connErr.Kind == qbtypes.ConnectionTimeout && isDelete {
+			return fmt.Errorf("%w: %w", downloads.ErrDeleteOutcomeUnknown, safeErr)
+		}
+		return fmt.Errorf("%w: %w", downloads.ErrQBittorrentUnavailable, safeErr)
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) {
+		if isDelete {
+			return fmt.Errorf("%w: %w", downloads.ErrDeleteOutcomeUnknown, safeErr)
+		}
+		return fmt.Errorf("%w: %w", downloads.ErrQBittorrentUnavailable, safeErr)
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%w: %w", downloads.ErrQBittorrentUnavailable, safeErr)
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() && isDelete {
+			return fmt.Errorf("%w: %w", downloads.ErrDeleteOutcomeUnknown, safeErr)
+		}
+		return fmt.Errorf("%w: %w", downloads.ErrQBittorrentUnavailable, safeErr)
 	}
 
 	if isDelete {
-		return fmt.Errorf("%w: %w", downloads.ErrDeleteFailed, err)
+		return fmt.Errorf("%w: %w", downloads.ErrDeleteFailed, safeErr)
 	}
-	return fmt.Errorf("%w: %w", downloads.ErrQBittorrentUnavailable, err)
+	return fmt.Errorf("%w: %w", downloads.ErrQBittorrentRejected, safeErr)
 }

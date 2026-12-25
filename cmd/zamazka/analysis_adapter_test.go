@@ -118,6 +118,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 			{name: "auth error", err: &qbtypes.AuthError{Message: "forbidden"}},
 			{name: "connection error", err: &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork}},
 			{name: "deadline exceeded", err: context.DeadlineExceeded},
+			{name: "canceled", err: context.Canceled},
 		}
 
 		for _, tc := range cases {
@@ -173,6 +174,23 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 		_, err = movieAdapter.GetFiles(ctx, "missing")
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
+	})
+
+	t.Run("server rejection maps to ErrAnalysisQBittorrentRejected without raw body", func(t *testing.T) {
+		t.Parallel()
+
+		rawErr := errors.New("API error 500: secret internal body")
+		movieAdapter := newQBMovieAnalysisAdapter(&fakeQBAnalysisClient{
+			downloadsFn: func(context.Context, string) ([]qbtypes.Download, error) { return nil, rawErr },
+			filesErr:    rawErr,
+		}, "radarr")
+		_, err := movieAdapter.GetDownload(ctx, "h1")
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentRejected)
+		require.NotContains(t, err.Error(), "secret internal body")
+
+		_, err = movieAdapter.GetFiles(ctx, "h1")
+		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentRejected)
+		require.NotContains(t, err.Error(), "secret internal body")
 
 		seriesAdapter := newQBSeriesAnalysisAdapter(&fakeQBAnalysisClient{
 			downloads: []qbtypes.Download{{Hash: "other", Name: "Other", Category: "sonarr"}},

@@ -408,6 +408,10 @@ func (h *appHandler) renderAnimeAnalysisError(w http.ResponseWriter, r *http.Req
 		status = http.StatusServiceUnavailable
 		msg = "Не удалось подключиться к qBittorrent для анализа аниме. Проверьте доступность клиента и повторите попытку."
 		canRetry = true
+	case errors.Is(err, domain.ErrAnalysisQBittorrentRejected):
+		status = http.StatusBadGateway
+		msg = "qBittorrent отклонил запрос данных аниме. Проверьте настройки клиента и журнал приложения."
+		canRetry = true
 	default:
 		h.logger.Error("anime analysis failed", "hash", hash, "err", err)
 		status = http.StatusInternalServerError

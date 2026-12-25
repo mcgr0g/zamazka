@@ -136,9 +136,9 @@ func (h *appHandler) handleMovieSnapshotGet(w http.ResponseWriter, r *http.Reque
 
 func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request) {
 	hash := strings.TrimSpace(r.PostForm.Get("hash"))
-	mainFile := strings.TrimSpace(r.PostForm.Get("main_file"))
-	targetName := strings.TrimSpace(r.PostForm.Get("target_name"))
-	if hash == "" || mainFile == "" || targetName == "" {
+	mainFile := r.PostForm.Get("main_file")
+	targetName := r.PostForm.Get("target_name")
+	if hash == "" || strings.TrimSpace(mainFile) == "" || strings.TrimSpace(targetName) == "" {
 		h.renderMovieApplyBadRequest(w, r, hash, "Для подтверждения плана не хватает данных основного файла.")
 		return
 	}
@@ -155,8 +155,8 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	targetPath := strings.TrimSpace(r.PostForm.Get("target_path"))
-	if targetPath == "" {
+	targetPath := r.PostForm.Get("target_path")
+	if strings.TrimSpace(targetPath) == "" {
 		targetPath = targetName
 	}
 
@@ -243,6 +243,9 @@ func (h *appHandler) renderMovieAnalysisError(w http.ResponseWriter, r *http.Req
 		status = http.StatusNotFound
 		msg = "Выбранная загрузка больше не найдена в qBittorrent. Вернитесь к списку загрузок и обновите его."
 		canRetry = false
+	} else if errors.Is(err, domain.ErrAnalysisQBittorrentRejected) {
+		status = http.StatusBadGateway
+		msg = "qBittorrent отклонил запрос данных фильма. Проверьте настройки клиента и журнал приложения."
 	}
 
 	data := movieAnalysisViewData{
@@ -451,7 +454,7 @@ func buildMovieAnalysisRequestFromPost(r *http.Request, hash string) domain.Movi
 		return req
 	}
 
-	if mainFile := strings.TrimSpace(r.PostFormValue("main_file")); mainFile != "" {
+	if mainFile := r.PostFormValue("main_file"); strings.TrimSpace(mainFile) != "" {
 		req.SelectedMainFile = mainFile
 	}
 	return req

@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -617,4 +618,31 @@ func TestDownloadDeleteDisplaysExternalArtifactsAndErrors(t *testing.T) {
 	recFailed := doPostForm(t, handler, "/zamazka/downloads/delete", url.Values{"type": {"anime"}, "hash": {"a-fail"}})
 	require.Equal(t, http.StatusInternalServerError, recFailed.Code)
 	require.Contains(t, recFailed.Body.String(), "Торрент в qBittorrent и записи учёта сохранены")
+
+	stub.deleteFn = func(_ context.Context, _ domain.DownloadCategory, _ string) error {
+		return downloads.ErrDeleteOutcomeUnknown
+	}
+	recTimeout := doPostForm(t, handler, "/zamazka/downloads/delete", url.Values{"type": {"anime"}, "hash": {"a-fail"}})
+	require.Equal(t, http.StatusGatewayTimeout, recTimeout.Code)
+	require.Contains(t, recTimeout.Body.String(), "могла быть уже удалена")
+
+	stub.deleteFn = func(_ context.Context, _ domain.DownloadCategory, _ string) error {
+		return downloads.ErrHistoryCleanupFailed
+	}
+	recHistErr := doPostForm(t, handler, "/zamazka/downloads/delete", url.Values{"type": {"anime"}, "hash": {"a-fail"}})
+	require.Equal(t, http.StatusInternalServerError, recHistErr.Code)
+	require.Contains(t, recHistErr.Body.String(), "не удалось очистить локальную запись попытки")
+
+	stub.listFn = func(_ context.Context, _ domain.DownloadCategory) ([]downloads.Item, error) {
+		return nil, errors.New("sqlite busy")
+	}
+	recListDB := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=anime")
+	require.Equal(t, http.StatusInternalServerError, recListDB.Code)
+
+	stub.listFn = func(_ context.Context, _ domain.DownloadCategory) ([]downloads.Item, error) {
+		return nil, downloads.ErrQBittorrentRejected
+	}
+	recListRej := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=anime")
+	require.Equal(t, http.StatusOK, recListRej.Code)
+	require.Contains(t, recListRej.Body.String(), "отклонил запрос списка загрузок")
 }

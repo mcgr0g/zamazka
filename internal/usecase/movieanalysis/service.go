@@ -149,12 +149,20 @@ func (s *Service) AnalyzeMovie(ctx context.Context, req domain.MovieAnalysisRequ
 
 	result.Warnings, result.Conflicts = collectIssues(&outcome, title, year, selectedMain)
 
-	plan, unavailableReason := buildRenamePlan(dl.Hash, selectedMain, title, year, version, resolveProcessMode(req.ManualSubmitted), &outcome)
-	if plan != nil {
-		plan.Snapshot = s.buildInputSnapshot(dl.Hash, result.AllFiles)
-	}
+	snapshot := s.buildInputSnapshot(dl.Hash, result.AllFiles)
+	plan, unavailableReason := buildRenamePlan(
+		dl.Hash,
+		selectedMain,
+		title,
+		year,
+		version,
+		resolveProcessMode(req.ManualSubmitted),
+		&outcome,
+		&snapshot,
+	)
 	result.Plan = plan
 	result.PlanUnavailableReason = unavailableReason
+	appendUnavailableConflict(&result, plan, unavailableReason)
 
 	if isCleanSuccess(&outcome, title, year, selectedMain, plan) {
 		result.State = domain.MovieAnalysisStateSuccess
@@ -257,14 +265,14 @@ func pickSampleFile(videoFiles, allPaths []string, fallback string) string {
 }
 
 func resolveSelectedMain(req *domain.MovieAnalysisRequest, matched []mediaparse.MovieVideoMatch, sizeByPath map[string]int64) string {
-	requested := strings.TrimSpace(req.SelectedMainFile)
-	if requested == "" && len(req.SelectedMainFiles) == 1 {
-		requested = strings.TrimSpace(req.SelectedMainFiles[0])
+	requested := req.SelectedMainFile
+	if strings.TrimSpace(requested) == "" && len(req.SelectedMainFiles) == 1 {
+		requested = req.SelectedMainFiles[0]
 	}
-	if requested == skipAllSentinel {
+	if strings.TrimSpace(requested) == skipAllSentinel {
 		return skipAllSentinel
 	}
-	if requested != "" {
+	if strings.TrimSpace(requested) != "" {
 		for _, m := range matched {
 			if m.Path == requested {
 				return requested
@@ -368,13 +376,36 @@ func collectIssues(outcome *mediaparse.MovieParseOutcome, title, year, selectedM
 	if selectedMain == skipAllSentinel {
 		conflicts = append(conflicts, "Основной видеофайл не выбран — план переименования не может быть сформирован.")
 	}
-	if title == "" {
+	if strings.TrimSpace(title) == "" {
 		conflicts = append(conflicts, "Не удалось определить название фильма.")
+	} else if domain.SanitizePathComponent(title) == "" {
+		conflicts = append(conflicts, "Название фильма содержит только недопустимые для имени файла символы.")
 	}
 	if year == "" {
 		warnings = append(warnings, "Не удалось определить год выхода фильма.")
+	} else if !isValidMovieYear(year) {
+		conflicts = append(conflicts, "Год выхода фильма должен состоять ровно из 4 цифр.")
 	}
 	return warnings, conflicts
+}
+
+func isValidMovieYear(year string) bool {
+	const movieYearDigits = 4
+	if len(year) != movieYearDigits {
+		return false
+	}
+	for i := range len(year) {
+		if year[i] < '0' || year[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func appendUnavailableConflict(result *domain.MovieAnalysisResult, plan *domain.MovieRenamePlan, reason string) {
+	if plan == nil && reason != "" && len(result.Conflicts) == 0 {
+		result.Conflicts = append(result.Conflicts, reason)
+	}
 }
 
 func resolveProcessMode(manualSubmitted bool) domain.ProcessMode {
@@ -452,15 +483,25 @@ func buildRenamePlan(
 	hash, selectedMain, title, year, version string,
 	mode domain.ProcessMode,
 	outcome *mediaparse.MovieParseOutcome,
+	snapshot *domain.InputSnapshot,
 ) (plan *domain.MovieRenamePlan, unavailableReason string) {
 	if selectedMain == "" || selectedMain == skipAllSentinel {
 		return nil, "Выберите один основной видеофайл для формирования плана."
+	}
+	if year != "" && !isValidMovieYear(year) {
+		return nil, "Укажите год выхода фильма из 4 цифр (или оставьте поле пустым)."
 	}
 
 	ext := path.Ext(strings.ReplaceAll(selectedMain, "\\", "/"))
 	targetName, ok := mediaparse.FormatMovieTargetName(title, year, version, ext)
 	if !ok {
 		return nil, "Укажите название фильма, чтобы сформировать итоговое имя Jellyfin."
+	}
+
+	targetPath := buildTargetPath(selectedMain, targetName)
+	pairs := []domain.RenamePair{{SourcePath: selectedMain, TargetPath: targetPath}}
+	if err := domain.ValidateRenamePairsAgainstSnapshot(pairs, snapshot.Files); err != nil {
+		return nil, "Целевой путь фильма конфликтует с существующим файлом в раздаче — измените название, год или версию."
 	}
 
 	skipped := make([]string, 0, len(outcome.MatchedVideos)+len(outcome.UnrecognizedVideos))
@@ -480,10 +521,11 @@ func buildRenamePlan(
 		Mode:           mode,
 		MatchedPattern: outcome.MatchedPattern,
 		DetectedParts:  buildMovieDetectedParts(selectedMain, version),
+		Snapshot:       *snapshot,
 		Changes: []domain.MovieRenameChange{
 			{
 				SourcePath: selectedMain,
-				TargetPath: buildTargetPath(selectedMain, targetName),
+				TargetPath: targetPath,
 			},
 		},
 		SkippedFiles: skipped,

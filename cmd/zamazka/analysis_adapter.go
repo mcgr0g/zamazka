@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"zamazka/internal/domain"
@@ -62,7 +64,35 @@ func (c qbAnalysisClient) getFiles(ctx context.Context, hash string) ([]qbtypes.
 }
 
 func mapQBAnalysisError(err error) error {
-	return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, safeQBHistoryError{err: err})
+	if err == nil {
+		return nil
+	}
+	safeErr := safeQBHistoryError{err: err}
+
+	var authErr *qbtypes.AuthError
+	if errors.As(err, &authErr) {
+		return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, safeErr)
+	}
+
+	var connErr *qbtypes.ConnectionError
+	if errors.As(err, &connErr) {
+		return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, safeErr)
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, safeErr)
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentUnavailable, safeErr)
+	}
+
+	if isQBNotFoundError(err) {
+		return fmt.Errorf("%w: %w", domain.ErrAnalysisDownloadNotFound, safeErr)
+	}
+
+	return fmt.Errorf("%w: %w", domain.ErrAnalysisQBittorrentRejected, safeErr)
 }
 
 func mapAnalysisFiles[T any](

@@ -36,12 +36,12 @@
   - *Контекст и решение владельца:* в `animeprocessing/remux.go` готовые MKV записываются в целевой каталог, `anime_remux_episodes` и `external_files` **после каждого эпизода** (чтобы `retry` мог их переиспользовать). При падении в середине сезона уже собранные эпизоды лежат на диске; текущее удаление сбойной загрузки через «Загрузки» удаляет только исходный торрент и стирает записи в БД, оставляя MKV неучтёнными сиротами. Решение владельца: **удалять**.
   - *Решение:* уточнить в `requirements.md`/`design.md` и реализовать удаление учтённых в `external_files` артефактов текущей загрузки на диске (не занятых другими загрузками, через `historyfs.Cleaner` по проверенной идентичности) до очистки записей БД; явно отражать наличие и удаление внешних артефактов на экране подтверждения удаления.
 
-- [ ] **T4.2 (P1, упрощение контракта — `processing-history`). Разрешить удаление файлов при несовпадении `FileIdentity` в истории обогащений**
+- [x] **T4.2 (P1, упрощение контракта — `processing-history`). Разрешить удаление файлов при несовпадении `FileIdentity` в истории обогащений**
   - *Затронуто:* `docs/specs/processing-history/requirements.md`, `docs/specs/processing-history/design.md`, `internal/usecase/processinghistory`, `internal/infra/historyfs`, тесты истории.
   - *Контекст и решение владельца:* проект становится слишком перегружен ограничениями; если пользователь явно подтверждает удаление в `processing-history`, несовпадение `FileIdentity` (`device_id`/`inode`/`size`/`mtime`) не должно блокировать удаление (аналогично принятому в `T4` подходу для `download-list`).
   - *Решение:* перевести `processinghistory` на `InspectPathsAllowMismatch` / `CleanupAllowMismatch`, сохранив блокировку при отказе прав доступа (`access denied`), символических ссылках, общих путях и выходе за пределы корня; синхронизировать `requirements.md`, `design.md` и тесты.
 
-- [ ] **T5 (P1, контракт ошибок qBittorrent и БД). Выровнять обработку ошибок в адаптерах и веб-слое**
+- [x] **T5 (P1, контракт ошибок qBittorrent и БД). Выровнять обработку ошибок в адаптерах и веб-слое**
   - *Затронуто:* `docs/system/contracts/qbittorrent.md`, `cmd/zamazka/downloads_adapter.go`, `cmd/zamazka/analysis_adapter.go`, `internal/usecase/downloads`, `internal/web/downloads.go`, `internal/web/movie_analysis.go`.
   - *Проблема:*
     - в `downloads_adapter.go` и `analysis_adapter.go` HTTP 4xx/5xx маскируются под `ErrQBittorrentUnavailable` / `ErrAnalysisQBittorrentUnavailable` (нарушение `qbittorrent.md`);
@@ -50,7 +50,7 @@
     - в `downloads.Service.Delete` сбой `DeletePendingByHash` после успешного `client.Delete` (в том числе из-за отмены HTTP-контекста) отдаёт общее сообщение об ошибке удаления, хотя файлы уже удалены.
   - *Решение:* привести `mapQBDownloadsError` и `mapQBAnalysisError` к контракту `qbittorrent.md` (с отдельным sentinel `ErrDeleteOutcomeUnknown` при таймауте удаления и табличными тестами всех веток); возвращать `500` при ошибке БД в `handleDownloadsList`; вызывать `DeletePendingByHash` через `context.WithoutCancel(ctx)` с коротким таймаутом и отдельным sentinel `ErrHistoryCleanupFailed`.
 
-- [ ] **T6 (P1, валидация плана и коллизии). Привести валидацию фильма в соответствие с `series-analysis`**
+- [x] **T6 (P1, валидация плана и коллизии). Привести валидацию фильма в соответствие с `series-analysis`**
   - *Затронуто:* `internal/usecase/movieanalysis`, `internal/web/movie_analysis.go`, `internal/web/templates/movie_analysis.html`.
   - *Проблема:*
     - `movieanalysis` не проверяет `Changes` через `domain.ValidateRenamePairsAgainstSnapshot` — коллизия целевого пути с другим файлом торрента пропускается на анализе и в `DryRun`, но падает `422` в `ApplyMovie`;

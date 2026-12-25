@@ -245,7 +245,7 @@
         </div>
         {{- end}}
 
-        <form method="post" action="{{.ApplyActionURL}}">
+        <form method="post" action="{{.ApplyActionURL}}" enctype="multipart/form-data">
           <input type="hidden" name="type" value="kino">
           <input type="hidden" name="hash" value="{{.TorrentHash}}">
           <input type="hidden" name="main_file" value="{{.PlanMainSource}}">

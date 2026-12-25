@@ -107,7 +107,11 @@ func (h *appHandler) handleDownloadsList(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		h.logger.Error("failed to list downloads", "content_type", contentType, "err", err)
 		data.ErrorMessage = listErrorMessage(err)
-		h.renderTemplate(w, r, http.StatusOK, h.pages.downloads, data, "downloads")
+		status := http.StatusInternalServerError
+		if isDownloadsListRecoverableError(err) {
+			status = http.StatusOK
+		}
+		h.renderTemplate(w, r, status, h.pages.downloads, data, "downloads")
 		return
 	}
 
@@ -419,12 +423,21 @@ func contentTypeLabel(contentType domain.DownloadCategory) string {
 	}
 }
 
+func isDownloadsListRecoverableError(err error) bool {
+	return errors.Is(err, downloads.ErrQBittorrentAuth) ||
+		errors.Is(err, downloads.ErrQBittorrentUnavailable) ||
+		errors.Is(err, downloads.ErrQBittorrentRejected) ||
+		errors.Is(err, downloads.ErrCategoryNotConfigured)
+}
+
 func listErrorMessage(err error) string {
 	switch {
 	case errors.Is(err, downloads.ErrQBittorrentAuth):
 		return "Не удалось подключиться к qBittorrent: требуется повторная авторизация. Проверьте учётные данные и перезапустите приложение."
 	case errors.Is(err, downloads.ErrQBittorrentUnavailable):
 		return "Не удалось подключиться к qBittorrent. Проверьте, что клиент запущен и доступен."
+	case errors.Is(err, downloads.ErrQBittorrentRejected):
+		return "qBittorrent отклонил запрос списка загрузок. Проверьте настройки клиента и журнал приложения."
 	case errors.Is(err, downloads.ErrCategoryNotConfigured):
 		return "Категория qBittorrent для выбранного типа контента не настроена."
 	default:
@@ -437,7 +450,7 @@ func deleteErrorResponse(err error) (status int, message, bannerClass string) {
 	case errors.Is(err, downloads.ErrAnimeProcessingActive):
 		return http.StatusConflict,
 			"Загрузка сейчас переупаковывается в фоне. Удаление запрещено до завершения или остановки переупаковки.",
-			"is-warning is-light"
+			warningTagClass
 	case errors.Is(err, downloads.ErrDownloadNotFound):
 		return http.StatusNotFound,
 			"Загрузка не найдена в списке необработанных.",
@@ -450,14 +463,22 @@ func deleteErrorResponse(err error) (status int, message, bannerClass string) {
 		return http.StatusServiceUnavailable,
 			"Не удалось подключиться к qBittorrent. Загрузка не удалена, история не изменялась.",
 			dangerBannerClass
+	case errors.Is(err, downloads.ErrDeleteOutcomeUnknown):
+		return http.StatusGatewayTimeout,
+			"Превышено время ожидания ответа qBittorrent при удалении загрузки. Загрузка могла быть уже удалена — обновите список загрузок перед повторной попыткой.",
+			warningTagClass
 	case errors.Is(err, downloads.ErrDeleteFailed):
 		return http.StatusBadGateway,
 			"qBittorrent отклонил удаление загрузки. История не изменялась.",
 			dangerBannerClass
+	case errors.Is(err, downloads.ErrHistoryCleanupFailed):
+		return http.StatusInternalServerError,
+			"Загрузка удалена из qBittorrent, но не удалось очистить локальную запись попытки в базе данных.",
+			dangerBannerClass
 	case errors.Is(err, downloads.ErrExternalCleanupBlocked):
 		return http.StatusConflict,
 			"Удаление остановлено: нет прав доступа к внешним файлам переупаковки или путь небезопасен (ссылка / вне корня). Загрузка, файлы и история не изменялись. Проверьте права на каталог и повторите.",
-			"is-warning is-light"
+			warningTagClass
 	case errors.Is(err, downloads.ErrExternalCleanupFailed):
 		return http.StatusInternalServerError,
 			"Не удалось удалить часть внешних файлов переупаковки на диске. Торрент в qBittorrent и записи учёта сохранены — проверьте права и повторите удаление.",
