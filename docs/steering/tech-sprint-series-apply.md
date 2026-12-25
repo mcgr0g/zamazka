@@ -33,7 +33,7 @@
   - *Проблема:* `findMissingEpisodes` разворачивает все целые от `minEp` до `maxEp` без предела — если в `%e` попадёт год или крупное число (например, `999999`), это вызовет OOM/DoS и раздует HTML-форму скрытыми полями `missing_ep`. Кроме того, нечисловой ручной `Season` (например, `"abc"`) подавляет `mixedSeasons`, но не попадает в `Conflicts`, оставляя только `PlanUnavailableReason`.
   - *Решение:* ограничить детализацию пропусков (интервалами `from..to` или порогом с агрегированной сводкой) и не раздувать POST-форму скрытыми `missing_ep` при большом разрыве; явно фиксировать конфликт при невалидном ручном значении сезона.
 
-- [ ] **T5 (P1, поведение `series-analysis` — `D3`, `B2`, `B4`). Контекст стратегии при пересчёте, `422` при ручном паттерне, `E00` и пути**
+- [x] **T5 (P1, поведение `series-analysis` — `D3`, `B2`, `B4`). Контекст стратегии при пересчёте, `422` при ручном паттерне, `E00` и пути**
   - *Затронуто:* `series-analysis`, `docs/system/contracts/analysis-and-plan.md`, `internal/usecase/seriesanalysis`, `internal/mediaparse/series_parser.go`, `internal/web/series_analysis.go`, `internal/usecase/applyprocessing`.
   - *Проблемы:*
     - `D3` (аналог S3 в anime): любой `POST /analysis` для сериала выставляет `ManualSubmitted = true`, что отключает `folder_pattern` стратегии (`folderMeta = nil`), сбрасывает `MatchedStrategyName` и переводит план в `ModeManual` даже при простом выборе основного файла или уточнении метаданных без изменения паттерна.

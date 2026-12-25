@@ -991,3 +991,37 @@ func TestAnalyzeSeries_InvalidManualSeasonAddsConflictAndKeepsMixedSeasons(t *te
 	require.Contains(t, res.Conflicts, "Обнаружены файлы разных сезонов — укажите номер сезона вручную.")
 	require.Contains(t, res.Conflicts, "Указан некорректный номер сезона — введите неотрицательное целое число.")
 }
+
+func TestAnalyzeSeries_PreservesStrategyContextWhenManualFalse(t *testing.T) {
+	ctx := context.Background()
+	parser := mediaparse.NewSeriesParser(
+		[]mediaparse.ParseStrategy{{
+			Name:          "RootFolderSeason",
+			HasRootFolder: true,
+			FolderPattern: "%t TV-%s",
+			FilePattern:   "%* %e.%*",
+		}},
+		mediaparse.MediaExtensions{Video: []string{".mkv"}},
+	)
+	svc := NewService(&fakeTorrentReader{
+		download: TorrentDownload{Hash: "h-keep-strategy", Name: "Show TV-2", Category: "serial", Progress: 1},
+		files: []TorrentFile{
+			{Name: "Show TV-2/ep 01.mkv", Size: 1000},
+			{Name: "Show TV-2/ep 02.mkv", Size: 1000},
+		},
+	}, parser)
+
+	res, err := svc.AnalyzeSeries(ctx, domain.SeriesAnalysisRequest{
+		TorrentHash:     "h-keep-strategy",
+		ManualSubmitted: false,
+		Title:           "Custom Show",
+	})
+	require.NoError(t, err)
+	require.Equal(t, domain.SeriesAnalysisStateSuccess, res.State)
+	require.Equal(t, "RootFolderSeason", res.MatchedStrategyName)
+	require.Equal(t, "Custom Show", res.Title)
+	require.Equal(t, "2", res.Season)
+	require.Equal(t, "S02", res.SeasonCode)
+	require.NotNil(t, res.Plan)
+	require.Equal(t, domain.ModeAuto, res.Plan.Mode)
+}

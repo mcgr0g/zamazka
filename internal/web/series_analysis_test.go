@@ -705,3 +705,139 @@ func TestSeriesAnalysis_SnapshotAndApply(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 }
+
+func TestSeriesAnalysis_T5StrategyPreservationManual422AndInvalidEpisodeNum(t *testing.T) {
+	t.Run("non-pattern recalc keeps ManualSubmitted false; changed pattern switches to true", func(t *testing.T) {
+		var lastReq domain.SeriesAnalysisRequest
+		svc := &fakeSeriesAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.SeriesAnalysisRequest) (domain.SeriesAnalysisResult, error) {
+				lastReq = req
+				return domain.SeriesAnalysisResult{
+					State:          domain.SeriesAnalysisStateConflicts,
+					TorrentHash:    req.TorrentHash,
+					MatchedPattern: "%t.S%sE%e.%*",
+				}, nil
+			},
+		}
+		h := newSeriesTestHandler(t, svc, nil)
+
+		samePatForm := url.Values{
+			"type":            {"serial"},
+			"hash":            {"h123"},
+			"manual":          {"0"},
+			"matched_pattern": {"%t.S%sE%e.%*"},
+			"pattern":         {"%t.S%sE%e.%*"},
+			"title":           {"Andor Custom"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(samePatForm.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.False(t, lastReq.ManualSubmitted)
+		require.Equal(t, "Andor Custom", lastReq.Title)
+
+		diffPatForm := url.Values{
+			"type":            {"serial"},
+			"hash":            {"h123"},
+			"manual":          {"0"},
+			"matched_pattern": {"%t.S%sE%e.%*"},
+			"pattern":         {"%t - %e.%*"},
+		}
+		req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(diffPatForm.Encode()))
+		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec2 := httptest.NewRecorder()
+		h.ServeHTTP(rec2, req2)
+		require.Equal(t, http.StatusOK, rec2.Code)
+		require.True(t, lastReq.ManualSubmitted)
+	})
+
+	t.Run("422 ErrAnalysisMultipleMainVideos preserves manual pattern on reanalyze", func(t *testing.T) {
+		var reanalyzeReq domain.SeriesAnalysisRequest
+		calls := 0
+		svc := &fakeSeriesAnalysisService{
+			analyzeFn: func(_ context.Context, req domain.SeriesAnalysisRequest) (domain.SeriesAnalysisResult, error) {
+				calls++
+				if calls == 1 {
+					return domain.SeriesAnalysisResult{}, domain.ErrAnalysisMultipleMainVideos
+				}
+				reanalyzeReq = req
+				return domain.SeriesAnalysisResult{
+					State:           domain.SeriesAnalysisStateConflicts,
+					TorrentHash:     req.TorrentHash,
+					EditablePattern: req.Pattern,
+					Plan: &domain.SeriesRenamePlan{
+						TorrentHash:  req.TorrentHash,
+						RangeSummary: "Andor - S01E01.mkv",
+					},
+				}, nil
+			},
+		}
+		h := newSeriesTestHandler(t, svc, nil)
+
+		form := url.Values{
+			"type":        {"serial"},
+			"hash":        {"h123"},
+			"manual":      {"1"},
+			"pattern":     {"%t - %e.%*"},
+			"title":       {"Andor"},
+			"season":      {"1"},
+			"ep_num_0":    {"1"},
+			"ep_0_path_0": {"a.mkv"},
+			"ep_0_role_0": {"main"},
+			"ep_0_path_1": {"b.mkv"},
+			"ep_0_role_1": {"main"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		require.True(t, reanalyzeReq.ManualSubmitted)
+		require.Equal(t, "%t - %e.%*", reanalyzeReq.Pattern)
+		require.Empty(t, reanalyzeReq.EpisodeSelections)
+		body := rec.Body.String()
+		require.NotContains(t, body, `name="dry_run"`)
+		require.Contains(t, body, `manual=1`)
+	})
+
+	t.Run("apply omits EpisodeNumber (-1) when change_ep_0 is empty", func(t *testing.T) {
+		var gotPlan domain.SeriesRenamePlan
+		svc := &fakeSeriesAnalysisService{}
+		h := newSeriesTestHandler(t, svc, func(_ http.ResponseWriter, _ *http.Request, plan domain.SeriesRenamePlan, _ bool) {
+			gotPlan = plan
+		})
+
+		form := url.Values{
+			"type":              {"serial"},
+			"hash":              {"h123"},
+			"change_src_0":      {"a.mkv"},
+			"change_dst_path_0": {"Show - S01E01.mkv"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Len(t, gotPlan.Changes, 1)
+		require.Equal(t, -1, gotPlan.Changes[0].EpisodeNumber)
+	})
+
+	t.Run("apply returns 400 on invalid change_ep_0", func(t *testing.T) {
+		svc := &fakeSeriesAnalysisService{}
+		h := newSeriesTestHandler(t, svc, nil)
+
+		form := url.Values{
+			"type":              {"serial"},
+			"hash":              {"h123"},
+			"change_ep_0":       {"not-a-number"},
+			"change_src_0":      {"a.mkv"},
+			"change_dst_path_0": {"Show - S01E01.mkv"},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+}

@@ -65,6 +65,7 @@ type seriesAnalysisViewData struct {
 	MatchedStrategyName   string
 	MatchedPattern        string
 	EditablePattern       string
+	ManualSubmitted       bool
 	SampleFile            string
 	Title                 string
 	Season                string
@@ -122,7 +123,7 @@ func (h *appHandler) handleSeriesAnalysisPost(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	req := buildSeriesAnalysisRequestFromPost(r, hash)
+	req := buildSeriesAnalysisRequestFromPost(r, hash, resolveSeriesPostManualSubmitted(r))
 	res, err := h.seriesAnalysis.AnalyzeSeries(r.Context(), req)
 	if err != nil {
 		if validationMsg := seriesValidationMessage(err); validationMsg != "" {
@@ -134,6 +135,7 @@ func (h *appHandler) handleSeriesAnalysisPost(w http.ResponseWriter, r *http.Req
 	}
 
 	data := h.buildSeriesAnalysisViewData(&res, "")
+	data.ManualSubmitted = req.ManualSubmitted
 	data.SnapshotURL = h.seriesSnapshotURLForRequest(&req)
 	h.renderTemplate(w, r, http.StatusOK, h.pages.seriesAnalysis, data, "series_analysis")
 }
@@ -239,15 +241,25 @@ func (h *appHandler) renderSeriesApplyBadRequest(w http.ResponseWriter, r *http.
 }
 
 func (h *appHandler) renderSeriesValidationError(w http.ResponseWriter, r *http.Request, req *domain.SeriesAnalysisRequest, validationMsg string) {
-	res, err := h.seriesAnalysis.AnalyzeSeries(r.Context(), domain.SeriesAnalysisRequest{
+	reanalyzeReq := domain.SeriesAnalysisRequest{
 		TorrentHash: req.TorrentHash,
-	})
+		Title:       req.Title,
+		Season:      req.Season,
+	}
+	if req.ManualSubmitted && strings.TrimSpace(req.Pattern) != "" {
+		reanalyzeReq.ManualSubmitted = true
+		reanalyzeReq.Pattern = req.Pattern
+	}
+
+	res, err := h.seriesAnalysis.AnalyzeSeries(r.Context(), reanalyzeReq)
 	if err != nil {
 		h.renderSeriesAnalysisError(w, r, req.TorrentHash, err)
 		return
 	}
 
-	res.EditablePattern = strings.TrimSpace(req.Pattern)
+	if req.ManualSubmitted {
+		res.EditablePattern = strings.TrimSpace(req.Pattern)
+	}
 	if v := strings.TrimSpace(req.Title); v != "" {
 		res.Title = v
 	}
@@ -256,6 +268,9 @@ func (h *appHandler) renderSeriesValidationError(w http.ResponseWriter, r *http.
 	}
 
 	data := h.buildSeriesAnalysisViewData(&res, validationMsg)
+	data.HasPlan = false
+	data.ManualSubmitted = req.ManualSubmitted && (strings.TrimSpace(req.Pattern) != "" || !r.PostForm.Has("manual") || strings.TrimSpace(r.PostForm.Get("manual")) == "1")
+	data.SnapshotURL = h.seriesSnapshotURLForRequest(&reanalyzeReq)
 	applyEpisodeSelectionsToViewData(&data, req.EpisodeSelections)
 	h.renderTemplate(w, r, http.StatusUnprocessableEntity, h.pages.seriesAnalysis, data, "series_analysis")
 }
@@ -447,14 +462,25 @@ func (h *appHandler) seriesSnapshotURL(hash string) string {
 // seriesSnapshotURLForRequest добавляет к ссылке на снимок текущие ручные правки и выбор по эпизодам.
 func (h *appHandler) seriesSnapshotURLForRequest(req *domain.SeriesAnalysisRequest) string {
 	base := h.seriesSnapshotURL(req.TorrentHash)
-	if !req.ManualSubmitted {
+	hasTitle := strings.TrimSpace(req.Title) != ""
+	hasSeason := strings.TrimSpace(req.Season) != ""
+	if !req.ManualSubmitted && !hasTitle && !hasSeason && len(req.EpisodeSelections) == 0 {
 		return base
 	}
 	q := url.Values{}
-	q.Set("manual", "1")
-	q.Set("pattern", req.Pattern)
-	q.Set("title", req.Title)
-	q.Set("season", req.Season)
+	if req.ManualSubmitted {
+		q.Set("manual", "1")
+		q.Set("pattern", req.Pattern)
+		q.Set("title", req.Title)
+		q.Set("season", req.Season)
+	} else {
+		if hasTitle {
+			q.Set("title", req.Title)
+		}
+		if hasSeason {
+			q.Set("season", req.Season)
+		}
+	}
 	for _, sel := range req.EpisodeSelections {
 		if sel.SelectedFile != "" {
 			q.Add("ep_sel", fmt.Sprintf("%d:%s", sel.EpisodeNumber, sel.SelectedFile))
@@ -470,14 +496,15 @@ func (h *appHandler) seriesSnapshotURLForRequest(req *domain.SeriesAnalysisReque
 // buildSeriesSnapshotRequest восстанавливает запрос анализа сериала (с ручными правками и выбором по эпизодам) для снимка.
 func buildSeriesSnapshotRequest(r *http.Request, hash string) domain.SeriesAnalysisRequest {
 	q := r.URL.Query()
-	req := domain.SeriesAnalysisRequest{TorrentHash: hash}
-	if q.Get("manual") != "1" || strings.TrimSpace(q.Get("pattern")) == "" {
-		return req
+	req := domain.SeriesAnalysisRequest{
+		TorrentHash: hash,
+		Title:       q.Get("title"),
+		Season:      q.Get("season"),
 	}
-	req.ManualSubmitted = true
-	req.Pattern = q.Get("pattern")
-	req.Title = q.Get("title")
-	req.Season = q.Get("season")
+	if q.Get("manual") == "1" && strings.TrimSpace(q.Get("pattern")) != "" {
+		req.ManualSubmitted = true
+		req.Pattern = q.Get("pattern")
+	}
 	for _, raw := range q["ep_sel"] {
 		parts := strings.SplitN(raw, ":", 2)
 		if len(parts) != 2 {
@@ -495,10 +522,25 @@ func buildSeriesSnapshotRequest(r *http.Request, hash string) domain.SeriesAnaly
 	return req
 }
 
-func buildSeriesAnalysisRequestFromPost(r *http.Request, hash string) domain.SeriesAnalysisRequest {
+func resolveSeriesPostManualSubmitted(r *http.Request) bool {
+	if !r.PostForm.Has("manual") {
+		return true
+	}
+	if strings.TrimSpace(r.PostForm.Get("manual")) == "1" {
+		return true
+	}
+	matchedPattern := strings.TrimSpace(r.PostForm.Get("matched_pattern"))
+	if matchedPattern == "" {
+		return true
+	}
+	submittedPattern := strings.TrimSpace(r.PostForm.Get("pattern"))
+	return submittedPattern != matchedPattern
+}
+
+func buildSeriesAnalysisRequestFromPost(r *http.Request, hash string, manualSubmitted bool) domain.SeriesAnalysisRequest {
 	req := domain.SeriesAnalysisRequest{
 		TorrentHash:     hash,
-		ManualSubmitted: true,
+		ManualSubmitted: manualSubmitted,
 		Pattern:         r.PostFormValue("pattern"),
 		Title:           r.PostFormValue("title"),
 		Season:          r.PostFormValue("season"),
@@ -551,11 +593,19 @@ func parseSeriesRenameChangesFromPost(r *http.Request) ([]domain.SeriesRenameCha
 		if !r.PostForm.Has(epKey) && !r.PostForm.Has(srcKey) && !r.PostForm.Has(dstPathKey) && !r.PostForm.Has(dstNameKey) {
 			break
 		}
-		epNum, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue(epKey)))
-		src := strings.TrimSpace(r.PostFormValue(srcKey))
-		dstPath := strings.TrimSpace(r.PostFormValue(dstPathKey))
+		rawEp := strings.TrimSpace(r.PostFormValue(epKey))
+		epNum := -1
+		if rawEp != "" {
+			parsedEp, epErr := strconv.Atoi(rawEp)
+			if epErr != nil || parsedEp < 0 {
+				return nil, false
+			}
+			epNum = parsedEp
+		}
+		src := r.PostFormValue(srcKey)
+		dstPath := r.PostFormValue(dstPathKey)
 		dstName := strings.TrimSpace(r.PostFormValue(dstNameKey))
-		if src == "" || dstPath == "" {
+		if strings.TrimSpace(src) == "" || strings.TrimSpace(dstPath) == "" {
 			return nil, false
 		}
 		changes = append(changes, domain.SeriesRenameChange{

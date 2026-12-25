@@ -86,8 +86,8 @@ func (s *Service) ApplyMovie(ctx context.Context, req *domain.MovieApplyRequest)
 	renames := make([]syncRenameItem, 0, len(req.Plan.Changes))
 	for i := range req.Plan.Changes {
 		renames = append(renames, syncRenameItem{
-			sourcePath: strings.TrimSpace(req.Plan.Changes[i].SourcePath),
-			targetPath: strings.TrimSpace(req.Plan.Changes[i].TargetPath),
+			sourcePath: req.Plan.Changes[i].SourcePath,
+			targetPath: req.Plan.Changes[i].TargetPath,
 		})
 	}
 
@@ -128,13 +128,13 @@ func (s *Service) ApplySeries(ctx context.Context, req *domain.SeriesApplyReques
 	for i := range req.Plan.Changes {
 		ch := &req.Plan.Changes[i]
 		epCode := ""
-		if ch.EpisodeNumber > 0 {
+		if ch.EpisodeNumber >= 0 {
 			epCode = fmt.Sprintf("E%02d", ch.EpisodeNumber)
 		}
 		renames = append(renames, syncRenameItem{
 			episodeCode: epCode,
-			sourcePath:  strings.TrimSpace(ch.SourcePath),
-			targetPath:  strings.TrimSpace(ch.TargetPath),
+			sourcePath:  ch.SourcePath,
+			targetPath:  ch.TargetPath,
 		})
 	}
 

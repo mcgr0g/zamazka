@@ -1623,3 +1623,35 @@ func TestApplySync_PreservesQBRejectedAndTimeoutErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestApplySeries_EpisodeZeroGetsE00Code(t *testing.T) {
+	ctx := context.Background()
+	const hash = "h-series-e00"
+	snap := domain.BuildInputSnapshot(hash, []domain.InputSnapshotFile{
+		{Path: "Show/00.mkv", Size: 1000, Kind: "main"},
+	}, "v1", "cfg1")
+	plan := domain.SeriesRenamePlan{
+		TorrentHash: hash,
+		Title:       "Show",
+		Season:      "1",
+		SeasonCode:  "S01",
+		Mode:        domain.ModeAuto,
+		Snapshot:    snap,
+		Changes: []domain.SeriesRenameChange{
+			{EpisodeNumber: 0, SourcePath: "Show/00.mkv", TargetPath: "Show/Show - S01E00.mkv", TargetName: "Show - S01E00.mkv"},
+		},
+	}
+	tc := &fakeTorrentClient{
+		download: applyprocessing.TorrentDownload{Hash: hash, Category: "series-pending", SavePath: "/dl"},
+		files:    []applyprocessing.TorrentFile{{Name: "Show/00.mkv", Size: 1000}},
+	}
+	svc := applyprocessing.NewService(tc, &fakeHistoryStore{}, nil, applyprocessing.Options{
+		SeriesPendingCategory:  "series-pending",
+		SeriesEnrichedCategory: "series-ready",
+	}, nil)
+
+	res, err := svc.ApplySeries(ctx, &domain.SeriesApplyRequest{Plan: plan, DryRun: true})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Operations)
+	require.Equal(t, "E00", res.Operations[0].EpisodeCode)
+}

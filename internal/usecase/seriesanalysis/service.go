@@ -127,7 +127,7 @@ func (s *Service) AnalyzeSeries(ctx context.Context, req domain.SeriesAnalysisRe
 	}
 
 	manualSeasonValid := formatSeasonCode(req.Season) != ""
-	mixedSeasons := hasMixedExtractedSeasons(outcome.MatchedVideos) && (!req.ManualSubmitted || !manualSeasonValid)
+	mixedSeasons := hasMixedExtractedSeasons(outcome.MatchedVideos) && !manualSeasonValid
 	title, season := resolveSeriesMetadata(&req, outcome.MatchedVideos, mixedSeasons)
 	seasonCode := formatSeasonCode(season)
 
@@ -343,13 +343,11 @@ func resolveSeriesMetadata(req *domain.SeriesAnalysisRequest, matched []mediapar
 		}
 	}
 
-	if req.ManualSubmitted {
-		if v := strings.TrimSpace(req.Title); v != "" {
-			title = v
-		}
-		if v := strings.TrimSpace(req.Season); v != "" {
-			season = v
-		}
+	if v := strings.TrimSpace(req.Title); v != "" {
+		title = v
+	}
+	if v := strings.TrimSpace(req.Season); v != "" {
+		season = v
 	}
 
 	return title, season
