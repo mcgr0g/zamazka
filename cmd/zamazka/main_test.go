@@ -349,19 +349,31 @@ func TestRunRejectsInvalidWebConfigAndOccupiedPortWithoutQBittorrentMasking(t *t
 
 	for _, invalidPort := range []string{"0", "65536"} {
 		t.Run("invalid port "+invalidPort, func(t *testing.T) {
-			qb := newHealthyQB(t)
+			var requests atomic.Int32
+			qb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			t.Cleanup(qb.Close)
 			newCLIConfigFixture(t, qb.URL, false)
 			t.Setenv("WEB_PORT", invalidPort)
 
 			err := run(t.Context())
 			require.Error(t, err)
-			require.Contains(t, err.Error(), "web UI")
+			assertCLILoadError(t, err, config.StageValidate, "WEB_PORT", "web.port")
+			require.Contains(t, err.Error(), "correct or unset")
 			require.NotContains(t, strings.ToLower(err.Error()), "qbittorrent")
+			require.Zero(t, requests.Load())
 		})
 	}
 
 	t.Run("invalid base path", func(t *testing.T) {
-		qb := newHealthyQB(t)
+		var requests atomic.Int32
+		qb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		t.Cleanup(qb.Close)
 		fixture := newCLIConfigFixture(t, qb.URL, false)
 		updated := strings.Replace(string(fixture.contents), `base_path = "/zamazka"`, `base_path = "relative"`, 1)
 		require.NotEqual(t, string(fixture.contents), updated)
@@ -370,8 +382,10 @@ func TestRunRejectsInvalidWebConfigAndOccupiedPortWithoutQBittorrentMasking(t *t
 
 		err := run(t.Context())
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "web UI")
-		require.NotContains(t, strings.ToLower(err.Error()), "qbittorrent")
+		assertCLILoadError(t, err, config.StageValidate, fixture.path, "web.base_path")
+		msgWithoutPath := strings.ReplaceAll(err.Error(), fixture.path, "")
+		require.NotContains(t, strings.ToLower(msgWithoutPath), "qbittorrent")
+		require.Zero(t, requests.Load())
 	})
 
 	t.Run("occupied loopback port", func(t *testing.T) {

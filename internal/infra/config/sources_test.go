@@ -52,15 +52,15 @@ func TestLoadSourceOrder(t *testing.T) {
 		noConfigDir bool
 		want        string
 	}{
-		{"configured", [3]bool{true, true, true}, false, "configured"},
-		{"local", [3]bool{false, true, true}, false, "local"},
-		{"system", [3]bool{false, false, true}, false, "system"},
-		{"empty_config_dir", [3]bool{false, true, true}, true, "local"},
+		{"configured", [3]bool{true, true, true}, false, "/configured"},
+		{"local", [3]bool{false, true, true}, false, "/local"},
+		{"system", [3]bool{false, false, true}, false, "/system"},
+		{"empty_config_dir", [3]bool{false, true, true}, true, "/local"},
 		{"embedded", [3]bool{}, false, "/zamazka"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dirs := [3]string{t.TempDir(), t.TempDir(), t.TempDir()}
-			for i, marker := range []string{"configured", "local", "system"} {
+			for i, marker := range []string{"/configured", "/local", "/system"} {
 				if tc.present[i] {
 					writeSource(t, dirs[i], sourceFixture(marker))
 				}
@@ -90,14 +90,14 @@ func TestLoadSelectedSourceErrorsDoNotFallBack(t *testing.T) {
 	for _, kind := range []string{"malformed", "invalid_duration", "directory", "broken_symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			dirs := [3]string{t.TempDir(), t.TempDir(), t.TempDir()}
-			writeSource(t, dirs[1], sourceFixture("lower-local"))
-			writeSource(t, dirs[2], sourceFixture("lower-system"))
+			writeSource(t, dirs[1], sourceFixture("/lower-local"))
+			writeSource(t, dirs[2], sourceFixture("/lower-system"))
 			path := filepath.Join(dirs[0], "config.toml")
 			switch kind {
 			case "malformed":
 				writeSource(t, dirs[0], "[qbittorrent\npassword = 'private-file-value'")
 			case "invalid_duration":
-				writeSource(t, dirs[0], strings.Replace(sourceFixture("selected"), `timeout = "800ms"`, `timeout = "not-a-duration"`, 1))
+				writeSource(t, dirs[0], strings.Replace(sourceFixture("/selected"), `timeout = "800ms"`, `timeout = "not-a-duration"`, 1))
 			case "directory":
 				if err := os.Mkdir(path, 0700); err != nil {
 					t.Fatal(err)
@@ -118,15 +118,15 @@ func TestLoadSelectedSourceErrorsDoNotFallBack(t *testing.T) {
 func TestLoadDoesNotMergeOrLeakBetweenCalls(t *testing.T) {
 	sourceEnvironment(t)
 	first, second, absent := t.TempDir(), t.TempDir(), t.TempDir()
-	writeSource(t, first, sourceFixture("first-only"))
-	fixture := strings.Replace(sourceFixture("second"), "base_path = \"second\"\n", "", 1)
+	writeSource(t, first, sourceFixture("/first-only"))
+	fixture := strings.Replace(sourceFixture("/second"), "base_path = \"/second\"\n", "", 1)
 	fixture = strings.Replace(fixture, `audio = ["mka", "mp3", "aac", "flac", "m4a"]`, "", 1)
 	writeSource(t, second, fixture)
 	one, err := load(first, absent, absent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if one.Web.BasePath != "first-only" || len(one.Extensions.Extensions.Audio) == 0 {
+	if one.Web.BasePath != "/first-only" || len(one.Extensions.Extensions.Audio) == 0 {
 		t.Fatal("first fixture did not establish the fields used to detect leakage")
 	}
 	two, err := load(second, first, absent)
@@ -136,7 +136,7 @@ func TestLoadDoesNotMergeOrLeakBetweenCalls(t *testing.T) {
 	if two.Web.BasePath != "" || len(two.Extensions.Extensions.Audio) != 0 {
 		t.Fatalf("missing optional fields inherited from lower, embedded, or previous source: web=%#v, audio=%v", two.Web, two.Extensions.Extensions.Audio)
 	}
-	if one.Web.BasePath != "first-only" || len(one.Extensions.Extensions.Audio) == 0 {
+	if one.Web.BasePath != "/first-only" || len(one.Extensions.Extensions.Audio) == 0 {
 		t.Fatal("second load mutated the first result")
 	}
 }
@@ -204,7 +204,7 @@ strategy = "manual"
 func TestLoadIgnoresUnsupportedEnvironment(t *testing.T) {
 	sourceEnvironment(t)
 	dir, absent := t.TempDir(), t.TempDir()
-	writeSource(t, dir, sourceFixture("selected"))
+	writeSource(t, dir, sourceFixture("/selected"))
 	baseline, err := load(dir, absent, absent)
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +231,7 @@ func TestLoadIgnoresUnsupportedEnvironment(t *testing.T) {
 func TestLoadInvalidEnvironmentPortIsRedacted(t *testing.T) {
 	sourceEnvironment(t)
 	dir, absent := t.TempDir(), t.TempDir()
-	writeSource(t, dir, sourceFixture("selected"))
+	writeSource(t, dir, sourceFixture("/selected"))
 	const secret = "private-not-an-integer-7391"
 	t.Setenv("WEB_PORT", secret)
 	cfg, err := load(dir, absent, absent)
@@ -250,8 +250,8 @@ func TestPublicLoadSelectsConfiguredAndLocalDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	root, configured := t.TempDir(), t.TempDir()
-	writeSource(t, configured, sourceFixture("configured-public"))
-	writeSource(t, filepath.Join(root, "config"), sourceFixture("local-public"))
+	writeSource(t, configured, sourceFixture("/configured-public"))
+	writeSource(t, filepath.Join(root, "config"), sourceFixture("/local-public"))
 	if err := os.Chdir(root); err != nil {
 		t.Fatal(err)
 	}
@@ -261,9 +261,9 @@ func TestPublicLoadSelectsConfiguredAndLocalDirectories(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct{ dir, want string }{
-		{configured, "configured-public"},
-		{t.TempDir(), "local-public"},
-		{"", "local-public"},
+		{configured, "/configured-public"},
+		{t.TempDir(), "/local-public"},
+		{"", "/local-public"},
 	} {
 		t.Setenv("CONFIG_DIR", tc.dir)
 		cfg, err := Load()

@@ -353,11 +353,27 @@ func newAnimeParserFromConfig(cfg *config.Config) *mediaparse.AnimeParser {
 	)
 }
 
+const cliUsage = `Usage: zamazka [--example-config | --help]
+
+Options:
+  --example-config  Print an example configuration to stdout and exit
+  -h, --help        Show this help message and exit
+`
+
 func runCommand(ctx context.Context, args []string, stdout io.Writer) error {
-	if len(args) == 1 && args[0] == "--example-config" {
-		return config.WriteExample(stdout)
+	switch len(args) {
+	case 0:
+		return run(ctx)
+	case 1:
+		switch args[0] {
+		case "--example-config":
+			return config.WriteExample(stdout)
+		case "--help", "-h":
+			_, err := io.WriteString(stdout, cliUsage)
+			return err
+		}
 	}
-	return run(ctx)
+	return fmt.Errorf("unexpected arguments\n%s", cliUsage)
 }
 
 func startupConfigError(err error) error {

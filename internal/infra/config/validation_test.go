@@ -575,3 +575,104 @@ func TestLoadErrorSafeMessageAndWrappingContract(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadValidatesWebPortRange(t *testing.T) {
+	sourceEnvironment(t)
+
+	for _, validPort := range []int{1, 65535} {
+		t.Run("valid_file_port="+strconv.Itoa(validPort), func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, `port = 20260`, "port = "+strconv.Itoa(validPort)))
+			cfg, err := load(dir, absent, absent)
+			if err != nil || cfg == nil || cfg.Web.Port != validPort {
+				t.Fatalf("valid port %d must load: cfg=%v err=%v", validPort, cfg, err)
+			}
+		})
+	}
+
+	for _, invalidPort := range []string{"0", "-1", "65536", "99999"} {
+		t.Run("invalid_file_port="+invalidPort, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationReplace(t, `port = 20260`, "port = "+invalidPort))
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "web.port",
+			})
+			if !errors.Is(got, errWebPortRange) {
+				t.Fatalf("expected errWebPortRange, got %v", got.Err)
+			}
+		})
+
+		t.Run("invalid_env_port="+invalidPort, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationConfig)
+			t.Setenv(testWebPortEnv, invalidPort)
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: testWebPortEnv, Key: "web.port",
+			}, invalidPort)
+			if !errors.Is(got, errWebPortRange) {
+				t.Fatalf("expected errWebPortRange, got %v", got.Err)
+			}
+		})
+	}
+
+	t.Run("missing_file_port", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationReplace(t, `port = 20260`, ""))
+		cfg, err := load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "web.port",
+		})
+		if !errors.Is(got, errWebPortRange) {
+			t.Fatalf("expected errWebPortRange, got %v", got.Err)
+		}
+	})
+}
+
+func TestLoadValidatesWebBasePath(t *testing.T) {
+	sourceEnvironment(t)
+
+	for i, validBase := range []string{"", "/", "/zamazka", "/zamazka/", "/apps/zamazka", "/v1.2/app_name-1"} {
+		t.Run("valid/"+strconv.Itoa(i), func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			fixture := validationReplace(t, `port = 20260`, "port = 20260\nbase_path = "+strconv.Quote(validBase))
+			writeSource(t, dir, fixture)
+			cfg, err := load(dir, absent, absent)
+			if err != nil || cfg == nil {
+				t.Fatalf("valid base_path %q must load: %v", validBase, err)
+			}
+		})
+	}
+
+	for i, invalidBase := range []string{
+		"configured",
+		"/app{",
+		"/app/{$}",
+		"/{id}",
+		"/{app}",
+		"/app}",
+		"/app*",
+		`/app"`,
+		"/app<",
+		"/app>",
+		"/приложение",
+		"/a%2fb",
+		"/a//b",
+		"/a/..",
+		"/ a",
+	} {
+		t.Run("invalid/"+strconv.Itoa(i), func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			fixture := validationReplace(t, `port = 20260`, "port = 20260\nbase_path = "+strconv.Quote(invalidBase))
+			writeSource(t, dir, fixture)
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "web.base_path",
+			}, invalidBase)
+			if !errors.Is(got, errWebBasePath) {
+				t.Fatalf("expected errWebBasePath, got %v", got.Err)
+			}
+		})
+	}
+}

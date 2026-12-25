@@ -191,3 +191,111 @@ func assertAnimeExtrasLoad(t *testing.T, toml string, embedded, wantHas bool, wa
 		t.Fatalf("markers = %#v, want %#v", cfg.Anime.Extras.Markers, wantMarkers)
 	}
 }
+
+func TestWriteExamplePreservesCommentsAndRedactsCredentials(t *testing.T) {
+	sourceEnvironment(t)
+
+	defaultParsed, err := decodeTOML(defaultConfigFile, EmbeddedSource)
+	if err != nil {
+		t.Fatalf("embedded config must parse: %v", err)
+	}
+	embeddedPassword := defaultParsed.GetString("qbittorrent.password")
+	if embeddedPassword == "" || embeddedPassword == examplePlaceholder {
+		t.Fatalf("embedded password must be non-empty placeholder candidate, got %q", embeddedPassword)
+	}
+
+	var buf strings.Builder
+	if err = WriteExample(&buf); err != nil {
+		t.Fatalf("WriteExample failed: %v", err)
+	}
+	example := buf.String()
+	assertExampleCommentsAndSections(t, example, embeddedPassword)
+
+	parsed, err := decodeTOML([]byte(example), EmbeddedSource)
+	if err != nil {
+		t.Fatalf("example output must parse with decodeTOML: %v", err)
+	}
+	if parsed.GetString("qbittorrent.username") != examplePlaceholder ||
+		parsed.GetString("qbittorrent.password") != examplePlaceholder ||
+		parsed.GetString("external_lookup.api_key") != "" {
+		t.Fatalf("parsed example credentials mismatch: user=%q pass=%q key=%q",
+			parsed.GetString("qbittorrent.username"),
+			parsed.GetString("qbittorrent.password"),
+			parsed.GetString("external_lookup.api_key"))
+	}
+
+	dir, absent := t.TempDir(), t.TempDir()
+	writeSource(t, dir, example)
+	cfg, err := load(dir, absent, absent)
+	if err != nil || cfg == nil {
+		t.Fatalf("example output must load cleanly: %v", err)
+	}
+	if cfg.QBittorrent.Username != examplePlaceholder || cfg.QBittorrent.Password != examplePlaceholder || cfg.ExternalLookup.APIKey != "" {
+		t.Fatalf("loaded example credentials mismatch: user=%q pass=%q key=%q", cfg.QBittorrent.Username, cfg.QBittorrent.Password, cfg.ExternalLookup.APIKey)
+	}
+}
+
+func assertExampleCommentsAndSections(t *testing.T, example, embeddedPassword string) {
+	t.Helper()
+	if strings.Contains(string(defaultConfigFile), "[log]") || strings.Contains(example, "[log]") {
+		t.Fatalf("dead [log] section must be removed from config.toml and example output")
+	}
+	if strings.Contains(example, embeddedPassword) {
+		t.Fatalf("example output must not contain embedded password")
+	}
+	for _, comment := range []string{
+		"# таймаут одного запроса",
+		"# попытки для критичных операций (UI-запросы)",
+		"# Строгое разделение расширений по бизнес-ролям",
+		"# СТРАТЕГИИ ДЛЯ СЕРИАЛОВ",
+		"# СТРАТЕГИИ ДЛЯ КИНО",
+		"# СТРАТЕГИИ ДЛЯ АНИМЕ (СЛОЖНЫЙ КОНВЕЙЕР)",
+	} {
+		if !strings.Contains(example, comment) {
+			t.Fatalf("example output must preserve comment %q", comment)
+		}
+	}
+	prevIdx := -1
+	for _, section := range []string{
+		"[data]", "[qbittorrent]", "[web]", "[anime_processing]",
+		"[redownload]", "[external_lookup]", "[name_parser]",
+		"[[serial_parser.strategies]]", "[[kino_parser.strategies]]",
+		"[[anime_parser.strategies]]", "[anime_parser.extras]",
+	} {
+		idx := strings.Index(example, section)
+		if idx <= prevIdx {
+			t.Fatalf("section %q is missing or out of order in example output", section)
+		}
+		prevIdx = idx
+	}
+}
+
+func TestRenderExampleClearsNonEmptyAPIKeyAndKeepsInlineComments(t *testing.T) {
+	input := `[qbittorrent]
+username = "secret-user" # qbit user
+password = "secret\"pass" # qbit pass
+
+[external_lookup]
+enabled = true
+api_key = "secret-api-key-123" # lookup key
+`
+	out, err := renderExample([]byte(input))
+	if err != nil {
+		t.Fatalf("renderExample failed: %v", err)
+	}
+	text := string(out)
+	for _, secret := range []string{"secret-user", `secret\"pass`, "secret-api-key-123"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("renderExample leaked secret %q:\n%s", secret, text)
+		}
+	}
+	for _, want := range []string{
+		`username = "CHANGE_ME" # qbit user`,
+		`password = "CHANGE_ME" # qbit pass`,
+		`api_key = "" # lookup key`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("renderExample missing %q in:\n%s", want, text)
+		}
+	}
+}

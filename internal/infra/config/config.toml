@@ -2,9 +2,6 @@
 dir = "./data"
 orphan_scan_min = 10
 
-[log]
-level = "debug"        # опционально, но полезно
-
 [qbittorrent]
 address = "http://localhost:8080"
 ssl_ignore = true

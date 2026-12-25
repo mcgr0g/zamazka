@@ -36,6 +36,7 @@ func TestRunCommandExampleAndInvalidFile(t *testing.T) {
 	defer server.Close()
 
 	fixture := newCLIConfigFixture(t, server.URL, true)
+	const testPlaceholder = "CHANGE_ME"
 	var example []byte
 	t.Run("example bypasses unusable file and environment", func(t *testing.T) {
 		t.Setenv("WEB_PORT", "private-invalid-port-for-example")
@@ -46,16 +47,7 @@ func TestRunCommandExampleAndInvalidFile(t *testing.T) {
 			t.Fatal("example command must succeed despite the unusable file and environment")
 		}
 		example = append([]byte(nil), stdout.Bytes()...)
-		actual := parseCLITOML(t, example)
-		const testPlaceholderPassword = "CHANGE_ME"
-		if actual.GetString("qbittorrent.password") != testPlaceholderPassword {
-			t.Fatal("example must replace the qBittorrent password with CHANGE_ME")
-		}
-		expected := parseCLITOML(t, fixture.defaults)
-		expected.Set("qbittorrent.password", testPlaceholderPassword)
-		if !reflect.DeepEqual(actual.AllSettings(), expected.AllSettings()) {
-			t.Fatal("stdout must contain only the complete embedded example with its password replaced")
-		}
+		assertCLIExampleOutput(t, example, fixture.defaults, testPlaceholder)
 		fixture.assertUnchanged(t)
 		fixture.assertNoRuntimeFiles(t)
 		if requests.Load() != 0 {
@@ -97,8 +89,120 @@ func TestRunCommandExampleAndInvalidFile(t *testing.T) {
 	if err != nil || cfg == nil {
 		t.Fatal("example output must be usable without environment overrides")
 	}
-	if cfg.QBittorrent.Password != "CHANGE_ME" {
-		t.Fatal("loaded example must preserve the safe password placeholder")
+	if cfg.QBittorrent.Username != testPlaceholder || cfg.QBittorrent.Password != testPlaceholder || cfg.ExternalLookup.APIKey != "" {
+		t.Fatal("loaded example must preserve redacted credentials")
+	}
+}
+
+func assertCLIExampleOutput(t *testing.T, example, defaults []byte, placeholder string) {
+	t.Helper()
+	actual := parseCLITOML(t, example)
+	if actual.GetString("qbittorrent.username") != placeholder {
+		t.Fatal("example must replace the qBittorrent username with CHANGE_ME")
+	}
+	if actual.GetString("qbittorrent.password") != placeholder {
+		t.Fatal("example must replace the qBittorrent password with CHANGE_ME")
+	}
+	if actual.GetString("external_lookup.api_key") != "" {
+		t.Fatal("example must keep external_lookup.api_key empty")
+	}
+	if !strings.Contains(string(example), "# таймаут одного запроса") {
+		t.Fatal("example must preserve comments from embedded config.toml")
+	}
+	if strings.Contains(string(example), "[log]") {
+		t.Fatal("example must not include removed [log] section")
+	}
+	expected := parseCLITOML(t, defaults)
+	expected.Set("qbittorrent.username", placeholder)
+	expected.Set("qbittorrent.password", placeholder)
+	expected.Set("external_lookup.api_key", "")
+	if !reflect.DeepEqual(actual.AllSettings(), expected.AllSettings()) {
+		t.Fatal("stdout must contain only the complete embedded example with credentials redacted")
+	}
+}
+
+func TestRunCommandHelpAndUnexpectedArgs(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	fixture := newCLIConfigFixture(t, server.URL, true)
+
+	for _, flag := range []string{"--help", "-h"} {
+		t.Run("help/"+flag, func(t *testing.T) {
+			var stdout bytes.Buffer
+			err := runCommand(t.Context(), []string{flag}, &stdout)
+			if err != nil {
+				t.Fatalf("%s must succeed: %v", flag, err)
+			}
+			assertCLIContains(t, stdout.String(), "Usage: zamazka", "--example-config", "--help")
+			fixture.assertUnchanged(t)
+			fixture.assertNoRuntimeFiles(t)
+			if requests.Load() != 0 {
+				t.Fatalf("%s must not contact qBittorrent", flag)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"unknown_flag", []string{"--unknown"}},
+		{"typo_example", []string{"--example-confg"}},
+		{"extra_arg_after_example", []string{"--example-config", "extra"}},
+		{"positional_arg", []string{"start"}},
+	} {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			err := runCommand(t.Context(), tc.args, &stdout)
+			if err == nil {
+				t.Fatalf("%s must fail", tc.name)
+			}
+			assertCLIContains(t, err.Error(), "Usage: zamazka", "--example-config", "--help")
+			if stdout.Len() != 0 {
+				t.Fatalf("%s must not write to stdout", tc.name)
+			}
+			fixture.assertUnchanged(t)
+			fixture.assertNoRuntimeFiles(t)
+			if requests.Load() != 0 {
+				t.Fatalf("%s must not contact qBittorrent", tc.name)
+			}
+		})
+	}
+}
+
+func TestRunCommandOutOfRangeWebPort(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	for _, port := range []string{"0", "99999"} {
+		t.Run("WEB_PORT="+port, func(t *testing.T) {
+			fixture := newCLIConfigFixture(t, server.URL, false)
+			t.Setenv("WEB_PORT", port)
+
+			var stdout bytes.Buffer
+			err := runCommand(t.Context(), nil, &stdout)
+			assertCLINoSecrets(t, stdout.String(), err, fixture.embeddedPassword, cliFilePassword, cliEnvPassword, port)
+			assertCLILoadError(t, err, config.StageValidate, "WEB_PORT", "web.port")
+			assertCLIContains(t, err.Error(), "WEB_PORT", "between 1 and 65535", "correct or unset")
+			assertCLINoUpdate(t, err.Error()+stdout.String())
+			if stdout.Len() != 0 {
+				t.Fatal("environment error must not write to stdout")
+			}
+			fixture.assertUnchanged(t)
+			fixture.assertNoRuntimeFiles(t)
+			if requests.Load() != 0 {
+				t.Fatal("environment error must stop before contacting qBittorrent")
+			}
+		})
 	}
 }
 

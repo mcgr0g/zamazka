@@ -27,6 +27,8 @@ var (
 	errRemuxTag           = errors.New("expected a non-empty tag without commas or surrounding spaces")
 	errRedownloadStrategy = errors.New("expected manual or auto")
 	errPositiveDuration   = errors.New("expected a positive duration")
+	errWebPortRange       = errors.New("expected a port between 1 and 65535")
+	errWebBasePath        = errors.New("expected empty, '/', or a safe ASCII path starting with '/'")
 )
 
 // LoadError describes a configuration failure without rendering the input.
@@ -81,9 +83,9 @@ func (e *LoadError) readReason() string {
 
 func (e *LoadError) decodeReason() string {
 	switch {
-	case e.Source == "WEB_PORT" && errors.Is(e.Err, strconv.ErrRange):
+	case e.Source == webPortEnv && errors.Is(e.Err, strconv.ErrRange):
 		return "integer out of range"
-	case e.Source == "WEB_PORT":
+	case e.Source == webPortEnv:
 		return "expected an integer"
 	case e.Key == "qbittorrent.timeout" || e.Key == "qbittorrent.retry_delay" || e.Key == "external_lookup.timeout":
 		return "expected a duration string such as 30s"
@@ -104,6 +106,10 @@ func (e *LoadError) validateReason() string {
 		return errRedownloadStrategy.Error()
 	case errors.Is(e.Err, errPositiveDuration):
 		return errPositiveDuration.Error()
+	case errors.Is(e.Err, errWebPortRange):
+		return errWebPortRange.Error()
+	case errors.Is(e.Err, errWebBasePath):
+		return errWebBasePath.Error()
 	default:
 		return errRequiredValue.Error()
 	}

@@ -240,6 +240,7 @@ func TestNewHandlerBasePathValidation(t *testing.T) {
 	for _, base := range []string{
 		"zamazka", "//", "/zamazka//", "/./zamazka", "/zamazka/..",
 		"/a//b", "/a%2fb", "/a%2eb", `/a\b`, "/a?x=1", "/a#frag", "/a;matrix=1", "/ a", "/a ",
+		"/app{", "/app/{$}", "/{id}", "/{app}", "/app}", "/app*", `/app"`, "/app<", "/app>", "/приложение",
 	} {
 		_, err := NewHandler(base, Dependencies{Overview: info})
 		require.Error(t, err, "basePath=%q", base)

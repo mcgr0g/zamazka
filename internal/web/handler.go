@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"zamazka/internal/domain"
@@ -464,31 +463,5 @@ func writeHTMLResponse(w http.ResponseWriter, r *http.Request, status int, body 
 }
 
 func normalizeBasePath(raw string) (string, error) {
-	if raw == "" || raw == "/" {
-		return "", nil
-	}
-	if !strings.HasPrefix(raw, "/") {
-		return "", errors.New("non-empty base path must start with '/'")
-	}
-	for i := range len(raw) {
-		ch := raw[i]
-		if ch <= ' ' || ch == 0x7f {
-			return "", errors.New("base path must not contain whitespace or control characters")
-		}
-		switch ch {
-		case '\\', '%', '?', '#', ';':
-			return "", fmt.Errorf("base path contains disallowed character %q", ch)
-		}
-	}
-
-	trimmed := strings.TrimSuffix(raw, "/")
-	if trimmed == "" {
-		return "", errors.New("base path contains empty segment")
-	}
-	for seg := range strings.SplitSeq(trimmed[1:], "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", fmt.Errorf("base path contains invalid segment %q", seg)
-		}
-	}
-	return trimmed, nil
+	return domain.NormalizeWebBasePath(raw)
 }

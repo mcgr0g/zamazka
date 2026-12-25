@@ -20,6 +20,12 @@ import (
 //go:embed config.toml
 var defaultConfigFile []byte // Встраиваем дефолтный конфиг репозитория
 
+const (
+	minWebPort = 1
+	maxWebPort = 65535
+	webPortEnv = "WEB_PORT"
+)
+
 type Config struct {
 	Data            DataConfig        `mapstructure:"data"` // вложенная структура для [data]
 	Web             WebConfig         `mapstructure:"web"`
@@ -102,13 +108,10 @@ type Strategy struct {
 }
 
 type QBittorrentConfig struct {
-	// При необходимости: LogLevelPerModule map[string]string
-	LogLevelGlobal string `mapstructure:"LOG_LEVEL_GLOBAL"` // INFO, DEBUG, WARN, ERROR
-	LogFile        string `mapstructure:"LOG_FILE"`         // путь к файлу лога (опционально)
-	Address        string `mapstructure:"address"`
-	SSLIgnore      bool   `mapstructure:"ssl_ignore"`
-	Username       string `mapstructure:"username"`
-	Password       string `mapstructure:"password"`
+	Address   string `mapstructure:"address"`
+	SSLIgnore bool   `mapstructure:"ssl_ignore"`
+	Username  string `mapstructure:"username"`
+	Password  string `mapstructure:"password"`
 
 	Timeout    time.Duration
 	RetryDelay time.Duration
@@ -147,7 +150,8 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		Logging: decodeLoggingConfig(v),
 	}
 
-	if envErr := applyEnvironment(v); envErr != nil {
+	portFromEnv, envErr := applyEnvironment(v)
+	if envErr != nil {
 		return nil, envErr
 	}
 
@@ -179,7 +183,11 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		return nil, err
 	}
 	cfg.ExternalLookup.Timeout = lookupTimeout
-	if err := cfg.validate(source, hasLookupTimeout); err != nil {
+	portSource := source
+	if portFromEnv {
+		portSource = webPortEnv
+	}
+	if err := cfg.validate(source, portSource, hasLookupTimeout); err != nil {
 		return nil, err
 	}
 
@@ -287,7 +295,7 @@ func readSource(configDir, localDir, systemDir string) (contents []byte, source 
 	return defaultConfigFile, EmbeddedSource, nil
 }
 
-func applyEnvironment(v *viper.Viper) error {
+func applyEnvironment(v *viper.Viper) (bool, error) {
 	for _, override := range [...]struct{ name, key string }{
 		{"DATA_DIR", "data.dir"},
 		{"QBIT_ADDRESS", "qbittorrent.address"},
@@ -298,14 +306,15 @@ func applyEnvironment(v *viper.Viper) error {
 			v.Set(override.key, value)
 		}
 	}
-	if value := os.Getenv("WEB_PORT"); value != "" {
+	if value := os.Getenv(webPortEnv); value != "" {
 		port, err := strconv.Atoi(value)
 		if err != nil {
-			return &LoadError{Stage: StageDecode, Source: "WEB_PORT", Key: "web.port", Err: err}
+			return false, &LoadError{Stage: StageDecode, Source: webPortEnv, Key: "web.port", Err: err}
 		}
 		v.Set("web.port", port)
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 func decodeString(v *viper.Viper, source, key string) (string, error) {
@@ -360,7 +369,7 @@ func decodeOptionalDuration(v *viper.Viper, source, key string) (time.Duration, 
 	return duration, true, nil
 }
 
-func (c *Config) validate(source string, hasLookupTimeout bool) error {
+func (c *Config) validate(source, portSource string, hasLookupTimeout bool) error {
 	for _, field := range [...]struct {
 		key     string
 		missing bool
@@ -393,6 +402,12 @@ func (c *Config) validate(source string, hasLookupTimeout bool) error {
 	case domain.RedownloadManual, domain.RedownloadAuto:
 	default:
 		return &LoadError{Stage: StageValidate, Source: source, Key: "redownload.strategy", Err: errRedownloadStrategy}
+	}
+	if c.Web.Port < minWebPort || c.Web.Port > maxWebPort {
+		return &LoadError{Stage: StageValidate, Source: portSource, Key: "web.port", Err: errWebPortRange}
+	}
+	if _, err := domain.NormalizeWebBasePath(c.Web.BasePath); err != nil {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "web.base_path", Err: errWebBasePath}
 	}
 	if c.ExternalLookup.Enabled {
 		if strings.TrimSpace(c.ExternalLookup.Endpoint) == "" {
