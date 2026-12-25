@@ -61,6 +61,7 @@ type movieAnalysisViewData struct {
 	Placeholders          []moviePlaceholderView
 	HasPlan               bool
 	PlanTargetName        string
+	PlanTargetPath        string
 	PlanMainSource        string
 	PlanTitle             string
 	PlanYear              string
@@ -154,6 +155,11 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	targetPath := strings.TrimSpace(r.PostForm.Get("target_path"))
+	if targetPath == "" {
+		targetPath = targetName
+	}
+
 	plan := domain.MovieRenamePlan{
 		TorrentHash:    hash,
 		MainSourceFile: mainFile,
@@ -167,7 +173,7 @@ func (h *appHandler) handleMovieApplyPost(w http.ResponseWriter, r *http.Request
 		Changes: []domain.MovieRenameChange{
 			{
 				SourcePath: mainFile,
-				TargetPath: targetName,
+				TargetPath: targetPath,
 			},
 		},
 		SkippedFiles: r.PostForm["skipped"],
@@ -341,6 +347,10 @@ func (h *appHandler) buildMovieAnalysisViewData(res *domain.MovieAnalysisResult,
 	if res.Plan != nil {
 		data.HasPlan = true
 		data.PlanTargetName = res.Plan.TargetName
+		data.PlanTargetPath = res.Plan.TargetName
+		if len(res.Plan.Changes) > 0 && strings.TrimSpace(res.Plan.Changes[0].TargetPath) != "" {
+			data.PlanTargetPath = res.Plan.Changes[0].TargetPath
+		}
 		data.PlanMainSource = res.Plan.MainSourceFile
 		data.PlanTitle = res.Plan.Title
 		if data.PlanTitle == "" {

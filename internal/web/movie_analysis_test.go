@@ -71,6 +71,12 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 						TorrentHash:    "ok",
 						MainSourceFile: "Dune (2021)/Dune (2021).mkv",
 						TargetName:     "Dune (2021).mkv",
+						Changes: []domain.MovieRenameChange{
+							{
+								SourcePath: "Dune (2021)/Dune (2021).mkv",
+								TargetPath: "Dune (2021)/Dune (2021).mkv",
+							},
+						},
 					},
 				}, nil
 			case "conf":
@@ -134,6 +140,7 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 		require.NotContains(t, headerText, "Dune (2021)")
 		require.Contains(t, doc.Find(`[data-state="success"]`).Text(), "Dune (2021)")
 		require.Contains(t, doc.Text(), "Dune (2021).mkv")
+		require.Equal(t, "Dune (2021)/Dune (2021).mkv", doc.Find(`input[name="target_path"]`).AttrOr("value", ""))
 		require.Contains(t, doc.Text(), "readme.txt")
 		require.Contains(t, doc.Text(), "%t")
 		require.Equal(t, 1, doc.Find(`form[action="/zamazka/analysis/apply"] button[name="dry_run"][value="1"]`).Length())
@@ -363,13 +370,28 @@ func TestMovieAnalysis_ErrorsAndPostValidation(t *testing.T) {
 		require.Equal(t, http.StatusAccepted, rec2.Code)
 		require.NotNil(t, appliedPlan)
 		require.Equal(t, "Матрица (1999).mkv", appliedPlan.TargetName)
+		require.Equal(t, "Матрица (1999).mkv", appliedPlan.Changes[0].TargetPath)
+
+		formWithDir := url.Values{
+			"hash":        {"h1"},
+			"main_file":   {"Matrix (1999)/Matrix.1999.mkv"},
+			"target_name": {"Матрица (1999).mkv"},
+			"target_path": {"Matrix (1999)/Матрица (1999).mkv"},
+			"dry_run":     {"0"},
+		}
+		reqDir := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(formWithDir.Encode()))
+		reqDir.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recDir := httptest.NewRecorder()
+		hWithApply.ServeHTTP(recDir, reqDir)
+		require.Equal(t, http.StatusAccepted, recDir.Code)
+		require.Equal(t, "Matrix (1999)/Матрица (1999).mkv", appliedPlan.Changes[0].TargetPath)
 
 		req3 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/analysis/apply", strings.NewReader(formDry.Encode()))
 		req3.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec3 := httptest.NewRecorder()
 		hWithApply.ServeHTTP(rec3, req3)
 		require.Equal(t, http.StatusAccepted, rec3.Code)
-		require.Equal(t, []bool{false, true}, gotDryRuns)
+		require.Equal(t, []bool{false, false, true}, gotDryRuns)
 	})
 }
 

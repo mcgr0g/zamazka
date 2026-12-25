@@ -187,6 +187,7 @@ func run(ctx context.Context) error {
 			RemuxTag: cfg.AnimeProcessing.RemuxTag,
 		},
 	)
+	downloadsSvc.SetMutationGuard(guard)
 	movieAnalysisSvc := movieanalysis.NewService(
 		newQBMovieAnalysisAdapter(connection.Client, cfg.QBittorrent.CategoryMoviePending),
 		newMovieParserFromConfig(cfg),

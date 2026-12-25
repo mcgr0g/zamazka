@@ -333,11 +333,17 @@ func buildMovieDryRunHiddenFields(plan *domain.MovieRenamePlan, logger interface
 		return nil
 	}
 
+	targetPath := plan.TargetName
+	if len(plan.Changes) > 0 && strings.TrimSpace(plan.Changes[0].TargetPath) != "" {
+		targetPath = plan.Changes[0].TargetPath
+	}
+
 	fields := []resultHiddenField{
 		{Name: "type", Value: string(domain.CategoryKino)},
 		{Name: "hash", Value: plan.TorrentHash},
 		{Name: "main_file", Value: plan.MainSourceFile},
 		{Name: "target_name", Value: plan.TargetName},
+		{Name: "target_path", Value: targetPath},
 		{Name: "title", Value: plan.Title},
 		{Name: "year", Value: plan.Year},
 		{Name: "mode", Value: string(plan.Mode)},

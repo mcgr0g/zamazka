@@ -513,3 +513,64 @@ func TestAnalysisAndAnimeRetryHandoff(t *testing.T) {
 		require.False(t, serviceCalled)
 	})
 }
+
+func TestMutatingPostRoutesRejectCrossOriginRequests(t *testing.T) {
+	downloadsSvc := &stubDownloadsService{}
+	retryCalled := false
+	applyCalled := false
+
+	handler, err := NewHandler("/zamazka", Dependencies{
+		Overview:      sampleWelcomeInfo(),
+		Downloads:     downloadsSvc,
+		MovieAnalysis: &fakeMovieAnalysisService{},
+		AnimeRetryHandler: func(w http.ResponseWriter, _ *http.Request, _ string) {
+			retryCalled = true
+			w.WriteHeader(http.StatusAccepted)
+		},
+		MovieApplyHandler: func(w http.ResponseWriter, _ *http.Request, _ domain.MovieRenamePlan, _ bool) {
+			applyCalled = true
+			w.WriteHeader(http.StatusAccepted)
+		},
+	})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name   string
+		path   string
+		values url.Values
+	}{
+		{
+			name:   "POST /downloads/delete",
+			path:   "/zamazka/downloads/delete",
+			values: url.Values{"type": {"kino"}, "hash": {"h1"}},
+		},
+		{
+			name:   "POST /anime/retry",
+			path:   "/zamazka/anime/retry",
+			values: url.Values{"hash": {"a1"}},
+		},
+		{
+			name:   "POST /analysis/apply",
+			path:   "/zamazka/analysis/apply",
+			values: url.Values{"type": {"kino"}, "hash": {"h1"}, "main_file": {"a.mkv"}, "target_name": {"A.mkv"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.values.Encode()))
+			req.Host = "127.0.0.1:20260"
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", "https://evil.example")
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusForbidden, rec.Code)
+		})
+	}
+
+	require.Empty(t, downloadsSvc.deleteCalls)
+	require.False(t, retryCalled)
+	require.False(t, applyCalled)
+}

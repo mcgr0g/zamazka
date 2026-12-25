@@ -946,13 +946,13 @@ func TestMovieAndSeriesApply_DryRunAndApplyRoundTrip(t *testing.T) {
 		t.Parallel()
 
 		snap := domain.BuildInputSnapshot("m-rt-1", []domain.InputSnapshotFile{
-			{Path: "Dune.2021.mkv", Size: 2048, Kind: "video"},
-			{Path: "extra.mkv", Size: 512, Kind: "skip"},
+			{Path: "Dune (2021)/Dune.2021.mkv", Size: 2048, Kind: "video"},
+			{Path: "Dune (2021)/extra.mkv", Size: 512, Kind: "skip"},
 		}, "movie-v1", "cfg-movie-1")
 
 		expectedPlan := domain.MovieRenamePlan{
 			TorrentHash:    "m-rt-1",
-			MainSourceFile: "Dune.2021.mkv",
+			MainSourceFile: "Dune (2021)/Dune.2021.mkv",
 			TargetName:     "Dune (2021).mkv",
 			Title:          "Dune",
 			Year:           "2021",
@@ -961,9 +961,9 @@ func TestMovieAndSeriesApply_DryRunAndApplyRoundTrip(t *testing.T) {
 			DetectedParts:  []string{"Dune.2021.mkv", "Director's Cut"},
 			Snapshot:       snap,
 			Changes: []domain.MovieRenameChange{
-				{SourcePath: "Dune.2021.mkv", TargetPath: "Dune (2021).mkv"},
+				{SourcePath: "Dune (2021)/Dune.2021.mkv", TargetPath: "Dune (2021)/Dune (2021).mkv"},
 			},
-			SkippedFiles: []string{"extra.mkv"},
+			SkippedFiles: []string{"Dune (2021)/extra.mkv"},
 		}
 
 		analysisSvc := &fakeMovieAnalysisService{
@@ -1051,6 +1051,7 @@ func TestMovieAndSeriesApply_DryRunAndApplyRoundTrip(t *testing.T) {
 		require.Equal(t, 1, dryApplyForm.Find(`button[name="dry_run"][value="0"]`).Length())
 		dryHidden := extractHiddenFormValues(dryApplyForm)
 		require.NotEmpty(t, dryHidden.Get("snapshot_json"))
+		require.Equal(t, "Dune (2021)/Dune (2021).mkv", dryHidden.Get("target_path"))
 
 		// 3. Submit final Apply from DryRun result screen.
 		finalForm := extractHiddenFormValues(dryApplyForm)

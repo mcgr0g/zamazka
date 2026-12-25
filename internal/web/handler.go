@@ -289,6 +289,8 @@ func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 		return
 	}
 
+	csrf := http.NewCrossOriginProtection()
+
 	if h.downloads != nil {
 		downloadsPath := h.prefix + "/downloads"
 		deletePath := h.prefix + "/downloads/delete"
@@ -298,14 +300,14 @@ func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 
 		mux.HandleFunc("GET "+deletePath, h.handleDownloadDeleteForm)
 		mux.HandleFunc("HEAD "+deletePath, h.handleDownloadDeleteForm)
-		mux.HandleFunc("POST "+deletePath, h.handleDownloadDeleteSubmit)
+		mux.Handle("POST "+deletePath, csrf.Handler(http.HandlerFunc(h.handleDownloadDeleteSubmit)))
 	}
 
 	if h.downloads != nil || h.hasAnimeRetryService() || h.animeRetryHandler != nil {
 		retryPath := h.prefix + "/anime/retry"
 		mux.HandleFunc("GET "+retryPath, h.handleAnimeRetryHandoff)
 		mux.HandleFunc("HEAD "+retryPath, h.handleAnimeRetryHandoff)
-		mux.HandleFunc("POST "+retryPath, h.handleAnimeRetryHandoff)
+		mux.Handle("POST "+retryPath, csrf.Handler(http.HandlerFunc(h.handleAnimeRetryHandoff)))
 	}
 
 	if h.hasAnalysisRoutes() {
@@ -318,11 +320,10 @@ func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("POST "+analysisPath, h.handleAnalysisPost)
 		mux.HandleFunc("GET "+snapshotPath, h.handleAnalysisSnapshotGet)
 		mux.HandleFunc("HEAD "+snapshotPath, h.handleAnalysisSnapshotGet)
-		mux.HandleFunc("POST "+applyPath, h.handleAnalysisApplyPost)
+		mux.Handle("POST "+applyPath, csrf.Handler(http.HandlerFunc(h.handleAnalysisApplyPost)))
 	}
 
 	if h.history != nil {
-		csrf := http.NewCrossOriginProtection()
 		historyListPath := h.prefix + "/history"
 		historyDetailPath := h.prefix + "/history/{type}/{id}"
 		historyReportPath := h.prefix + "/history/{type}/{id}/report"

@@ -311,3 +311,76 @@ func TestRepositoryDeletePendingByHashCleansCheckpointsAndExternalArtifacts(t *t
 	require.Len(t, listExternalArtifactsForTest(t, repo, domain.CategoryAnime, "ha-applied"), 1)
 	require.Len(t, listExternalArtifactsForTest(t, repo, domain.CategorySerial, "hs-applied"), 1)
 }
+
+func TestRepositoryDeletePendingByHashProtectsProcessingAndPreparedFinalizationAnime(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	err := repo.SaveAnime(ctx, &domain.Anime{
+		ID:               "a-proc",
+		TorrentHash:      "ha-proc",
+		Title:            "Processing Anime",
+		Season:           1,
+		DetectedParts:    []string{"01"},
+		Strategy:         string(domain.StrategyRemux),
+		Mode:             "auto",
+		ProcessingStatus: string(domain.StatusProcessing),
+		Applied:          false,
+		SavePath:         "/dl/aproc",
+	})
+	require.NoError(t, err)
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "ha-proc", domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber: 1, TargetName: "Proc - S01E01.mkv", TargetFilePath: "/media/proc/1.mkv",
+		VideoPath: "01.mkv", BuildFingerprint: "fp-proc-1", FileSize: 100,
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime, TorrentHash: "ha-proc",
+		Kind: domain.ArtifactRemuxEpisode, FilePath: "/media/proc/1.mkv",
+	}))
+
+	err = repo.SaveAnime(ctx, &domain.Anime{
+		ID:               "a-staged",
+		TorrentHash:      "ha-staged",
+		Title:            "Staged Anime",
+		Season:           1,
+		DetectedParts:    []string{"01"},
+		Strategy:         string(domain.StrategyRemux),
+		Mode:             "auto",
+		ProcessingStatus: string(domain.StatusFailed),
+		Applied:          false,
+		SavePath:         "/dl/astaged",
+	})
+	require.NoError(t, err)
+	_, err = repo.store.ExecContext(ctx,
+		`UPDATE anime SET remux_finalization_json = '{"stage":"prepared"}' WHERE torrent_hash = 'ha-staged'`,
+	)
+	require.NoError(t, err)
+	require.NoError(t, repo.UpsertRemuxEpisode(ctx, "ha-staged", domain.AnimeCompletedEpisodeRecord{
+		EpisodeNumber: 1, TargetName: "Staged - S01E01.mkv", TargetFilePath: "/media/staged/1.mkv",
+		VideoPath: "01.mkv", BuildFingerprint: "fp-staged-1", FileSize: 200,
+	}))
+	require.NoError(t, repo.UpsertExternalArtifact(ctx, domain.ExternalArtifact{
+		ContentType: domain.CategoryAnime, TorrentHash: "ha-staged",
+		Kind: domain.ArtifactRemuxEpisode, FilePath: "/media/staged/1.mkv",
+	}))
+
+	require.NoError(t, repo.DeletePendingByHash(ctx, domain.CategoryAnime, "ha-proc"))
+	require.NoError(t, repo.DeletePendingByHash(ctx, domain.CategoryAnime, "ha-staged"))
+
+	procRow, err := repo.GetAnimeByHash(ctx, "ha-proc")
+	require.NoError(t, err)
+	require.NotNil(t, procRow)
+	require.Len(t, listExternalArtifactsForTest(t, repo, domain.CategoryAnime, "ha-proc"), 1)
+
+	stagedRow, err := repo.GetAnimeByHash(ctx, "ha-staged")
+	require.NoError(t, err)
+	require.NotNil(t, stagedRow)
+	require.Len(t, listExternalArtifactsForTest(t, repo, domain.CategoryAnime, "ha-staged"), 1)
+
+	var epCount int
+	err = repo.store.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM anime_remux_episodes WHERE torrent_hash IN ('ha-proc', 'ha-staged')`,
+	).Scan(&epCount)
+	require.NoError(t, err)
+	require.Equal(t, 2, epCount)
+}

@@ -570,7 +570,11 @@ func (r *Repository) DeletePendingByHash(ctx context.Context, contentType domain
 	case domain.CategoryKino:
 		query = `DELETE FROM kino WHERE torrent_hash = ? AND applied = 0`
 	case domain.CategoryAnime:
-		query = `DELETE FROM anime WHERE torrent_hash = ? AND applied = 0`
+		query = `DELETE FROM anime
+			WHERE torrent_hash = ?
+			  AND applied = 0
+			  AND processing_status <> 'processing'
+			  AND (remux_finalization_json IS NULL OR remux_finalization_json = '')`
 	default:
 		return fmt.Errorf("unsupported content type %q", contentType)
 	}

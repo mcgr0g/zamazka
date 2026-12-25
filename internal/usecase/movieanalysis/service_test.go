@@ -128,7 +128,30 @@ func TestService_AnalyzeMovie_ThreeStatesAndReadOnly(t *testing.T) {
 		require.Len(t, res.AllFiles, 4)
 		require.NotNil(t, res.Plan)
 		require.Equal(t, "Dune (2021).mkv", res.Plan.TargetName)
+		require.Len(t, res.Plan.Changes, 1)
+		require.Equal(t, "Dune (2021)/Dune (2021).mkv", res.Plan.Changes[0].SourcePath)
+		require.Equal(t, "Dune (2021)/Dune (2021).mkv", res.Plan.Changes[0].TargetPath)
 		require.Equal(t, []string{"GetDownload:h1", "GetFiles:h1"}, reader.calls)
+	})
+
+	t.Run("single-file torrent keeps rootless TargetPath", func(t *testing.T) {
+		t.Parallel()
+
+		reader := &fakeTorrentReader{
+			download: TorrentDownload{Hash: "h-single", Name: "Dune (2021).mkv", Category: "radarr", Size: 4800},
+			files: []TorrentFile{
+				{Name: "Dune (2021).mkv", Size: 4800},
+			},
+		}
+		svc := NewService(reader, testParser())
+
+		res, err := svc.AnalyzeMovie(ctx, domain.MovieAnalysisRequest{TorrentHash: "h-single"})
+		require.NoError(t, err)
+		require.Equal(t, domain.MovieAnalysisStateSuccess, res.State)
+		require.NotNil(t, res.Plan)
+		require.Equal(t, "Dune (2021).mkv", res.Plan.TargetName)
+		require.Len(t, res.Plan.Changes, 1)
+		require.Equal(t, "Dune (2021).mkv", res.Plan.Changes[0].TargetPath)
 	})
 
 	t.Run("conflicts when multiple recognized and unrecognized videos exist", func(t *testing.T) {

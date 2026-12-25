@@ -7,10 +7,12 @@ import (
 
 	"zamazka/internal/usecase/animeprocessing"
 	"zamazka/internal/usecase/applyprocessing"
+	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/processinghistory"
 )
 
 var (
+	_ downloads.MutationGuard         = (*torrentMutationGuard)(nil)
 	_ processinghistory.MutationGuard = (*torrentMutationGuard)(nil)
 	_ applyprocessing.MutationGuard   = (*torrentMutationGuard)(nil)
 	_ animeprocessing.MutationGuard   = (*torrentMutationGuard)(nil)

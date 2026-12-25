@@ -483,11 +483,20 @@ func buildRenamePlan(
 		Changes: []domain.MovieRenameChange{
 			{
 				SourcePath: selectedMain,
-				TargetPath: targetName,
+				TargetPath: buildTargetPath(selectedMain, targetName),
 			},
 		},
 		SkippedFiles: skipped,
 	}, ""
+}
+
+func buildTargetPath(sourcePath, targetName string) string {
+	slashSrc := domain.NormalizeSnapshotPath(sourcePath)
+	dir := path.Dir(slashSrc)
+	if dir != "." && dir != "" && dir != "/" {
+		return path.Join(dir, targetName)
+	}
+	return targetName
 }
 
 func isCleanSuccess(outcome *mediaparse.MovieParseOutcome, title, year, selectedMain string, plan *domain.MovieRenamePlan) bool {

@@ -62,11 +62,29 @@ type HistoryStore interface {
 	DeletePendingByHash(ctx context.Context, contentType domain.DownloadCategory, hash string) error
 }
 
+// MutationGuard сериализует мутации одной загрузки по хешу между прикладными сервисами.
+type MutationGuard interface {
+	Lock(ctx context.Context, hash string) (func(), error)
+}
+
 // Service реализует сценарии получения списков необработанных загрузок и их безопасного удаления.
 type Service struct {
 	client  TorrentClient
 	history HistoryStore
+	guard   MutationGuard
 	opts    Options
+}
+
+// SetMutationGuard подключает общую блокировку мутаций по хешу для защиты удаления от гонок.
+func (s *Service) SetMutationGuard(guard MutationGuard) {
+	s.guard = guard
+}
+
+func (s *Service) lockMutation(ctx context.Context, hash string) (func(), error) {
+	if s.guard == nil {
+		return func() {}, nil
+	}
+	return s.guard.Lock(ctx, hash)
 }
 
 // NewService создаёт прикладной сервис списков загрузок.
@@ -158,6 +176,20 @@ func (s *Service) GetDeleteCandidate(ctx context.Context, contentType domain.Dow
 
 // Delete подтверждённо удаляет необработанную загрузку вместе с файлами и очищает незавершённую запись попытки.
 func (s *Service) Delete(ctx context.Context, contentType domain.DownloadCategory, hash string) error {
+	if _, err := s.categoryFor(contentType); err != nil {
+		return err
+	}
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		return ErrDownloadNotFound
+	}
+
+	release, err := s.lockMutation(ctx, hash)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	item, err := s.GetDeleteCandidate(ctx, contentType, hash)
 	if err != nil {
 		return err

@@ -506,3 +506,96 @@ func TestGetDeleteCandidateAndDeleteRejectPreparedFinalization(t *testing.T) {
 		t.Fatalf("no delete calls allowed for prepared finalization")
 	}
 }
+
+type fakeMutationGuard struct {
+	events   []string
+	lockErr  error
+	gotHash  string
+	released bool
+}
+
+func (g *fakeMutationGuard) Lock(_ context.Context, hash string) (func(), error) {
+	g.gotHash = hash
+	g.events = append(g.events, "lock:"+hash)
+	if g.lockErr != nil {
+		return nil, g.lockErr
+	}
+	return func() {
+		g.released = true
+		g.events = append(g.events, "unlock:"+hash)
+	}, nil
+}
+
+type recordingTorrentClient struct {
+	*fakeTorrentClient
+	events *[]string
+}
+
+func (r *recordingTorrentClient) ListByCategory(ctx context.Context, category string) ([]downloads.Torrent, error) {
+	*r.events = append(*r.events, "list:"+category)
+	return r.fakeTorrentClient.ListByCategory(ctx, category)
+}
+
+func (r *recordingTorrentClient) Delete(ctx context.Context, hash string, deleteFiles bool) error {
+	*r.events = append(*r.events, "delete:"+hash)
+	return r.fakeTorrentClient.Delete(ctx, hash, deleteFiles)
+}
+
+type recordingHistoryStore struct {
+	*fakeHistoryStore
+	events *[]string
+}
+
+func (r *recordingHistoryStore) DeletePendingByHash(ctx context.Context, contentType domain.DownloadCategory, hash string) error {
+	*r.events = append(*r.events, "delete_history:"+hash)
+	return r.fakeHistoryStore.DeletePendingByHash(ctx, contentType, hash)
+}
+
+func TestDeleteUsesMutationGuardAroundCandidateCheckAndCleanup(t *testing.T) {
+	guard := &fakeMutationGuard{}
+	baseClient := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"radarr": {{Hash: "h-lock", Name: "Locked Movie"}},
+		},
+	}
+	baseHistory := &fakeHistoryStore{}
+	client := &recordingTorrentClient{fakeTorrentClient: baseClient, events: &guard.events}
+	history := &recordingHistoryStore{fakeHistoryStore: baseHistory, events: &guard.events}
+
+	svc := downloads.NewService(client, history, defaultOptions())
+	svc.SetMutationGuard(guard)
+
+	if err := svc.Delete(t.Context(), domain.CategoryKino, "  h-lock  "); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if !guard.released || guard.gotHash != "h-lock" {
+		t.Fatalf("expected guard lock/release for h-lock, got hash=%q released=%v", guard.gotHash, guard.released)
+	}
+	want := []string{"lock:h-lock", "list:radarr", "delete:h-lock", "delete_history:h-lock", "unlock:h-lock"}
+	if len(guard.events) != len(want) {
+		t.Fatalf("events = %v, want %v", guard.events, want)
+	}
+	for i := range want {
+		if guard.events[i] != want[i] {
+			t.Fatalf("event[%d] = %q, want %q (all=%v)", i, guard.events[i], want[i], guard.events)
+		}
+	}
+
+	lockErr := errors.New("canceled")
+	guard2 := &fakeMutationGuard{lockErr: lockErr}
+	client2 := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"radarr": {{Hash: "h-lock", Name: "Locked Movie"}},
+		},
+	}
+	history2 := &fakeHistoryStore{}
+	svc2 := downloads.NewService(client2, history2, defaultOptions())
+	svc2.SetMutationGuard(guard2)
+
+	if err := svc2.Delete(t.Context(), domain.CategoryKino, "h-lock"); !errors.Is(err, lockErr) {
+		t.Fatalf("Delete err = %v, want %v", err, lockErr)
+	}
+	if len(client2.deleteCalls) != 0 || len(history2.deleteCalls) != 0 {
+		t.Fatalf("no delete calls allowed when lock acquisition fails")
+	}
+}
