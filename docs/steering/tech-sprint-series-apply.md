@@ -58,7 +58,7 @@
     - заменить дублированный рендер `501 handoff_unavailable` в `handleSeriesApplyPost` на общий `renderApplyUnavailableHandoff`;
     - перевести форму подтверждения плана сериала в `series_analysis.html` на `multipart/form-data` (по аналогии с крупными аниме-формами), чтобы снизить раздувание URL-encoding на сезонах с большим числом серий.
 
-- [ ] **T8 (P2, линт). Устранить 2 предсуществующих `gocyclo`-предупреждения в `internal/usecase/animeprocessing`**
+- [x] **T8 (P2, линт). Устранить 2 предсуществующих `gocyclo`-предупреждения в `internal/usecase/animeprocessing`**
   - *Затронуто:* `internal/usecase/animeprocessing/flat_rename.go` (`computeIgnoreSubdirs`, сложность 17 > 15) и `internal/usecase/animeprocessing/remux.go` (`collectSupersededRemuxArtifacts`, сложность 16 > 15).
   - *Причина:* предупреждения выявлены при прогоне `golangci-lint` в ходе `T1` и блокируют полностью зелёный `mise run check`.
   - *Решение:* выделить небольшие чистые хелперы без изменения поведения, чтобы вернуть цикломатическую сложность обеих функций в предел `<= 15`.

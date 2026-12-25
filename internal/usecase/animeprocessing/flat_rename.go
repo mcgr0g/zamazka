@@ -782,35 +782,11 @@ func computeIgnoreSubdirs(commonRoot string, skippedFiles, fontFiles []string) [
 
 	collect := func(paths []string) {
 		for _, raw := range paths {
-			clean := normalizeSlashPath(raw)
-			if clean == "" {
+			ignoreDir, ok := resolveIgnoreSubdir(commonRoot, raw)
+			if !ok {
 				continue
 			}
-			rel := clean
-			if commonRoot != "" {
-				prefix := commonRoot + "/"
-				if !strings.HasPrefix(clean, prefix) {
-					continue
-				}
-				rel = strings.TrimPrefix(clean, prefix)
-			}
-			dir := path.Dir(rel)
-			if dir == "." || dir == "" || dir == "/" {
-				continue
-			}
-			top := strings.SplitN(dir, "/", 2)[0]
-			if top == "" || top == "." || top == parentDirSegment {
-				continue
-			}
-			ignoreDir := top
-			if strings.EqualFold(top, extrasDirName) {
-				parts := strings.SplitN(dir, "/", 3)
-				if len(parts) < 2 || parts[1] == "" || parts[1] == "." || parts[1] == parentDirSegment {
-					continue
-				}
-				ignoreDir = path.Join(top, parts[1])
-			}
-			if _, ok := seen[ignoreDir]; ok {
+			if _, exists := seen[ignoreDir]; exists {
 				continue
 			}
 			seen[ignoreDir] = struct{}{}
@@ -822,4 +798,35 @@ func computeIgnoreSubdirs(commonRoot string, skippedFiles, fontFiles []string) [
 	collect(fontFiles)
 	sort.Strings(subdirs)
 	return subdirs
+}
+
+func resolveIgnoreSubdir(commonRoot, raw string) (string, bool) {
+	clean := normalizeSlashPath(raw)
+	if clean == "" {
+		return "", false
+	}
+	rel := clean
+	if commonRoot != "" {
+		prefix := commonRoot + "/"
+		if !strings.HasPrefix(clean, prefix) {
+			return "", false
+		}
+		rel = strings.TrimPrefix(clean, prefix)
+	}
+	dir := path.Dir(rel)
+	if dir == "." || dir == "" || dir == "/" {
+		return "", false
+	}
+	top := strings.SplitN(dir, "/", 2)[0]
+	if top == "" || top == "." || top == parentDirSegment {
+		return "", false
+	}
+	if !strings.EqualFold(top, extrasDirName) {
+		return top, true
+	}
+	parts := strings.SplitN(dir, "/", 3)
+	if len(parts) < 2 || parts[1] == "" || parts[1] == "." || parts[1] == parentDirSegment {
+		return "", false
+	}
+	return path.Join(top, parts[1]), true
 }

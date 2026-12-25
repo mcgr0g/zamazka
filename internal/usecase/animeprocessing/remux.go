@@ -1625,16 +1625,7 @@ func (s *Service) collectSupersededRemuxArtifacts(
 	privateDirsByRoot := make(map[string]map[string]struct{})
 	for _, key := range keys {
 		cand := candidates[key]
-		if _, kept := keepKeys[key]; kept {
-			continue
-		}
-		if !cand.identity.IsComplete() {
-			continue
-		}
-		if foreignByKey[key] != "" || s.reservedOwner(cand.path, hash) != "" {
-			continue
-		}
-		if _, err := os.Lstat(cand.path); errors.Is(err, os.ErrNotExist) {
+		if !s.isSupersededRemuxCandidate(hash, key, &cand, foreignByKey, keepKeys) {
 			continue
 		}
 
@@ -1662,6 +1653,33 @@ func (s *Service) collectSupersededRemuxArtifacts(
 		supersededNames = append(supersededNames, filepath.Base(cand.path))
 	}
 
+	return finalizeSupersededScopes(scopesByRoot, privateDirsByRoot, supersededNames)
+}
+
+func (s *Service) isSupersededRemuxCandidate(
+	hash, key string,
+	cand *supersededCandidate,
+	foreignByKey map[string]string,
+	keepKeys map[string]struct{},
+) bool {
+	if _, kept := keepKeys[key]; kept {
+		return false
+	}
+	if !cand.identity.IsComplete() {
+		return false
+	}
+	if foreignByKey[key] != "" || s.reservedOwner(cand.path, hash) != "" {
+		return false
+	}
+	_, err := os.Lstat(cand.path)
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+func finalizeSupersededScopes(
+	scopesByRoot map[string]*domain.HistoryScope,
+	privateDirsByRoot map[string]map[string]struct{},
+	supersededNames []string,
+) ([]string, []domain.HistoryScope) {
 	if len(scopesByRoot) == 0 {
 		return nil, nil
 	}
@@ -1671,7 +1689,7 @@ func (s *Service) collectSupersededRemuxArtifacts(
 	}
 	sort.Strings(roots)
 
-	scopes = make([]domain.HistoryScope, 0, len(roots))
+	scopes := make([]domain.HistoryScope, 0, len(roots))
 	for _, root := range roots {
 		scope := scopesByRoot[root]
 		dirs := make([]string, 0, len(privateDirsByRoot[root]))
