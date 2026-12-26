@@ -69,7 +69,7 @@
   - _Depends: 1.2, 2.1, 2.2, 2.3, 3.1_
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.3, 3.4, 3.5, 4.1, 4.2, 4.3, 4.4, 5.1, 5.2, 5.3, 5.4, 5.5_
 
-- [ ] 4. Сквозная проверка и закрытие спецификации
+- [x] 4. Сквозная проверка и закрытие спецификации
   - Добавить изолированный браузерный smoke-тест `cmd/zamazka/post_actions_browser_test.go` (`chromedp` под `base_path` со стендом qBittorrent и локальным тестовым HTTP-сервером постера): карточка односерийного сериала → скачивание постера → создание `nfo-файла` → переход в «Правку названия» → смена названия и паттерна → `DryRun` → «Применить» → проверка обновления файла и `.nfo` и сохранности исходных имён в JSON-отчёте → удаление `nfo-файла`.
   - Выполнить полный шлюз `mise run check` и некешированный прогон `mise exec -- go test -race -count=1 ./...`.
   - После прохождения всех проверок обновить `docs/specs/post-actions/spec.json` (`phase: "implemented"`) и отметить `[x] post-actions` в `docs/steering/roadmap.md`.
@@ -80,4 +80,6 @@
 
 ## Implementation Notes
 
-_(Заполняется по мере реализации задач.)_
+- **Интеграционный тест (`cmd/zamazka/post_actions_integration_test.go`):** собирает реальные `db.Repository` (изолированная SQLite в `t.TempDir()`), `posterfetch.NewForTest(true)`, `postfs.New()`, `newQBPostActionsAdapter` над `httptest`-стабом qBittorrent, общий `newTorrentMutationGuard()`, реальные парсеры `mediaparse`, `postactions.Service`, `processinghistory.Service` и `web.NewHandler("/zamazka", ...)`. Покрыты оба ключевых сценария: односерийный сериал (скачивание JPEG-постера `<VideoStem>-poster.jpg`, создание `<VideoStem>.nfo`, предпросмотр, `DryRun` без мутаций, применение с переименованием в qBittorrent, пересозданием `.nfo`, переносом постера и сохранением исходного `SourceName` в JSON-отчёте, ручное удаление `.nfo`) и `anime remux` (WebP-постер `poster.webp`, `nfo-файл` для 1 серии, локальный перенос в `mediaRoot/NewTitle/Season 01/` с уборкой старых пустых папок и нулевыми `renameFile` в qBittorrent, последующее подтверждённое `DeleteRemuxOnly` без остатков).
+- **Браузерный smoke-тест (`cmd/zamazka/post_actions_browser_test.go`):** `TestPostActionsBuiltBinaryBrowserSmoke` под `ZAMAZKA_BROWSER_TEST=1` запускает собранный бинарник под `e2eBasePath` с изолированным `chromedp`: проверяет обогащение односерийного сериала → карточку истории → отказ SSRF-защиты бинарника на loopback URL постера → создание `.nfo` → правку названия → предпросмотр → `DryRun` → применение → пересозданный `.nfo` и сохранность `SourceName` в JSON-отчёте → удаление `.nfo`, а также отсутствие `<script>`, встроенный Bulma CSS и отсутствие внешних запросов.
+- **Локальная фикстура конфигурации для `post_actions_browser_test.go`:** выделен `writePostActionsE2EConfigFixture`, поддерживающий актуальный `address = "http://127.0.0.1:8080"` в `internal/infra/config/config.toml` (при необходимости стоит синхронизировать `writeE2EConfigFixture` в `welcome_browser_test.go` отдельной правкой).
