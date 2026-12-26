@@ -33,10 +33,12 @@ func (c *client) Login(ctx context.Context) error {
 	}()
 
 	if resp.StatusCode == http.StatusForbidden {
+		c.logger.Debug("qBittorrent login rejected", "status_code", resp.StatusCode)
 		return &qbtypes.AuthError{Message: "login rejected by server (HTTP 403)"}
 	}
 
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		c.logger.Debug("qBittorrent login rejected", "status_code", resp.StatusCode)
 		return &qbtypes.AuthError{Message: fmt.Sprintf("login rejected by server (HTTP %d)", resp.StatusCode)}
 	}
 
@@ -44,7 +46,8 @@ func (c *client) Login(ctx context.Context) error {
 	// applies Domain, Path, Secure, expiry and Max-Age precedence consistently
 	// both here and when the HTTP client sends subsequent requests.
 	session, _ := cookiejar.New(nil)
-	session.SetCookies(resp.Request.URL, resp.Cookies())
+	respCookies := resp.Cookies()
+	session.SetCookies(resp.Request.URL, respCookies)
 	downloadsURL, err := url.Parse(c.config.Address + "/api/v2/torrents/info")
 	if err != nil {
 		return &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork, Cause: err}
@@ -52,8 +55,15 @@ func (c *client) Login(ctx context.Context) error {
 	for _, cookie := range session.Cookies(downloadsURL) {
 		if cookie.Value != "" {
 			c.httpClient.Jar = session
+			c.logger.Debug("qBittorrent login succeeded", "status_code", resp.StatusCode, "response_cookies", len(respCookies))
 			return nil
 		}
 	}
+	c.logger.Debug(
+		"qBittorrent login missing usable session cookie",
+		"status_code", resp.StatusCode,
+		"response_cookies", len(respCookies),
+		"usable_cookies", 0,
+	)
 	return &qbtypes.AuthError{Message: "server did not provide a valid session cookie"}
 }

@@ -1,6 +1,7 @@
 package v3_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -42,6 +43,35 @@ func assertSafeLoginError(t *testing.T, err error, secrets ...string) {
 	}
 }
 
+func newLoginSessionTestServer(t *testing.T, prefix, setCookie string, status int, valid bool, wantCookie string) *httptest.Server {
+	t.Helper()
+	wantCookieName, _, _ := strings.Cut(setCookie, "=")
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == prefix+"/api/v2/auth/login" {
+			if r.Method != http.MethodPost || r.Header.Get("Cookie") != "" {
+				t.Errorf("login must be POST without prior cookies")
+			}
+			if setCookie != "" {
+				w.Header().Set("Set-Cookie", setCookie)
+			}
+			w.WriteHeader(status)
+			if status != http.StatusNoContent {
+				_, _ = io.WriteString(w, "private-response private-password")
+			}
+			return
+		}
+		cookie, err := r.Cookie(wantCookieName)
+		if valid {
+			if err != nil || cookie.Value != wantCookie {
+				t.Error("subsequent request did not send the server cookie name and value")
+			}
+		} else if r.Header.Get("Cookie") != "" {
+			t.Error("failed login retained cookies")
+		}
+		_, _ = io.WriteString(w, "[]")
+	}))
+}
+
 func TestLoginSession(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -51,11 +81,15 @@ func TestLoginSession(t *testing.T) {
 		prefix string
 	}{
 		{name: "server cookie name", cookie: "server_session_478=private-cookie; Path=/; HttpOnly", status: 200, valid: true},
+		{name: "no content with port-scoped cookie", cookie: "QBT_SID_8080=private-cookie; Path=/; HttpOnly; SameSite=Lax", status: 204, valid: true},
 		{name: "future expiry", cookie: "server_session_478=private-cookie; Path=/; Expires=Fri, 01 Jan 2100 00:00:00 GMT", status: 200, valid: true},
 		{name: "API prefix", cookie: "server_session_478=private-cookie; Path=/qbit/api/v2", status: 200, valid: true, prefix: "/qbit"},
 		{name: "max age overrides past expiry", cookie: "server_session_478=private-cookie; Path=/; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT", status: 200, valid: true},
 		{name: "matching domain", cookie: "server_session_478=private-cookie; Path=/; Domain=127.0.0.1", status: 200, valid: true},
 		{name: "missing", status: 200},
+		{name: "no content without cookie", status: 204},
+		{name: "no content with expired cookie", cookie: "QBT_SID_8080=private-cookie; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT", status: 204},
+		{name: "accepted status rejected", cookie: "QBT_SID_8080=private-cookie; Path=/", status: 202},
 		{name: "empty", cookie: "server_session_478=; Path=/", status: 200},
 		{name: "deleted", cookie: "server_session_478=private-cookie; Path=/; Max-Age=0", status: 200},
 		{name: "deletion overrides future expiry", cookie: "server_session_478=private-cookie; Path=/; Max-Age=0; Expires=Fri, 01 Jan 2100 00:00:00 GMT", status: 200},
@@ -69,28 +103,7 @@ func TestLoginSession(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const wantCookie = "private-cookie"
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == tc.prefix+"/api/v2/auth/login" {
-					if r.Method != http.MethodPost || r.Header.Get("Cookie") != "" {
-						t.Errorf("login must be POST without prior cookies")
-					}
-					if tc.cookie != "" {
-						w.Header().Set("Set-Cookie", tc.cookie)
-					}
-					w.WriteHeader(tc.status)
-					_, _ = io.WriteString(w, "private-response private-password")
-					return
-				}
-				cookie, err := r.Cookie("server_session_478")
-				if tc.valid {
-					if err != nil || cookie.Value != wantCookie {
-						t.Error("subsequent request did not send the server cookie name and value")
-					}
-				} else if r.Header.Get("Cookie") != "" {
-					t.Error("failed login retained cookies")
-				}
-				_, _ = io.WriteString(w, "[]")
-			}))
+			server := newLoginSessionTestServer(t, tc.prefix, tc.cookie, tc.status, tc.valid, wantCookie)
 			defer server.Close()
 			client := loginClient(t, server.URL+tc.prefix, time.Second)
 			err := client.Login(t.Context())
@@ -415,5 +428,82 @@ func TestLoginDrainsBodyForKeepAlive(t *testing.T) {
 	}
 	if !reused {
 		t.Fatal("expected subsequent request after Login to reuse keep-alive connection")
+	}
+}
+
+func TestLoginDebugLoggingIsDiagnosticAndSafe(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		cookie    string
+		wantErr   bool
+		wantParts []string
+	}{
+		{
+			name:      "rejected status logs status code without secrets",
+			status:    http.StatusFound,
+			cookie:    "QBT_SID_8080=private-cookie; Path=/",
+			wantErr:   true,
+			wantParts: []string{"status_code=302"},
+		},
+		{
+			name:      "unusable cookie logs cookie counts without secrets",
+			status:    http.StatusNoContent,
+			cookie:    "QBT_SID_8080=private-cookie; Path=/other",
+			wantErr:   true,
+			wantParts: []string{"status_code=204", "response_cookies=1", "usable_cookies=0"},
+		},
+		{
+			name:      "successful login logs status code and cookie count without secrets",
+			status:    http.StatusNoContent,
+			cookie:    "QBT_SID_8080=private-cookie; Path=/",
+			wantParts: []string{"status_code=204", "response_cookies=1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.cookie != "" {
+					w.Header().Set("Set-Cookie", tc.cookie)
+				}
+				w.WriteHeader(tc.status)
+				if tc.status != http.StatusNoContent {
+					_, _ = io.WriteString(w, "private-response-body")
+				}
+			}))
+			defer server.Close()
+
+			var logs bytes.Buffer
+			debugLogger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			client, err := v3.New(&config.QBittorrentConfig{
+				Address:    server.URL,
+				Username:   "private-user",
+				Password:   "private-password",
+				Timeout:    time.Second,
+				MaxRetries: 1,
+			}, debugLogger)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			err = client.Login(t.Context())
+			if tc.wantErr && err == nil {
+				t.Fatal("expected login error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected login error: %v", err)
+			}
+
+			output := logs.String()
+			for _, part := range tc.wantParts {
+				if !strings.Contains(output, part) {
+					t.Errorf("expected debug log to contain %q, got %q", part, output)
+				}
+			}
+			for _, secret := range []string{server.URL, "private-user", "private-password", "private-cookie", "private-response-body"} {
+				if strings.Contains(output, secret) {
+					t.Errorf("debug log disclosed secret %q: %q", secret, output)
+				}
+			}
+		})
 	}
 }

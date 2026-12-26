@@ -345,6 +345,41 @@ func TestSetCategoryAndRenameFileFormBodyAndAuthError(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "409")
 	})
+
+	t.Run("mutating POST operations accept 204 No Content and reject 202 Accepted", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			status  int
+			wantErr bool
+		}{
+			{name: "no content", status: http.StatusNoContent},
+			{name: "accepted rejected", status: http.StatusAccepted, wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.status)
+				}))
+				defer server.Close()
+
+				client := newTestClient(t, server.URL)
+				errs := []error{
+					client.CreateTags(t.Context(), []string{"zamazano"}),
+					client.AddTags(t.Context(), "h1", []string{"zamazano"}),
+					client.RemoveTags(t.Context(), "h1", []string{"zamazano"}),
+					client.SetCategory(t.Context(), "h1", "ani-ready"),
+					client.RenameFile(t.Context(), "h1", "a.mkv", "b.mkv"),
+					client.Delete(t.Context(), "h1", false),
+				}
+				for _, err := range errs {
+					if tc.wantErr {
+						require.Error(t, err)
+					} else {
+						require.NoError(t, err)
+					}
+				}
+			})
+		}
+	})
 }
 
 func TestGetDownloadsDecodesContentPath(t *testing.T) {

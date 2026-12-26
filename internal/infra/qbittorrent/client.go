@@ -15,6 +15,8 @@ import (
 //	благодаря частичной обратной совместимости qBittorrent-5.0 с qBittorrent-4.1
 //
 // v3 - https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)
+//
+//	включая совместимость с qBittorrent 5.2+ (ответы 200/204 без тела и cookie QBT_SID_<port>)
 func New(cfg *config.QBittorrentConfig, logger *slog.Logger) (qbtypes.Client, error) {
 	switch cfg.ApiVersion {
 	case "v2":
