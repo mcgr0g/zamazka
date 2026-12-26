@@ -122,7 +122,6 @@ type SeriesAnalysisResult struct {
 // SeriesSnapshotStrategy описывает правило разбора сериала в диагностическом снимке.
 type SeriesSnapshotStrategy struct {
 	Name          string `json:"name"`
-	HasRootFolder bool   `json:"has_root_folder"`
 	FolderPattern string `json:"folder_pattern,omitempty"`
 	FilePattern   string `json:"file_pattern"`
 }

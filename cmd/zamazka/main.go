@@ -341,7 +341,6 @@ func mapParseStrategies(raw []config.Strategy) []mediaparse.ParseStrategy {
 	for _, st := range raw {
 		strategies = append(strategies, mediaparse.ParseStrategy{
 			Name:          st.Name,
-			HasRootFolder: st.HasRootFolder,
 			FolderPattern: st.FolderPattern,
 			FilePattern:   st.FilePattern,
 		})

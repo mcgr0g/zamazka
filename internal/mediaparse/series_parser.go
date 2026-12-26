@@ -163,17 +163,15 @@ func evaluateSeriesStrategy(videoFiles []string, commonRoot string, st ParseStra
 	}
 
 	var folderMeta map[string]string
-	if st.HasRootFolder {
+	if folderPat != "" {
 		if commonRoot == "" {
 			return SeriesParseOutcome{}, false
 		}
-		if folderPat != "" {
-			meta, _, ok := ExtractMetadata(commonRoot, folderPat)
-			if !ok {
-				return SeriesParseOutcome{}, false
-			}
-			folderMeta = meta
+		meta, _, ok := ExtractMetadata(commonRoot, folderPat)
+		if !ok {
+			return SeriesParseOutcome{}, false
 		}
+		folderMeta = meta
 	}
 
 	outcome := SeriesParseOutcome{

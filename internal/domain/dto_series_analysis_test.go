@@ -152,7 +152,6 @@ func TestSeriesDiagnosticSnapshotJSON(t *testing.T) {
 			Strategies: []domain.SeriesSnapshotStrategy{
 				{
 					Name:          "strat1",
-					HasRootFolder: true,
 					FolderPattern: "%t S%s",
 					FilePattern:   "%* %e.%*",
 				},

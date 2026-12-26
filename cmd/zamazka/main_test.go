@@ -674,7 +674,6 @@ func TestNewAnimeParserFromConfigExtrasFallbackAndExplicitEmpty(t *testing.T) {
 				Strategies: []config.Strategy{
 					{
 						Name:          "test-strategy",
-						HasRootFolder: true,
 						FolderPattern: "%t TV-%s",
 						FilePattern:   "%* S%s ep.%e%*",
 					},
@@ -721,6 +720,58 @@ func TestNewAnimeParserFromConfigExtrasFallbackAndExplicitEmpty(t *testing.T) {
 			Directories: []string{"specials"},
 			Markers:     []string{"pv"},
 		}, parser.ExtrasRules())
+	})
+}
+
+func TestEmbeddedConfigAnimeParserRecognizesRealWorldReleases(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("CONFIG_DIR", "")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	parser := newAnimeParserFromConfig(cfg)
+
+	t.Run("season_ep_with_leading_tag", func(t *testing.T) {
+		classified := parser.ClassifyAnimeFiles([]string{
+			"Alpha Show S2/[rip-group]Alpha Show S2 ep.01[BDRemux].mkv",
+			"Alpha Show S2/[rip-group]Alpha Show S2 ep.02[BDRemux].mkv",
+			"Alpha Show S2/RUS Sound/[VoiceOne]/[rip-group]Alpha Show S2 ep.01[BDRemux].VoiceOne.mka",
+			"Alpha Show S2/RUS Subs/[SubOne]/[rip-group]Alpha Show S2 ep.01[BDRemux].SubOne.ass",
+			"Alpha Show S2/Bonus/Preview/[rip-group]Alpha Show S2 ep.01 Preview[BDRemux].mkv",
+		})
+		outcome := parser.ParseAnimeWithStrategies(classified, "Alpha Show S2")
+		require.Empty(t, outcome.UnrecognizedMedia)
+		require.Len(t, outcome.MatchedVideos, 2)
+		require.Equal(t, "Alpha Show", outcome.MatchedVideos[0].Title)
+		require.Equal(t, "2", outcome.MatchedVideos[0].Season)
+		require.Len(t, outcome.MatchedAudio, 1)
+		require.Equal(t, "VoiceOne", outcome.MatchedAudio[0].GroupName)
+		require.Len(t, outcome.MatchedSubtitles, 1)
+		require.Equal(t, "SubOne", outcome.MatchedSubtitles[0].GroupName)
+	})
+
+	t.Run("dash_pattern_with_v2_and_ogg", func(t *testing.T) {
+		classified := parser.ClassifyAnimeFiles([]string{
+			"Beta Show [720p]/[rip-team] Beta Show - 01 [720p][Multiple Subtitle].mkv",
+			"Beta Show [720p]/[rip-team] Beta Show - 08v2 [720p][Multiple Subtitle].mkv",
+			"Beta Show [720p]/[rip-team] Beta Show - 26 END [720p][Multiple Subtitle].mkv",
+			"Beta Show [720p]/Sound TeamC/[rip-team] Beta Show - 08v2 [720p][Multiple Subtitle].ogg",
+			"Beta Show [720p]/Sub TeamA/[rip-team] Beta Show - 08v2 [720p][Multiple Subtitle].ass",
+			"Beta Show [720p]/Sub TeamB/[rip-team] Beta Show - 08v2 [720p][Multiple Subtitle].ass",
+		})
+		outcome := parser.ParseAnimeWithStrategies(classified, "Beta Show [720p]")
+		require.Empty(t, outcome.UnrecognizedMedia)
+		require.Len(t, outcome.MatchedVideos, 3)
+		require.Equal(t, "Beta Show", outcome.MatchedVideos[0].Title)
+		require.Equal(t, 8, outcome.MatchedVideos[1].EpisodeNum)
+		require.Equal(t, 26, outcome.MatchedVideos[2].EpisodeNum)
+		require.Len(t, outcome.MatchedAudio, 1)
+		require.Equal(t, "Sound TeamC", outcome.MatchedAudio[0].GroupName)
+		require.Len(t, outcome.MatchedSubtitles, 2)
+		require.Equal(t, []string{"Sub TeamA", "Sub TeamB"}, []string{
+			outcome.MatchedSubtitles[0].GroupName,
+			outcome.MatchedSubtitles[1].GroupName,
+		})
 	})
 }
 

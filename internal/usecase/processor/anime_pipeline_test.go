@@ -80,7 +80,6 @@ func TestAnimePipeline_GroupingAllTracks(t *testing.T) {
 			Strategies: []config.Strategy{
 				{
 					Name:          "Многопапочный релиз аниме",
-					HasRootFolder: true,
 					FolderPattern: "%t TV-%s",
 					FilePattern:   "%* S%s ep.%e%*",
 				},

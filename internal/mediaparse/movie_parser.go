@@ -178,19 +178,17 @@ func matchVideoWithStrategy(filePath string, st ParseStrategy) (MovieVideoMatch,
 
 	var folderMeta map[string]string
 	var folderOK bool
-	if st.HasRootFolder {
+	if folderPat != "" {
 		rootFolder, directChild := splitRootFolder(filePath)
 		if rootFolder == "" {
 			return MovieVideoMatch{}, false
 		}
-		if folderPat != "" {
-			if filePat == "" && !directChild {
-				return MovieVideoMatch{}, false
-			}
-			folderMeta, _, folderOK = ExtractMetadata(rootFolder, folderPat)
-			if !folderOK {
-				return MovieVideoMatch{}, false
-			}
+		if filePat == "" && !directChild {
+			return MovieVideoMatch{}, false
+		}
+		folderMeta, _, folderOK = ExtractMetadata(rootFolder, folderPat)
+		if !folderOK {
+			return MovieVideoMatch{}, false
 		}
 	}
 

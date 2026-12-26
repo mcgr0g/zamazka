@@ -257,7 +257,6 @@ type AnimeAnalysisResult struct {
 // AnimeSnapshotStrategy описывает правило разбора аниме в диагностическом снимке.
 type AnimeSnapshotStrategy struct {
 	Name          string `json:"name"`
-	HasRootFolder bool   `json:"has_root_folder"`
 	FolderPattern string `json:"folder_pattern,omitempty"`
 	FilePattern   string `json:"file_pattern"`
 }

@@ -202,7 +202,6 @@ func (s *Service) BuildMovieSnapshot(ctx context.Context, req domain.MovieAnalys
 	for _, st := range strategies {
 		snapshotStrategies = append(snapshotStrategies, domain.MovieSnapshotStrategy{
 			Name:          st.Name,
-			HasRootFolder: st.HasRootFolder,
 			FolderPattern: st.FolderPattern,
 			FilePattern:   st.FilePattern,
 		})
@@ -452,11 +451,6 @@ func computeMovieConfigVersion(parser *mediaparse.MovieParser) string {
 	writeConfigUint32(h, len(strategies))
 	for i := range strategies {
 		writeConfigString(h, strategies[i].Name)
-		if strategies[i].HasRootFolder {
-			_, _ = h.Write([]byte{1})
-		} else {
-			_, _ = h.Write([]byte{0})
-		}
 		writeConfigString(h, strategies[i].FolderPattern)
 		writeConfigString(h, strategies[i].FilePattern)
 	}

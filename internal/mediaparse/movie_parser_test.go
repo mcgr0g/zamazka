@@ -11,14 +11,12 @@ func testMovieParser() *MovieParser {
 		[]ParseStrategy{
 			{
 				Name:          "Jellyfin Root",
-				HasRootFolder: true,
 				FolderPattern: "%t (%y)",
 				FilePattern:   "%t (%y)",
 			},
 			{
-				Name:          "Release Dot",
-				HasRootFolder: false,
-				FilePattern:   "%t.%y.%v.%*",
+				Name:        "Release Dot",
+				FilePattern: "%t.%y.%v.%*",
 			},
 		},
 		MediaExtensions{
@@ -119,14 +117,13 @@ func TestMovieParser_ParseMovieWithStrategies_PriorityAndMultiFile(t *testing.T)
 		require.Equal(t, []string{"unknown_file.mkv"}, outcome.UnrecognizedVideos)
 	})
 
-	t.Run("has_root_folder strategy rejects single-file and mismatched root folder", func(t *testing.T) {
+	t.Run("folder_pattern strategy rejects single-file and mismatched root folder", func(t *testing.T) {
 		t.Parallel()
 
 		rootParser := NewMovieParser(
 			[]ParseStrategy{
 				{
 					Name:          "RootRequired",
-					HasRootFolder: true,
 					FolderPattern: "%t (%y)",
 					FilePattern:   "%t.%y",
 				},
@@ -134,7 +131,7 @@ func TestMovieParser_ParseMovieWithStrategies_PriorityAndMultiFile(t *testing.T)
 			MediaExtensions{Video: []string{".mkv"}},
 		)
 
-		// Single-file torrent must NOT match a has_root_folder=true strategy.
+		// Single-file torrent must NOT match a strategy with folder_pattern.
 		outSingle := rootParser.ParseMovieWithStrategies([]string{"Matrix.1999.mkv"})
 		require.Empty(t, outSingle.MatchedVideos)
 		require.Equal(t, []string{"Matrix.1999.mkv"}, outSingle.UnrecognizedVideos)

@@ -3,43 +3,94 @@
 # ==============================================================================
 
 [[fixtures]]
-name = "1. Многопапочный релиз One Punch Man S2 со спешлами"
+name = "1. Многопапочный релиз Anime Show 1 S2 со спешлами"
 category = "anime"
-torrent_name = "One Punch Man TV-2"
-has_root_folder = true
-root_folder = "One Punch Man TV-2"
+torrent_name = "Anime Show 1 TV-2"
+root_folder = "Anime Show 1 TV-2"
 files = [
     # Видеофайлы в корне раздачи
-    "One Punch Man S2 ep.01 creditless OP ver.[BDRemux].mkv",
-    "One Punch Man S2 ep.01[BDRemux].mkv",
-    "One Punch Man S2 ep.02[BDRemux].mkv",
-    "One Punch Man S2 ep.03[BDRemux].mkv",
+    "Anime Show 1 S2 ep.01 creditless OP ver.[BDRemux].mkv",
+    "Anime Show 1 S2 ep.01[BDRemux].mkv",
+    "Anime Show 1 S2 ep.02[BDRemux].mkv",
+    "Anime Show 1 S2 ep.03[BDRemux].mkv",
     
-    # Внешние дорожки звука от AniPlague
-    "RUS Sound/[AniPlague]/One Punch Man S2 ep.01 creditless OP ver.[BDRemux].AniPlague.mka",
-    "RUS Sound/[AniPlague]/One Punch Man S2 ep.01[BDRemux].AniPlague.mka",
-    "RUS Sound/[AniPlague]/One Punch Man S2 ep.02[BDRemux].AniPlague.mka",
+    # Внешние дорожки звука от VoiceOne
+    "RUS Sound/[VoiceOne]/Anime Show 1 S2 ep.01 creditless OP ver.[BDRemux].VoiceOne.mka",
+    "RUS Sound/[VoiceOne]/Anime Show 1 S2 ep.01[BDRemux].VoiceOne.mka",
+    "RUS Sound/[VoiceOne]/Anime Show 1 S2 ep.02[BDRemux].VoiceOne.mka",
     
-    # Внешние дорожки звука от SHIZA Project
-    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.01 creditless OP ver.[BDRemux].SHIZA Project.mka",
-    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.01[BDRemux].SHIZA Project.mka",
-    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.02[BDRemux].SHIZA Project.mka",
-    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.03[BDRemux].SHIZA Project.mka",
-    "RUS Sound/[SHIZA Project]/One Punch Man S2 ep.04[BDRemux].SHIZA Project.mka",
+    # Внешние дорожки звука от VoiceTwo
+    "RUS Sound/[VoiceTwo]/Anime Show 1 S2 ep.01 creditless OP ver.[BDRemux].VoiceTwo.mka",
+    "RUS Sound/[VoiceTwo]/Anime Show 1 S2 ep.01[BDRemux].VoiceTwo.mka",
+    "RUS Sound/[VoiceTwo]/Anime Show 1 S2 ep.02[BDRemux].VoiceTwo.mka",
+    "RUS Sound/[VoiceTwo]/Anime Show 1 S2 ep.03[BDRemux].VoiceTwo.mka",
+    "RUS Sound/[VoiceTwo]/Anime Show 1 S2 ep.04[BDRemux].VoiceTwo.mka",
     
-    # Внешние субтитры от Cafesubs
-    "RUS Subs/[Cafesubs]/One Punch Man S2 ep.01 creditless OP ver.[BDRemux].Cafesubs.ass",
-    "RUS Subs/[Cafesubs]/One Punch Man S2 ep.01[BDRemux].Cafesubs.ass",
-    "RUS Subs/[Cafesubs]/One Punch Man S2 ep.02[BDRemux].Cafesubs.ass",
-    "RUS Subs/[Cafesubs]/One Punch Man S2 ep.03[BDRemux].Cafesubs.ass",
+    # Внешние субтитры от SubOne
+    "RUS Subs/[SubOne]/Anime Show 1 S2 ep.01 creditless OP ver.[BDRemux].SubOne.ass",
+    "RUS Subs/[SubOne]/Anime Show 1 S2 ep.01[BDRemux].SubOne.ass",
+    "RUS Subs/[SubOne]/Anime Show 1 S2 ep.02[BDRemux].SubOne.ass",
+    "RUS Subs/[SubOne]/Anime Show 1 S2 ep.03[BDRemux].SubOne.ass",
     
-    # Внешние субтитры от Crunchyroll
-    "RUS Subs/[Crunchyroll]/One Punch Man S2 ep.01 creditless OP ver.[BDRemux].Crunchyroll.ass",
-    "RUS Subs/[Crunchyroll]/One Punch Man S2 ep.01[BDRemux].Crunchyroll.ass"
+    # Внешние субтитры от SubTwo
+    "RUS Subs/[SubTwo]/Anime Show 1 S2 ep.01 creditless OP ver.[BDRemux].SubTwo.ass",
+    "RUS Subs/[SubTwo]/Anime Show 1 S2 ep.01[BDRemux].SubTwo.ass"
 ]
 [fixtures.expected]
-title = "One Punch Man"
+title = "Anime Show 1"
 season = "2"
 episode = "01"
 # Примечание: Для аниме-теста мы будем проверять не просто одну строку, 
 # а способность алгоритма сгруппировать эти файлы по ключу "01" в единый AnimeEpisode.
+
+[[fixtures]]
+name = "2. Многопапочный релиз с тегом видеогруппы в начале и папкой S2"
+category = "anime"
+torrent_name = "Alpha Show S2"
+root_folder = "Alpha Show S2"
+files = [
+    "[rip-group]Alpha Show S2 ep.01[BDRemux].mkv",
+    "[rip-group]Alpha Show S2 ep.02[BDRemux].mkv",
+    "[rip-group]Alpha Show S2 ep.01 creditless OP ver.[BDRemux].mkv",
+    "Bonus/Preview/[rip-group]Alpha Show S2 ep.01 Preview[BDRemux].mkv",
+    "RUS Sound/[VoiceOne]/[rip-group]Alpha Show S2 ep.01[BDRemux].VoiceOne.mka",
+    "RUS Sound/[VoiceOne]/[rip-group]Alpha Show S2 ep.02[BDRemux].VoiceOne.mka",
+    "RUS Sound/[VoiceTwo]/[rip-group]Alpha Show S2 ep.01[BDRemux].VoiceTwo.mka",
+    "RUS Sound/[VoiceTwo]/[rip-group]Alpha Show S2 ep.02[BDRemux].VoiceTwo.mka",
+    "RUS Subs/[SubOne]/[rip-group]Alpha Show S2 ep.01[BDRemux].SubOne.ass",
+    "RUS Subs/[SubOne]/[rip-group]Alpha Show S2 ep.02[BDRemux].SubOne.ass",
+    "RUS Subs/[SubOne]/надписи/[rip-group]Alpha Show S2 ep.01[BDRemux].SubOne.надписи.ass",
+    "RUS Subs/[SubOne]/надписи/[rip-group]Alpha Show S2 ep.02[BDRemux].SubOne.надписи.ass",
+    "RUS Subs/[SubTwo]/[rip-group]Alpha Show S2 ep.01[BDRemux].SubTwo.ass",
+    "RUS Subs/[SubTwo]/[rip-group]Alpha Show S2 ep.02[BDRemux].SubTwo.ass",
+]
+[fixtures.expected]
+title = "Alpha Show"
+season = "2"
+episode = "01"
+
+[[fixtures]]
+name = "3. Релиз через дефис с ревизией 08v2, 26 END и внешним звуком .ogg"
+category = "anime"
+torrent_name = "Beta Show [720p]"
+root_folder = "Beta Show [720p]"
+files = [
+    "[rip-team] Beta Show - 01 [720p][Multiple Subtitle].mkv",
+    "[rip-team] Beta Show - 08v2 [720p][Multiple Subtitle].mkv",
+    "[rip-team] Beta Show - 26 END [720p][Multiple Subtitle].mkv",
+    "Sound TeamC/[rip-team] Beta Show - 01 [720p][Multiple Subtitle].ogg",
+    "Sound TeamC/[rip-team] Beta Show - 08v2 [720p][Multiple Subtitle].ogg",
+    "Sound TeamC/[rip-team] Beta Show - 26 END [720p][Multiple Subtitle].ogg",
+    "Sub TeamA/[rip-team] Beta Show - 01 [720p][Multiple Subtitle].ass",
+    "Sub TeamA/[rip-team] Beta Show - 08v2 [720p][Multiple Subtitle].ass",
+    "Sub TeamA/[rip-team] Beta Show - 26 END [720p][Multiple Subtitle].ass",
+    "Sub TeamB/[rip-team] Beta Show - 01 [720p][Multiple Subtitle].ass",
+    "Sub TeamB/[rip-team] Beta Show - 08v2 [720p][Multiple Subtitle].ass",
+    "Sub TeamB/[rip-team] Beta Show - 26 END [720p][Multiple Subtitle].ass",
+    "Sub TeamA/Fonts/FontOne.ttf",
+    "Sub TeamB/Fonts/FontTwo.otf",
+]
+[fixtures.expected]
+title = "Beta Show"
+season = ""
+episode = "01"

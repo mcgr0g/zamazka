@@ -10,19 +10,16 @@ func testSeriesParser() *SeriesParser {
 	return NewSeriesParser(
 		[]ParseStrategy{
 			{
-				Name:          "Серия онгоинга без корневой папки",
-				HasRootFolder: false,
-				FilePattern:   "%t.S%sE%e.%*",
+				Name:        "Серия онгоинга без корневой папки",
+				FilePattern: "%t.S%sE%e.%*",
 			},
 			{
 				Name:          "Стандартный сизон пак для аниме последних лет",
-				HasRootFolder: true,
 				FolderPattern: "%t s%s",
 				FilePattern:   "%t TV-%s %e.%*",
 			},
 			{
 				Name:          "Сизон пак с альтернативным разделителем",
-				HasRootFolder: true,
 				FolderPattern: "%t TV-%s",
 				FilePattern:   "%* %e.%*",
 			},

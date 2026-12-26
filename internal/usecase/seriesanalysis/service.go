@@ -215,7 +215,6 @@ func (s *Service) BuildSeriesSnapshot(ctx context.Context, req domain.SeriesAnal
 	for _, st := range strategies {
 		snapshotStrategies = append(snapshotStrategies, domain.SeriesSnapshotStrategy{
 			Name:          st.Name,
-			HasRootFolder: st.HasRootFolder,
 			FolderPattern: st.FolderPattern,
 			FilePattern:   st.FilePattern,
 		})
@@ -588,11 +587,6 @@ func computeSeriesConfigVersion(parser *mediaparse.SeriesParser) string {
 	writeConfigUint32(h, len(strategies))
 	for i := range strategies {
 		writeConfigString(h, strategies[i].Name)
-		if strategies[i].HasRootFolder {
-			_, _ = h.Write([]byte{1})
-		} else {
-			_, _ = h.Write([]byte{0})
-		}
 		writeConfigString(h, strategies[i].FolderPattern)
 		writeConfigString(h, strategies[i].FilePattern)
 	}

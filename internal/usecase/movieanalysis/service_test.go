@@ -41,7 +41,6 @@ func testParser() *mediaparse.MovieParser {
 		[]mediaparse.ParseStrategy{
 			{
 				Name:          "Jellyfin",
-				HasRootFolder: true,
 				FolderPattern: "%t (%y)",
 				FilePattern:   "%t (%y)",
 			},
@@ -139,7 +138,7 @@ func TestService_AnalyzeMovie_ThreeStatesAndReadOnly(t *testing.T) {
 
 		singleParser := mediaparse.NewMovieParser(
 			[]mediaparse.ParseStrategy{
-				{Name: "SingleFile", HasRootFolder: false, FilePattern: "%t (%y)"},
+				{Name: "SingleFile", FilePattern: "%t (%y)"},
 			},
 			mediaparse.MediaExtensions{Video: []string{".mkv"}},
 		)

@@ -70,7 +70,7 @@ func (s *Service) ProcessTorrentAnalysis(ctx context.Context, hash string, cat d
 }
 
 // detectRootFolder вычисляет имя корневого каталога из относительных путей файлов.
-// Если файлы лежат в куче (без папки) или папок несколько — возвращает пустую строку (has_root_folder = false).
+// Если файлы лежат в куче (без папки) или папок несколько — возвращает пустую строку.
 func detectRootFolder(files []string) string {
 	if len(files) == 0 {
 		return ""

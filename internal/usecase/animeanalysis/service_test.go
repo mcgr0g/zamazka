@@ -121,14 +121,12 @@ func testAnimeParser() *mediaparse.AnimeParser {
 		[]mediaparse.ParseStrategy{
 			{
 				Name:          "Многопапочный релиз с внешними дорожками",
-				HasRootFolder: true,
 				FolderPattern: "%t TV-%s",
 				FilePattern:   "%* S%s ep.%e%*",
 			},
 			{
-				Name:          "Сизон пак с группой",
-				HasRootFolder: false,
-				FilePattern:   "[%g] %t - S%sE%e%*",
+				Name:        "Сизон пак с группой",
+				FilePattern: "[%g] %t - S%sE%e%*",
 			},
 		},
 		mediaparse.MediaExtensions{
@@ -1663,7 +1661,6 @@ func TestAnalyzeAnime_RefinementPreservesStrategyContextAndModeAuto(t *testing.T
 		[]mediaparse.ParseStrategy{
 			{
 				Name:          "Папка задаёт название и сезон",
-				HasRootFolder: true,
 				FolderPattern: "%t S%s",
 				FilePattern:   "ep.%e%*",
 			},

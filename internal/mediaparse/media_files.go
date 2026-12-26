@@ -9,7 +9,6 @@ import (
 // ParseStrategy описывает одно правило разбора имени раздачи без привязки к конфигурации.
 type ParseStrategy struct {
 	Name          string
-	HasRootFolder bool
 	FolderPattern string
 	FilePattern   string
 }

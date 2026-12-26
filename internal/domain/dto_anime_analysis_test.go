@@ -302,7 +302,6 @@ func TestAnimeDiagnosticSnapshotJSONSanitization(t *testing.T) {
 			Strategies: []domain.AnimeSnapshotStrategy{
 				{
 					Name:          "anime-root",
-					HasRootFolder: true,
 					FolderPattern: "%t S%s",
 					FilePattern:   "[%g] %e.%*",
 				},

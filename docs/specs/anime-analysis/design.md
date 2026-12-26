@@ -286,8 +286,8 @@ sequenceDiagram
   - Выделяет шрифты (`FontFiles`, расширения `.ttf`, `.otf`, сортировка лексикографически) и прочие немедийные файлы (`NonMediaFiles`) без влияния на ошибки и конфликты эпизодов.
   - Распределяет оставшиеся медиафайлы на `VideoFiles`, `AudioFiles`, `SubtitleFiles` по настроенным расширениям `MediaExtensions`.
 - `ParseAnimeWithStrategies(classified AnimeClassification, torrentName string)` и `ParseAnimeWithPattern(...)`:
-  - Определяет корневую папку через `detectCommonRootFolder(allPaths)`; при отсутствии общего префикса в путях использует непустое `torrentName` как запасной `rootFolder` для стратегий с `HasRootFolder = true` (без отсечения префикса при разборе путей).
-  - При `HasRootFolder == true` и непустом `FolderPattern` требует совпадения `ExtractMetadata(rootFolder, folderPat)`.
+  - Определяет корневую папку через `detectCommonRootFolder(allPaths)`; при отсутствии общего префикса в путях использует непустое `torrentName` как запасной `rootFolder` для стратегий с непустым `FolderPattern` (без отсечения префикса при разборе путей).
+  - При непустом `FolderPattern` требует совпадения `ExtractMetadata(rootFolder, folderPat)`.
   - При авторазборе первой активной стратегией считается первая по приоритету стратегия, чей `FilePattern` распознал хотя бы один видеофайл с номером серии `%e`. Далее **и видеофайлы, и внешние аудио/субтитры** разбираются строго этим активным `FilePattern` (либо ручным паттерном при пересчёте) по `baseNameWithExt`, без скрытого перебора остальных стратегий-кандидатов: несовпавшие дорожки отправляются в `UnrecognizedMedia` со статусом `conflicts` для ручной корректировки паттерна (`5.9`, `6.3`).
   - Для видеофайлов и внешних аудио/субтитров извлекает `title`, `season`, `episode` (и опционально `group`) через `coalesce(fileMeta[...], folderMeta[...])`.
   - Для каждой внешней аудио- и субтитровой дорожки определяет `GroupName` и `Language`: (1) из захвата `%g` при наличии; (2) иначе из самого глубокого подкаталога (после снятия общего `rootFolder`), пропуская контейнерные папки вроде `RUS Sound`, `RUS Subs`, `Audio`, `Sound`, `Subs`, `Subtitles`, `Voice`, `Dub` и очищая внешние скобки `[...]` / `(...)`; (3) иначе из последнего неслужебного суффикса имени или `"Без группы"`. Язык определяется по маркерам `eng`/`en` → `"en"`, `jpn`/`ja`/`jap` → `"ja"`, по умолчанию `"ru"`.
@@ -676,7 +676,6 @@ type AnimeAnalysisResult struct {
 
 type AnimeSnapshotStrategy struct {
 	Name          string `json:"name"`
-	HasRootFolder bool   `json:"has_root_folder"`
 	FolderPattern string `json:"folder_pattern,omitempty"`
 	FilePattern   string `json:"file_pattern"`
 }

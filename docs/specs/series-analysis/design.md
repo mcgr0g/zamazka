@@ -58,7 +58,7 @@
 
 - В `internal/web/downloads.go` `handleAnalysisHandoff` обрабатывает только `CategoryKino`, а для `CategorySerial` возвращает `501 Not Implemented`.
 - В `internal/web/handler.go` маршруты `POST /analysis`, `GET /analysis/snapshot` и `POST /analysis/apply` подключены напрямую к movie-обработчикам.
-- В `internal/mediaparse/movie_parser.go` уже реализованы чистые структуры `ParseStrategy` и `MediaExtensions`, но при `HasRootFolder = true` совпадение файла не требует обязательного совпадения `FolderPattern`, что несовместимо со стратегией `serial_parser` вида `folder_pattern = "%t TV-%s"`, `file_pattern = "%* %e.%*"`.
+- В `internal/mediaparse/movie_parser.go` уже реализованы чистые структуры `ParseStrategy` и `MediaExtensions`, но при непустом `FolderPattern` совпадение файла не требует обязательного совпадения `FolderPattern`, что несовместимо со стратегией `serial_parser` вида `folder_pattern = "%t TV-%s"`, `file_pattern = "%* %e.%*"`.
 - В `internal/domain/errors_movie_analysis.go` и `cmd/zamazka/movie_analysis_adapter.go` логика ошибок и чтения раздачи из qBittorrent дублируется для следующего типа контента.
 
 ### Architecture Pattern & Boundary Map
@@ -83,7 +83,7 @@ flowchart LR
 
 **Ключевые архитектурные решения** (обоснование альтернатив — в [research.md](research.md)):
 - Обобщение общих sentinel-ошибок анализа (`errors_analysis.go`), примитивов классификации файлов (`media_files.go`) и read-only чтения раздачи в `cmd/zamazka` с чистым обновлением потребителей `movieanalysis` без шимов.
-- Раздельные `SeriesParser` и `SeriesAnalyzer`: строгая проверка `FolderPattern` при `HasRootFolder = true`, извлечение общей корневой папки из путей видеофайлов, проверка непрерывности на интервале от минимального до максимального найденного эпизода и сохранение относительных подкаталогов в `TargetPath`.
+- Раздельные `SeriesParser` и `SeriesAnalyzer`: строгая проверка непустого `FolderPattern`, извлечение общей корневой папки из путей видеофайлов, проверка непрерывности на интервале от минимального до максимального найденного эпизода и сохранение относительных подкаталогов в `TargetPath`.
 - По-эпизодная карта выбора основного видео в `SeriesAnalysisRequest` и единая диспетчеризация `/analysis`, `/analysis/snapshot` и `/analysis/apply` в `internal/web` с двумя кнопками («Пробный запуск (DryRun)» и «Применить» / «Применить частичную сборку»).
 
 ### Technology Stack
@@ -285,7 +285,7 @@ type SeriesAnalysisRequest struct {
 - `media_files.go` выносит общие чистые структуры `ParseStrategy`, `MediaExtensions`, `PlaceholderDoc`, `FileClassification` и методы классификации/очистки путей без импорта `internal/infra/config` (`movie_parser.go` переиспользует их напрямую).
 - `SeriesParser.ParseSeriesWithStrategies(videoFiles []string)`:
   - Вычисляет общий корневой каталог по видеофайлам (`detectCommonRootFolder`: непустое первое звено пути при совпадении у всех видеофайлов; иначе `""`).
-  - Проверяет стратегии `serial_parser.strategies` по приоритету (4.1). Если `HasRootFolder == true`: при отсутствии корневого каталога стратегия пропускается; при непустом `FolderPattern` его совпадение с корневой папкой (`ExtractMetadata(commonRoot, folderPat)`) обязательно (чтобы широкие маски вроде `%* %e.%*` не перехватывали чужие раздачи).
+  - Проверяет стратегии `serial_parser.strategies` по приоритету (4.1). Если задан непустой `FolderPattern`: при отсутствии корневого каталога стратегия пропускается; совпадение `FolderPattern` с корневой папкой (`ExtractMetadata(commonRoot, folderPat)`) обязательно (чтобы широкие маски вроде `%* %e.%*` не перехватывали чужие раздачи).
   - Для каждого видеофайла сопоставляет `FilePattern` с полным базовым именем файла **с расширением** (`path.Base(slashPath)`, аналогично `UniversalParser`, а не `baseNameWithoutExt`): это обязательно для штатных стратегий 2 (`%t TV-%s %e.%*`) и 3 (`%* %e.%*`), где точка перед `%*` опирается на расширение, а для масок без `.%*` `TranslatePattern` автоматически добавляет `.*$`.
   - Объединяет поля файла и корневой папки через `coalesce(fileMeta[...], folderMeta[...])` для `title`, `season` и `episode` (`Title` очищается `cleanExtractedField`, `Season` и `Episode` проверяются как неотрицательные целые через `strconv.Atoi`), требуя непустой корректный `episode`.
   - Первая стратегия, распознавшая хотя бы один видеофайл с непустым номером эпизода (4.2), применяется ко всем видеофайлам раздачи, разделяя их на `MatchedVideos` и `UnrecognizedVideos`.
@@ -479,7 +479,6 @@ type SeriesAnalysisResult struct {
 
 type SeriesSnapshotStrategy struct {
 	Name          string `json:"name"`
-	HasRootFolder bool   `json:"has_root_folder"`
 	FolderPattern string `json:"folder_pattern,omitempty"`
 	FilePattern   string `json:"file_pattern"`
 }
@@ -533,7 +532,7 @@ type SeriesDiagnosticSnapshot struct {
 ## Testing Strategy
 
 - **Unit Tests (`internal/mediaparse/series_parser_test.go`):**
-  - Разбор одиночного онгоинга, сизон-паков из `testdata/series_fixtures.toml` и простых аниме-раздач с `HasRootFolder = true` (включая стратегии 2 `%t TV-%s %e.%*` и 3 `%* %e.%*`, сопоставление с полным `path.Base` с расширением и слияние `title`/`season` через `coalesce(fileMeta, folderMeta)`); отказ стратегии 3 при несовпадении `FolderPattern`; ручной разбор паттерном с `.%*` и без него.
+  - Разбор одиночного онгоинга, сизон-паков из `testdata/series_fixtures.toml` и простых аниме-раздач с непустым `FolderPattern` (включая стратегии 2 `%t TV-%s %e.%*` и 3 `%* %e.%*`, сопоставление с полным `path.Base` с расширением и слияние `title`/`season` через `coalesce(fileMeta, folderMeta)`); отказ стратегии 3 при несовпадении `FolderPattern`; ручной разбор паттерном с `.%*` и без него.
   - Классификация немедийных файлов, вспомогательных аудио/субтитров и нераспознанных видеофайлов (7.1).
   - Нормализация `FormatSeriesTargetName` (`S04E01`, `S05E105`, санитизация `/`, `\`, отказ при пустом названии/сезоне/эпизоде).
 - **Unit / Component Tests (`internal/usecase/seriesanalysis/service_test.go`):**

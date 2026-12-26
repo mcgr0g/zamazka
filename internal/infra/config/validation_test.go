@@ -963,7 +963,6 @@ func TestLoadValidatesVideoExtensionsAndParserStrategies(t *testing.T) {
 		{"serial_blank_file_pattern", `strategies = [{name = "series", file_pattern = "%t"}]`, `strategies = [{name = "series", file_pattern = "   "}]`, "serial_parser.strategies[0].file_pattern"},
 		{"kino_missing_file_pattern", `strategies = [{name = "movie", file_pattern = "%t"}]`, `strategies = [{name = "movie"}]`, "kino_parser.strategies[0].file_pattern"},
 		{"anime_blank_file_pattern", `strategies = [{name = "anime", file_pattern = "%t"}]`, `strategies = [{name = "anime", file_pattern = ""}]`, "anime_parser.strategies[0].file_pattern"},
-		{"anime_root_folder_missing_pattern", `strategies = [{name = "anime", file_pattern = "%t"}]`, `strategies = [{name = "anime", has_root_folder = true, file_pattern = "%t"}]`, "anime_parser.strategies[0].folder_pattern"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, absent := t.TempDir(), t.TempDir()

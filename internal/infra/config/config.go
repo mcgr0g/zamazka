@@ -108,7 +108,6 @@ type AnimeExtrasConfig struct {
 }
 type Strategy struct {
 	Name          string `mapstructure:"name"`
-	HasRootFolder bool   `mapstructure:"has_root_folder"`
 	FolderPattern string `mapstructure:"folder_pattern"`
 	FilePattern   string `mapstructure:"file_pattern"`
 }
@@ -559,14 +558,6 @@ func validateParserStrategies(source, key string, strategies []Strategy) error {
 				Stage:  StageValidate,
 				Source: source,
 				Key:    key + "[" + strconv.Itoa(i) + "].file_pattern",
-				Err:    errRequiredValue,
-			}
-		}
-		if strategies[i].HasRootFolder && strings.TrimSpace(strategies[i].FolderPattern) == "" {
-			return &LoadError{
-				Stage:  StageValidate,
-				Source: source,
-				Key:    key + "[" + strconv.Itoa(i) + "].folder_pattern",
 				Err:    errRequiredValue,
 			}
 		}

@@ -120,7 +120,7 @@ func TestLoadDoesNotMergeOrLeakBetweenCalls(t *testing.T) {
 	first, second, absent := t.TempDir(), t.TempDir(), t.TempDir()
 	writeSource(t, first, sourceFixture("/first-only"))
 	fixture := strings.Replace(sourceFixture("/second"), "base_path = \"/second\"\n", "", 1)
-	fixture = strings.Replace(fixture, `audio = ["mka", "mp3", "aac", "flac", "m4a"]`, "", 1)
+	fixture = strings.Replace(fixture, `audio = ["mka", "mp3", "aac", "flac", "m4a", "ogg"]`, "", 1)
 	writeSource(t, second, fixture)
 	one, err := load(first, absent, absent)
 	if err != nil {

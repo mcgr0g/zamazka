@@ -34,7 +34,7 @@ func TranslatePattern(mask string) string {
 	// Флаг (?i) в начале гарантирует полную регистронезависимость (S05 == s05).
 	regexReplacer := strings.NewReplacer(
 		"CUSTOMTOKENSEASON", `(?P<season>\d+)`,
-		"CUSTOMTOKENEPISODE", `(?P<episode>\d+)`,
+		"CUSTOMTOKENEPISODE", `(?P<episode>\d+)(?:v\d+)?`, // Необязательный суффикс ревизии серии (например, 08v2) не попадает в номер эпизода
 		"CUSTOMTOKENYEAR", `(?P<year>\d{4})`,
 		"CUSTOMTOKENVERSION", `(?P<version>.+)`,
 		"CUSTOMTOKENGROUP", `(?P<group>.+)`,

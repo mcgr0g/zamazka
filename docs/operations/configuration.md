@@ -91,7 +91,7 @@ HTTP-сервер слушает loopback-адрес `127.0.0.1:<port>` и пр�
 ```toml
 [name_parser.extensions]
 video = ["mkv", "mp4", "avi", "mov"]
-audio = ["mka", "mp3", "aac", "flac", "m4a"]
+audio = ["mka", "mp3", "aac", "flac", "m4a", "ogg"]
 subtitles = ["ass", "srt", "vtt"]
 ```
 
@@ -100,7 +100,7 @@ subtitles = ["ass", "srt", "vtt"]
 
 ### Стратегии разбора имён
 
-Списки стратегий `[[serial_parser.strategies]]`, `[[kino_parser.strategies]]` и `[[anime_parser.strategies]]` обязательны: каждый из трёх списков должен содержать хотя бы одну стратегию. У каждой стратегии должен быть задан непустой `file_pattern`, а при `has_root_folder = true` — также непустой `folder_pattern`. Порядок элементов в массиве задаёт приоритет; синтаксис плейсхолдеров и правила компиляции масок описаны в [contracts/parsing-and-naming.md](../system/contracts/parsing-and-naming.md).
+Списки стратегий `[[serial_parser.strategies]]`, `[[kino_parser.strategies]]` и `[[anime_parser.strategies]]` обязательны: каждый из трёх списков должен содержать хотя бы одну стратегию. У каждой стратегии должен быть задан непустой `file_pattern`; необязательный `folder_pattern` при непустом значении требует совпадения с корневой папкой раздачи. Порядок элементов в массиве задаёт приоритет; синтаксис плейсхолдеров и правила компиляции масок описаны в [contracts/parsing-and-naming.md](../system/contracts/parsing-and-naming.md).
 
 ### Правила бонусов аниме (`[anime_parser.extras]`)
 

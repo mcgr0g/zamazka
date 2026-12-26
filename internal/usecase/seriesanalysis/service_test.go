@@ -41,7 +41,6 @@ func testParser() *mediaparse.SeriesParser {
 		[]mediaparse.ParseStrategy{
 			{
 				Name:          "Jellyfin",
-				HasRootFolder: true,
 				FolderPattern: "%t S%s",
 				FilePattern:   "%t S%sE%e.%*",
 			},
@@ -51,7 +50,6 @@ func testParser() *mediaparse.SeriesParser {
 			},
 			{
 				Name:          "AnimeFolder",
-				HasRootFolder: true,
 				FolderPattern: "%t TV-%s",
 				FilePattern:   "%* %e.%*",
 			},
@@ -997,7 +995,6 @@ func TestAnalyzeSeries_PreservesStrategyContextWhenManualFalse(t *testing.T) {
 	parser := mediaparse.NewSeriesParser(
 		[]mediaparse.ParseStrategy{{
 			Name:          "RootFolderSeason",
-			HasRootFolder: true,
 			FolderPattern: "%t TV-%s",
 			FilePattern:   "%* %e.%*",
 		}},

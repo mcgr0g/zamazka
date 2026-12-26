@@ -63,12 +63,12 @@ func (e *Engine) GetParser(category domain.DownloadCategory) (*UniversalParser, 
 func matchStrategy(strategy config.Strategy, torrentName string, files []string) (*ParsedMetadata, bool) {
 	var folderMeta map[string]string
 
-	if strategy.HasRootFolder {
+	if folderPat := strings.TrimSpace(strategy.FolderPattern); folderPat != "" {
 		if torrentName == "" {
 			return nil, false
 		}
 		var ok bool
-		folderMeta, _, ok = ExtractMetadata(torrentName, strategy.FolderPattern)
+		folderMeta, _, ok = ExtractMetadata(torrentName, folderPat)
 		if !ok {
 			return nil, false
 		}

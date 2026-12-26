@@ -479,17 +479,15 @@ func evaluateAnimeStrategy(classified *AnimeClassification, commonRoot, rootFold
 	}
 
 	var folderMeta map[string]string
-	if st.HasRootFolder {
+	if folderPat != "" {
 		if rootFolder == "" {
 			return AnimeParseOutcome{}, false
 		}
-		if folderPat != "" {
-			meta, _, ok := ExtractMetadata(rootFolder, folderPat)
-			if !ok {
-				return AnimeParseOutcome{}, false
-			}
-			folderMeta = meta
+		meta, _, ok := ExtractMetadata(rootFolder, folderPat)
+		if !ok {
+			return AnimeParseOutcome{}, false
 		}
+		folderMeta = meta
 	}
 
 	outcome := AnimeParseOutcome{

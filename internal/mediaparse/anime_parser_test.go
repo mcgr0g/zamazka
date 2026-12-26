@@ -19,13 +19,12 @@ type animeFixtureFile struct {
 }
 
 type animeFixtureCase struct {
-	Name          string   `mapstructure:"name"`
-	Category      string   `mapstructure:"category"`
-	TorrentName   string   `mapstructure:"torrent_name"`
-	HasRootFolder bool     `mapstructure:"has_root_folder"`
-	RootFolder    string   `mapstructure:"root_folder"`
-	Files         []string `mapstructure:"files"`
-	Expected      struct {
+	Name        string   `mapstructure:"name"`
+	Category    string   `mapstructure:"category"`
+	TorrentName string   `mapstructure:"torrent_name"`
+	RootFolder  string   `mapstructure:"root_folder"`
+	Files       []string `mapstructure:"files"`
+	Expected    struct {
 		Title   string `mapstructure:"title"`
 		Season  string `mapstructure:"season"`
 		Episode string `mapstructure:"episode"`
@@ -37,20 +36,17 @@ func testAnimeParser() *AnimeParser {
 		[]ParseStrategy{
 			{
 				Name:          "Многопапочный релиз с внешними дорожками",
-				HasRootFolder: true,
 				FolderPattern: "%t TV-%s",
 				FilePattern:   "%* S%s ep.%e%*",
 			},
 			{
 				Name:          "Сизон пак с альтернативным разделителем",
-				HasRootFolder: true,
 				FolderPattern: "%t TV-%s",
 				FilePattern:   "%* %e.%*",
 			},
 			{
-				Name:          "Простой релиз с группой",
-				HasRootFolder: false,
-				FilePattern:   "[%g] %t - %e %*",
+				Name:        "Простой релиз с группой",
+				FilePattern: "[%g] %t - %e %*",
 			},
 		},
 		MediaExtensions{
@@ -241,7 +237,7 @@ func TestAnimeParser_ClassifyAnimeFiles(t *testing.T) {
 	})
 }
 
-func TestAnimeParser_ParseFixture_OnePunchMan(t *testing.T) {
+func TestAnimeParser_ParseFixture_MultiFolder(t *testing.T) {
 	t.Parallel()
 
 	v := viper.New()
@@ -297,8 +293,8 @@ func TestAnimeParser_ParseFixture_OnePunchMan(t *testing.T) {
 				require.Equal(t, "ru", tr.Language)
 			}
 			require.Equal(t, map[string]int{
-				"AniPlague":     2,
-				"SHIZA Project": 4,
+				"VoiceOne": 2,
+				"VoiceTwo": 4,
 			}, audioGroups)
 
 			subGroups := make(map[string]int)
@@ -307,8 +303,8 @@ func TestAnimeParser_ParseFixture_OnePunchMan(t *testing.T) {
 				require.Equal(t, "ru", tr.Language)
 			}
 			require.Equal(t, map[string]int{
-				"Cafesubs":    3,
-				"Crunchyroll": 1,
+				"SubOne": 3,
+				"SubTwo": 1,
 			}, subGroups)
 		})
 	}
@@ -594,4 +590,188 @@ func TestAnimeParser_ClassifyExtraTrack(t *testing.T) {
 	kind, group = parser.ClassifyExtraTrack("Show/Extras/NCOP1.mkv", commonRoot)
 	require.Empty(t, kind)
 	require.Empty(t, group)
+}
+
+func TestExtractMetadata_EpisodeVersionSuffix(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		input     string
+		mask      string
+		wantOK    bool
+		wantTitle string
+		wantEp    string
+	}{
+		{
+			name:      "dash pattern with v2 revision suffix",
+			input:     "[rip-team] Beta Show - 08v2 [720p][Multiple Subtitle].mkv",
+			mask:      "[%*] %t - %e %*",
+			wantOK:    true,
+			wantTitle: "Beta Show",
+			wantEp:    "08",
+		},
+		{
+			name:      "dash pattern with uppercase V3 revision suffix",
+			input:     "[rip-team] Beta Show - 12V3 [720p].mkv",
+			mask:      "[%*] %t - %e %*",
+			wantOK:    true,
+			wantTitle: "Beta Show",
+			wantEp:    "12",
+		},
+		{
+			name:      "series SxxExx with v2 revision before dot",
+			input:     "Show.S01E05v2.1080p.mkv",
+			mask:      "%t.S%sE%e.%*",
+			wantOK:    true,
+			wantTitle: "Show",
+			wantEp:    "05",
+		},
+		{
+			name:   "rejects resolution 1080p as episode when space follows",
+			input:  "[rip-team] Beta Show - 1080p [Multiple Subtitle].mkv",
+			mask:   "[%*] %t - %e %*",
+			wantOK: false,
+		},
+		{
+			name:   "rejects non-version suffix after digits",
+			input:  "[rip-team] Show - 08part2 [720p].mkv",
+			mask:   "[%*] %t - %e %*",
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			meta, _, ok := ExtractMetadata(tc.input, tc.mask)
+			require.Equal(t, tc.wantOK, ok)
+			if !tc.wantOK {
+				return
+			}
+			require.Equal(t, tc.wantTitle, meta["title"])
+			require.Equal(t, tc.wantEp, meta["episode"])
+		})
+	}
+}
+
+func TestAnimeParser_ParseRealWorldFixtures(t *testing.T) {
+	t.Parallel()
+
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(bytes.NewReader(animeFixturesTOML)))
+
+	var ff animeFixtureFile
+	require.NoError(t, v.Unmarshal(&ff))
+	require.GreaterOrEqual(t, len(ff.Fixtures), 3)
+
+	parser := NewAnimeParser(
+		[]ParseStrategy{
+			{
+				Name:        "Сезон и серия (S<сезон> ep.<серия>) с тегом в начале",
+				FilePattern: "[%*]%t S%s ep.%e%*",
+			},
+			{
+				Name:        "Сезон и серия (S<сезон> ep.<серия>)",
+				FilePattern: "%t S%s ep.%e%*",
+			},
+			{
+				Name:        "Серия через дефис с тегом в начале",
+				FilePattern: "[%*] %t - %e %*",
+			},
+			{
+				Name:        "Серия через дефис",
+				FilePattern: "%t - %e %*",
+			},
+			{
+				Name:          "Сизон пак с папкой TV-сезона",
+				FolderPattern: "%t TV-%s",
+				FilePattern:   "%* %e.%*",
+			},
+		},
+		MediaExtensions{
+			Video:     []string{"mkv", "mp4", "avi", "mov"},
+			Audio:     []string{"mka", "mp3", "aac", "flac", "m4a", "ogg"},
+			Subtitles: []string{"ass", "srt", "vtt"},
+		},
+		DefaultAnimeExtrasRules(),
+	)
+
+	t.Run("alpha_show_s2_with_leading_tag_and_non_tv_folder", func(t *testing.T) {
+		t.Parallel()
+
+		fx := ff.Fixtures[1]
+		files := make([]string, len(fx.Files))
+		for i, f := range fx.Files {
+			files[i] = fx.RootFolder + "/" + f
+		}
+
+		classified := parser.ClassifyAnimeFiles(files)
+		require.Len(t, classified.VideoFiles, 2)
+		require.Len(t, classified.ExtraVideos, 2)
+
+		outcome := parser.ParseAnimeWithStrategies(classified, fx.TorrentName)
+		require.Equal(t, "[%*]%t S%s ep.%e%*", outcome.MatchedPattern)
+		require.Empty(t, outcome.UnrecognizedMedia)
+		require.Len(t, outcome.MatchedVideos, 2)
+		require.Len(t, outcome.MatchedAudio, 4)
+		require.Len(t, outcome.MatchedSubtitles, 6)
+		require.Equal(t, fx.Expected.Title, outcome.MatchedVideos[0].Title)
+		require.Equal(t, fx.Expected.Season, outcome.MatchedVideos[0].Season)
+		require.Equal(t, fx.Expected.Episode, outcome.MatchedVideos[0].Episode)
+
+		audioGroups := make(map[string]int)
+		for _, tr := range outcome.MatchedAudio {
+			audioGroups[tr.GroupName]++
+		}
+		require.Equal(t, map[string]int{
+			"VoiceOne": 2,
+			"VoiceTwo": 2,
+		}, audioGroups)
+	})
+
+	t.Run("beta_show_with_v2_revision_end_tag_and_ogg_audio", func(t *testing.T) {
+		t.Parallel()
+
+		fx := ff.Fixtures[2]
+		files := make([]string, len(fx.Files))
+		for i, f := range fx.Files {
+			files[i] = fx.RootFolder + "/" + f
+		}
+
+		classified := parser.ClassifyAnimeFiles(files)
+		require.Len(t, classified.VideoFiles, 3)
+		require.Len(t, classified.AudioFiles, 3)
+		require.Len(t, classified.SubtitleFiles, 6)
+		require.Len(t, classified.FontFiles, 2)
+		require.Empty(t, classified.NonMediaFiles)
+
+		outcome := parser.ParseAnimeWithStrategies(classified, fx.TorrentName)
+		require.Equal(t, "[%*] %t - %e %*", outcome.MatchedPattern)
+		require.Empty(t, outcome.UnrecognizedMedia)
+		require.Len(t, outcome.MatchedVideos, 3)
+		require.Equal(t, fx.Expected.Title, outcome.MatchedVideos[0].Title)
+		require.Equal(t, []int{1, 8, 26}, []int{
+			outcome.MatchedVideos[0].EpisodeNum,
+			outcome.MatchedVideos[1].EpisodeNum,
+			outcome.MatchedVideos[2].EpisodeNum,
+		})
+
+		audioGroups := make(map[string]int)
+		for _, tr := range outcome.MatchedAudio {
+			audioGroups[tr.GroupName]++
+		}
+		require.Equal(t, map[string]int{"Sound TeamC": 3}, audioGroups)
+
+		subGroups := make(map[string]int)
+		for _, tr := range outcome.MatchedSubtitles {
+			subGroups[tr.GroupName]++
+		}
+		require.Equal(t, map[string]int{
+			"Sub TeamA": 3,
+			"Sub TeamB": 3,
+		}, subGroups)
+	})
 }

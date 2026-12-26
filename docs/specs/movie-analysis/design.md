@@ -268,7 +268,6 @@ type MovieAnalysisRequest struct {
 ```go
 type ParseStrategy struct {
 	Name          string
-	HasRootFolder bool
 	FolderPattern string
 	FilePattern   string
 }

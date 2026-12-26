@@ -98,7 +98,6 @@ type MovieAnalysisResult struct {
 // MovieSnapshotStrategy описывает правило разбора фильма в диагностическом снимке.
 type MovieSnapshotStrategy struct {
 	Name          string `json:"name"`
-	HasRootFolder bool   `json:"has_root_folder"`
 	FolderPattern string `json:"folder_pattern,omitempty"`
 	FilePattern   string `json:"file_pattern"`
 }
