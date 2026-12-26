@@ -277,7 +277,7 @@ func writeE2EConfigFixture(
 
 	content := string(baseDefaults)
 	replacements := []struct{ oldVal, newVal string }{
-		{`address = "http://localhost:8080"`, fmt.Sprintf("address = %q", qbAddress)},
+		{`address = "http://127.0.0.1:8080"`, fmt.Sprintf("address = %q", qbAddress)},
 		{`ssl_ignore = false`, fmt.Sprintf("ssl_ignore = %t", sslIgnore)},
 		{`category_series_pending = "sonarr"`, `category_series_pending = "e2e-series-pending"`},
 		{`category_series_enriched = "series"`, `category_series_enriched = "e2e-series-enriched"`},
