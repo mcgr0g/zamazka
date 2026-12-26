@@ -15,6 +15,8 @@ import (
 	"zamazka/internal/infra/config"
 	"zamazka/internal/infra/db"
 	"zamazka/internal/infra/historyfs"
+	"zamazka/internal/infra/posterfetch"
+	"zamazka/internal/infra/postfs"
 	"zamazka/internal/infra/qbittorrent"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/infra/remuxer"
@@ -24,7 +26,9 @@ import (
 	"zamazka/internal/usecase/animeprocessing"
 	"zamazka/internal/usecase/applyprocessing"
 	"zamazka/internal/usecase/downloads"
+	"zamazka/internal/usecase/environment"
 	"zamazka/internal/usecase/movieanalysis"
+	"zamazka/internal/usecase/postactions"
 	"zamazka/internal/usecase/processinghistory"
 	"zamazka/internal/usecase/seriesanalysis"
 	"zamazka/internal/web"
@@ -180,13 +184,24 @@ func run(ctx context.Context) error {
 		}, appLogger)
 	}
 
+	return runConnected(ctx, cfg, store, connection.Client, &info, appLogger)
+}
+
+func runConnected(
+	ctx context.Context,
+	cfg *config.Config,
+	store *db.Store,
+	qbClient qbtypes.Client,
+	info *environment.Info,
+	appLogger *slog.Logger,
+) error {
 	repo := db.NewRepository(store, logger.New("repository"))
 	guard := newTorrentMutationGuard()
 	historyCleaner := historyfs.New()
 	mkvChecker := remuxer.NewMKVChecker()
 
 	downloadsSvc := downloads.NewService(
-		newQBDownloadsAdapter(connection.Client),
+		newQBDownloadsAdapter(qbClient),
 		repo,
 		downloads.Options{
 			Categories: downloads.Categories{
@@ -199,19 +214,23 @@ func run(ctx context.Context) error {
 	)
 	downloadsSvc.SetMutationGuard(guard)
 	downloadsSvc.SetScopeCleaner(historyCleaner)
+	movieParser := newMovieParserFromConfig(cfg)
+	seriesParser := newSeriesParserFromConfig(cfg)
+	animeParser := newAnimeParserFromConfig(cfg)
+
 	movieAnalysisSvc := movieanalysis.NewService(
-		newQBMovieAnalysisAdapter(connection.Client, cfg.QBittorrent.CategoryMoviePending),
-		newMovieParserFromConfig(cfg),
+		newQBMovieAnalysisAdapter(qbClient, cfg.QBittorrent.CategoryMoviePending),
+		movieParser,
 	)
 	seriesAnalysisSvc := seriesanalysis.NewService(
-		newQBSeriesAnalysisAdapter(connection.Client, cfg.QBittorrent.CategorySeriesPending),
-		newSeriesParserFromConfig(cfg),
+		newQBSeriesAnalysisAdapter(qbClient, cfg.QBittorrent.CategorySeriesPending),
+		seriesParser,
 	)
 	animeAnalysisSvc := animeanalysis.NewService(
-		newQBAnimeAnalysisAdapter(connection.Client, cfg.QBittorrent.CategoryAnimePending),
+		newQBAnimeAnalysisAdapter(qbClient, cfg.QBittorrent.CategoryAnimePending),
 		repo,
 		mkvChecker,
-		newAnimeParserFromConfig(cfg),
+		animeParser,
 		animeanalysis.Options{
 			DefaultStrategy:  cfg.AnimeProcessing.Strategy,
 			EnrichedCategory: cfg.QBittorrent.CategoryAnimeEnriched,
@@ -221,7 +240,7 @@ func run(ctx context.Context) error {
 
 	animeProcessingSvc := animeprocessing.NewService(
 		ctx,
-		newQBAnimeProcessingAdapter(connection.Client),
+		newQBAnimeProcessingAdapter(qbClient),
 		repo,
 		newRemuxRunnerAdapter(remuxer.New(logger.New("remuxer"))),
 		mkvChecker,
@@ -250,7 +269,7 @@ func run(ctx context.Context) error {
 	}
 
 	applyProcessingSvc := applyprocessing.NewService(
-		newQBApplyAdapter(connection.Client),
+		newQBApplyAdapter(qbClient),
 		repo,
 		animeProcessingSvc,
 		applyprocessing.Options{
@@ -265,7 +284,7 @@ func run(ctx context.Context) error {
 
 	historySvc, err := processinghistory.NewService(
 		repo,
-		newQBHistoryAdapter(connection.Client),
+		newQBHistoryAdapter(qbClient),
 		historyCleaner,
 		guard,
 		logger.New("processinghistory"),
@@ -275,9 +294,25 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("failed to initialize processing history service: %w", err)
 	}
 
+	postActionsSvc, err := postactions.NewService(&postactions.Dependencies{
+		Repo:         repo,
+		Torrents:     newQBPostActionsAdapter(qbClient),
+		Fetcher:      posterfetch.New(),
+		Files:        postfs.New(),
+		Guard:        guard,
+		MovieParser:  movieParser,
+		SeriesParser: seriesParser,
+		AnimeParser:  animeParser,
+		Log:          logger.New("postactions"),
+	})
+	if err != nil {
+		appLogger.Error("failed to initialize post-actions service", "err", err)
+		return fmt.Errorf("failed to initialize post-actions service: %w", err)
+	}
+
 	return startWebUI(ctx, cfg.Web, web.Dependencies{
-		Overview:        info,
-		CategoryPaths:   newQBCategoryPathsAdapter(connection.Client),
+		Overview:        *info,
+		CategoryPaths:   newQBCategoryPathsAdapter(qbClient),
 		Downloads:       downloadsSvc,
 		MovieAnalysis:   movieAnalysisSvc,
 		SeriesAnalysis:  seriesAnalysisSvc,
@@ -285,6 +320,7 @@ func run(ctx context.Context) error {
 		AnimeProcessing: animeProcessingSvc,
 		ApplyProcessing: applyProcessingSvc,
 		History:         historySvc,
+		PostActions:     postActionsSvc,
 		Logger:          logger.New("web"),
 	}, appLogger)
 }

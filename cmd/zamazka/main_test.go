@@ -304,7 +304,7 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 				require.Contains(t, histBody, "История")
 			} else {
 				// Отказ стартового входа фиксирует режим «Только Обзор»: прямые маршруты возвращают 503 без вызовов qBittorrent.
-				for _, path := range []string{"/downloads", "/history"} {
+				for _, path := range []string{"/downloads", "/history", "/history/serial/1/edit"} {
 					unavailStatus, _, unavailBody := fetchHTTPText(t, baseURL+path)
 					require.Equal(t, http.StatusServiceUnavailable, unavailStatus, "GET %s", path)
 					require.Contains(t, unavailBody, "Только Обзор", "GET %s", path)
@@ -1599,6 +1599,15 @@ func TestRunApplyMovieAndSeriesEndToEnd(t *testing.T) {
 	require.Equal(t, http.StatusOK, seriesApplyStatus)
 	require.Contains(t, seriesApplyBody, `data-state="completed"`)
 	require.Contains(t, seriesApplyBody, "Готово")
+
+	// Verify PostActions service is wired in main.go and serves the edit screen for the completed record.
+	seriesApplyDoc, err := goquery.NewDocumentFromReader(strings.NewReader(seriesApplyBody))
+	require.NoError(t, err)
+	historyHref, hasHistoryLink := seriesApplyDoc.Find(`a[href*="/history/serial/"]`).First().Attr("href")
+	require.True(t, hasHistoryLink, "expected history detail link in series apply result")
+	editStatus, _, editBody := fetchHTTPText(t, fmt.Sprintf("http://127.0.0.1:%d%s/edit", port, strings.TrimSuffix(historyHref, "/")))
+	require.Equal(t, http.StatusOK, editStatus)
+	require.Contains(t, editBody, "Stranger Things")
 
 	renames, setCats, _ = qb.snapshotCalls()
 	require.Equal(t, []string{
