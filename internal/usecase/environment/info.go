@@ -7,7 +7,7 @@ import (
 	"zamazka/internal/domain"
 )
 
-// UnavailableAddressText is displayed when the configured qBittorrent address
+// UnavailableAddressText is displayed when a configured service address
 // cannot be safely normalized for read-only overview output.
 const UnavailableAddressText = "Адрес недоступен для отображения"
 
@@ -31,21 +31,24 @@ type CategoryPair struct {
 
 // Info is an immutable value snapshot of active configuration and startup diagnostics for the welcome overview.
 type Info struct {
-	Version                string
-	QBittorrentAddress     string
-	QBittorrentTLSIgnore   bool
-	SeriesCategories       CategoryPair
-	MovieCategories        CategoryPair
-	AnimeCategories        CategoryPair
-	AnimeStrategy          domain.AnimeStrategy
-	AnimeRemuxTag          string
-	RedownloadStrategy     domain.RedownloadStrategy
-	ExternalLookupEnabled  bool
-	ExternalLookupProvider string
-	ExternalLookupEndpoint string
-	ConnectionStatus       ConnectionStatus
-	ConnectionFailure      string
-	ConfigWriteFailure     string
+	Version                       string
+	QBittorrentAddress            string
+	QBittorrentTLSIgnore          bool
+	SeriesCategories              CategoryPair
+	MovieCategories               CategoryPair
+	AnimeCategories               CategoryPair
+	AnimeStrategy                 domain.AnimeStrategy
+	AnimeRemuxTag                 string
+	RedownloadStrategy            domain.RedownloadStrategy
+	ExternalLookupEnabled         bool
+	ExternalLookupStatus          domain.ExternalLookupStatusKind
+	ExternalLookupMisconfigReason domain.ExternalLookupMisconfigReason
+	ExternalLookupProvider        string
+	ExternalLookupEndpoint        string
+	ExternalLookupLanguage        string
+	ConnectionStatus              ConnectionStatus
+	ConnectionFailure             string
+	ConfigWriteFailure            string
 }
 
 // FormatDisplayAddress returns the scheme, host, port, and path of an HTTP(S) URL
