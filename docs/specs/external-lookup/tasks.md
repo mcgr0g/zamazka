@@ -69,14 +69,14 @@
   - _Depends: 4.1_
   - _Requirements: 1.1, 1.2, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 5.3_
 
-- [ ] 5. Сборка приложения, сквозная проверка и закрытие спецификации
+- [x] 5. Сборка приложения, сквозная проверка и закрытие спецификации
 - [x] 5.1 Подключить `OpenSERPClient` и `externallookup.Service` в точке запуска приложения
   - В `cmd/zamazka/main.go` собрать `search.NewOpenSERPClient` (при `Status == ready`) и `externallookup.NewService`; передавать `ExternalLookup` в `web.Dependencies` как в режиме `OverviewOnly` (для кнопки «Проверить» на «Обзоре», без адаптера qBittorrent/postactions), так и в полном `runConnected` (с `qbExternalLookupAdapter` и `postActionLookupAdapter`).
   - Подтвердить в `cmd/zamazka/main_test.go` отсутствие падения при недонастроенном `[external_lookup]` и доступность проверки в `OverviewOnly` при `503` на сценарных маршрутах.
   - _Boundary: Composition Root (cmd/zamazka/main*)_
   - _Depends: 2.1, 2.3, 3.1, 3.2, 4.1, 4.2_
   - _Requirements: 1.1, 4.3, 5.2, 5.3_
-- [ ] 5.2 Добавить сквозной браузерный smoke-тест и синхронизировать проектную документацию
+- [x] 5.2 Добавить сквозной браузерный smoke-тест и синхронизировать проектную документацию
   - Реализовать `cmd/zamazka/external_lookup_browser_test.go` (`TestExternalLookupBuiltBinaryBrowserSmoke` под `ZAMAZKA_BROWSER_TEST=1`) с fake OpenSERP `httptest.Server`: «Обзор → Проверить», переход из анализа на экран выбора с 230-символьным названием, радиовыбор и подтверждение с возвратом в форму без мутации qBittorrent/истории и без внешних запросов браузера.
   - Синхронизировать `Current State` в `docs/specs/external-lookup/brief.md`, `docs/steering/structure.md`, `docs/steering/tech.md`, `docs/system/context.md`, отметить `[x] external-lookup` в `docs/steering/roadmap.md`, перевести `docs/specs/external-lookup/spec.json` в `phase: "implemented"`, прогнать `mise run check` и некешированный `mise exec -- go test -race -count=1 ./...`.
   - _Boundary: Integration & Verification_
@@ -85,4 +85,8 @@
 
 ## Implementation Notes
 
-*(заполняется по ходу реализации)*
+- Локально установлен `openserp version 0.8.20` (порт CLI по умолчанию `7070`, в примере `docs/openapi.yaml` — `7000`); схема `docs/openapi.yaml` (OpenAPI `3.0.3` / API `2.2.0`) зафиксирована в `ADR-003` и `docs/operations/configuration.md`. В `internal/infra/search/openserp.go` добавлено чтение основного поля `text` у `SerpFeature` (`knowledge_panel`) с фоллбэком на `snippet`/`description`.
+- Регулярные тесты и браузерный smoke работают автономно на `httptest.Server`; заметка об опциональной живой отладке через локальный `openserp` и `karust/openserp` внесена в `docs/steering/testing.md`.
+- В `internal/mediaparse/anime_parser.go` извлечён общий `animeExtrasMatcher`, переиспользуемый в `FilterPrimaryVideoPaths` без дублирования правил бонусов `extra`.
+- В `cmd/zamazka/main.go` список ENV-подсказок `startupConfigError` дополнен пятью переменными `EXT_LOOKUP_*`.
+- Браузерный smoke-тест `TestExternalLookupBuiltBinaryBrowserSmoke` прошёл с `-race` (5.18s): подтверждены отсутствие автовызовов `/health` и `/mega/search` на `GET`, работа кнопки «Проверить» на «Обзоре», полный показ 230-символьного названия аниме без `ellipsis`/`nowrap`, радиовыбор, возврат с сохранением `season = 2`, отсутствие мутаций qBittorrent/SQLite и внешних запросов браузера.
