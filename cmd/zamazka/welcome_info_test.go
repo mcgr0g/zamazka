@@ -64,8 +64,10 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 		//nolint:gosec // G101: тестовые учётные данные для проверки редактирования URL
 		ExternalLookup: config.ExternalLookupConfig{
 			Enabled:  true,
+			Status:   domain.ExternalLookupReady,
 			Provider: "openserp",
 			Endpoint: "https://lookup-user:lookup-pass@search.internal:7000/api?key=lookup-query#lookup-frag",
+			Language: "ru",
 			APIKey:   "private-lookup-api-key",
 		},
 	}
@@ -82,8 +84,11 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 	require.Equal(t, "zamazano", info.AnimeRemuxTag)
 	require.Equal(t, domain.RedownloadAuto, info.RedownloadStrategy)
 	require.True(t, info.ExternalLookupEnabled)
+	require.Equal(t, domain.ExternalLookupReady, info.ExternalLookupStatus)
+	require.Equal(t, domain.ExternalLookupMisconfigNone, info.ExternalLookupMisconfigReason)
 	require.Equal(t, "openserp", info.ExternalLookupProvider)
 	require.Equal(t, "https://search.internal:7000/api", info.ExternalLookupEndpoint)
+	require.Equal(t, "ru", info.ExternalLookupLanguage)
 	require.Equal(t, environment.ConnectionConnected, info.ConnectionStatus)
 	require.Empty(t, info.ConnectionFailure)
 
@@ -111,10 +116,13 @@ func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 			Strategy: domain.RedownloadManual,
 		},
 		ExternalLookup: config.ExternalLookupConfig{
-			Enabled:  false,
-			Provider: "ignored-when-disabled",
-			Endpoint: "http://ignored.internal:7000",
-			APIKey:   "ignored-secret",
+			Enabled:         false,
+			Status:          domain.ExternalLookupDisabled,
+			MisconfigReason: domain.ExternalLookupMisconfigInvalidEndpoint,
+			Provider:        "ignored-when-disabled",
+			Endpoint:        "http://ignored.internal:7000",
+			Language:        "ignored-lang",
+			APIKey:          "ignored-secret",
 		},
 	}
 
@@ -130,8 +138,11 @@ func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 		require.Equal(t, "custom-tag", info.AnimeRemuxTag)
 		require.Equal(t, domain.RedownloadManual, info.RedownloadStrategy)
 		require.False(t, info.ExternalLookupEnabled)
+		require.Equal(t, domain.ExternalLookupDisabled, info.ExternalLookupStatus)
+		require.Equal(t, domain.ExternalLookupMisconfigNone, info.ExternalLookupMisconfigReason)
 		require.Empty(t, info.ExternalLookupProvider)
 		require.Empty(t, info.ExternalLookupEndpoint)
+		require.Empty(t, info.ExternalLookupLanguage)
 	})
 
 	t.Run("unknown startup status never derives connected from config or address", func(t *testing.T) {
@@ -142,6 +153,149 @@ func TestBuildWelcomeInfoConnectionStatesAndWriteFailure(t *testing.T) {
 		require.Equal(t, environment.ConnectionUnknown, info.ConnectionStatus)
 		require.Empty(t, info.ConnectionFailure)
 		require.Empty(t, info.ConfigWriteFailure)
+	})
+}
+
+func TestBuildWelcomeInfoExternalLookupStates(t *testing.T) {
+	t.Run("ready state copies language and sanitizes endpoint", func(t *testing.T) {
+		cfg := &config.Config{
+			//nolint:gosec // G101: тестовые учётные данные для проверки редактирования URL
+			ExternalLookup: config.ExternalLookupConfig{
+				Enabled:  true,
+				Status:   domain.ExternalLookupReady,
+				Provider: "openserp:google",
+				Endpoint: "https://u:p@lookup.internal:9000/search?token=secret#frag",
+				Language: "en",
+				APIKey:   "ready-secret-key",
+			},
+		}
+
+		info := buildWelcomeInfo("v1.0.0", cfg, startupConnection{}, "")
+
+		require.True(t, info.ExternalLookupEnabled)
+		require.Equal(t, domain.ExternalLookupReady, info.ExternalLookupStatus)
+		require.Equal(t, domain.ExternalLookupMisconfigNone, info.ExternalLookupMisconfigReason)
+		require.Equal(t, "openserp:google", info.ExternalLookupProvider)
+		require.Equal(t, "https://lookup.internal:9000/search", info.ExternalLookupEndpoint)
+		require.Equal(t, "en", info.ExternalLookupLanguage)
+
+		serialized := fmt.Sprintf("%+v", info)
+		for _, secret := range []string{"u:p", "token=secret", "#frag", "ready-secret-key"} {
+			require.NotContains(t, serialized, secret)
+		}
+	})
+
+	t.Run("misconfigured state with empty endpoint keeps reason and leaves endpoint empty", func(t *testing.T) {
+		cfg := &config.Config{
+			ExternalLookup: config.ExternalLookupConfig{
+				Enabled:         true,
+				Status:          domain.ExternalLookupMisconfigured,
+				MisconfigReason: domain.ExternalLookupMisconfigMissingEndpoint,
+				Provider:        "openserp",
+				Endpoint:        "   ",
+				Language:        "ru",
+				APIKey:          "misconfig-secret-key",
+			},
+		}
+
+		info := buildWelcomeInfo("v1.0.0", cfg, startupConnection{}, "")
+
+		require.True(t, info.ExternalLookupEnabled)
+		require.Equal(t, domain.ExternalLookupMisconfigured, info.ExternalLookupStatus)
+		require.Equal(t, domain.ExternalLookupMisconfigMissingEndpoint, info.ExternalLookupMisconfigReason)
+		require.Equal(t, "openserp", info.ExternalLookupProvider)
+		require.Empty(t, info.ExternalLookupEndpoint)
+		require.Equal(t, "ru", info.ExternalLookupLanguage)
+		require.NotContains(t, fmt.Sprintf("%+v", info), "misconfig-secret-key")
+	})
+
+	t.Run("misconfigured state with non-empty endpoint sanitizes address without leaking secrets", func(t *testing.T) {
+		cfg := &config.Config{
+			//nolint:gosec // G101: тестовые учётные данные для проверки редактирования URL
+			ExternalLookup: config.ExternalLookupConfig{
+				Enabled:         true,
+				Status:          domain.ExternalLookupMisconfigured,
+				MisconfigReason: domain.ExternalLookupMisconfigInvalidEndpoint,
+				Provider:        "openserp",
+				Endpoint:        "https://bad-user:bad-pass@lookup.internal:7000/api?key=bad-query#bad-frag",
+				Language:        "ru",
+				APIKey:          "bad-api-key",
+			},
+		}
+
+		info := buildWelcomeInfo("v1.0.0", cfg, startupConnection{}, "")
+
+		require.True(t, info.ExternalLookupEnabled)
+		require.Equal(t, domain.ExternalLookupMisconfigured, info.ExternalLookupStatus)
+		require.Equal(t, domain.ExternalLookupMisconfigInvalidEndpoint, info.ExternalLookupMisconfigReason)
+		require.Equal(t, "openserp", info.ExternalLookupProvider)
+		require.Equal(t, "https://lookup.internal:7000/api", info.ExternalLookupEndpoint)
+		require.Equal(t, "ru", info.ExternalLookupLanguage)
+
+		serialized := fmt.Sprintf("%+v", info)
+		for _, secret := range []string{"bad-user", "bad-pass", "bad-query", "bad-frag", "bad-api-key"} {
+			require.NotContains(t, serialized, secret)
+		}
+	})
+
+	t.Run("disabled state clears provider, endpoint, language, and reason", func(t *testing.T) {
+		cfg := &config.Config{
+			ExternalLookup: config.ExternalLookupConfig{
+				Enabled:         true,
+				Status:          domain.ExternalLookupDisabled,
+				MisconfigReason: domain.ExternalLookupMisconfigMissingProvider,
+				Provider:        "openserp",
+				Endpoint:        "https://lookup.internal:7000",
+				Language:        "ru",
+				APIKey:          "disabled-secret-key",
+			},
+		}
+
+		info := buildWelcomeInfo("v1.0.0", cfg, startupConnection{}, "")
+
+		require.False(t, info.ExternalLookupEnabled)
+		require.Equal(t, domain.ExternalLookupDisabled, info.ExternalLookupStatus)
+		require.Equal(t, domain.ExternalLookupMisconfigNone, info.ExternalLookupMisconfigReason)
+		require.Empty(t, info.ExternalLookupProvider)
+		require.Empty(t, info.ExternalLookupEndpoint)
+		require.Empty(t, info.ExternalLookupLanguage)
+		require.NotContains(t, fmt.Sprintf("%+v", info), "disabled-secret-key")
+	})
+
+	t.Run("legacy empty status falls back to Enabled flag", func(t *testing.T) {
+		enabledCfg := &config.Config{
+			ExternalLookup: config.ExternalLookupConfig{
+				Enabled:  true,
+				Provider: "openserp",
+				Endpoint: "http://lookup.internal:7000/api?token=legacy-secret",
+				Language: "ru",
+			},
+		}
+
+		enabledInfo := buildWelcomeInfo("v1.0.0", enabledCfg, startupConnection{}, "")
+		require.True(t, enabledInfo.ExternalLookupEnabled)
+		require.Equal(t, domain.ExternalLookupReady, enabledInfo.ExternalLookupStatus)
+		require.Equal(t, domain.ExternalLookupMisconfigNone, enabledInfo.ExternalLookupMisconfigReason)
+		require.Equal(t, "openserp", enabledInfo.ExternalLookupProvider)
+		require.Equal(t, "http://lookup.internal:7000/api", enabledInfo.ExternalLookupEndpoint)
+		require.Equal(t, "ru", enabledInfo.ExternalLookupLanguage)
+		require.NotContains(t, fmt.Sprintf("%+v", enabledInfo), "legacy-secret")
+
+		disabledCfg := &config.Config{
+			ExternalLookup: config.ExternalLookupConfig{
+				Enabled:  false,
+				Provider: "openserp",
+				Endpoint: "http://lookup.internal:7000/api",
+				Language: "ru",
+			},
+		}
+
+		disabledInfo := buildWelcomeInfo("v1.0.0", disabledCfg, startupConnection{}, "")
+		require.False(t, disabledInfo.ExternalLookupEnabled)
+		require.Equal(t, domain.ExternalLookupDisabled, disabledInfo.ExternalLookupStatus)
+		require.Empty(t, disabledInfo.ExternalLookupProvider)
+		require.Empty(t, disabledInfo.ExternalLookupEndpoint)
+		require.Empty(t, disabledInfo.ExternalLookupLanguage)
 	})
 }
 

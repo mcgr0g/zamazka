@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"strings"
 
+	"zamazka/internal/domain"
 	"zamazka/internal/infra/config"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/usecase/environment"
@@ -55,10 +57,32 @@ func buildWelcomeInfo(version string, cfg *config.Config, conn startupConnection
 		info.AnimeStrategy = cfg.AnimeProcessing.Strategy
 		info.AnimeRemuxTag = cfg.AnimeProcessing.RemuxTag
 		info.RedownloadStrategy = cfg.Redownload.Strategy
-		info.ExternalLookupEnabled = cfg.ExternalLookup.Enabled
-		if cfg.ExternalLookup.Enabled {
+		status := cfg.ExternalLookup.Status
+		if status == "" {
+			if cfg.ExternalLookup.Enabled {
+				status = domain.ExternalLookupReady
+			} else {
+				status = domain.ExternalLookupDisabled
+			}
+		}
+		info.ExternalLookupStatus = status
+		switch status {
+		case domain.ExternalLookupReady:
+			info.ExternalLookupEnabled = true
 			info.ExternalLookupProvider = cfg.ExternalLookup.Provider
 			info.ExternalLookupEndpoint = environment.FormatDisplayAddress(cfg.ExternalLookup.Endpoint)
+			info.ExternalLookupLanguage = cfg.ExternalLookup.Language
+		case domain.ExternalLookupMisconfigured:
+			info.ExternalLookupEnabled = true
+			info.ExternalLookupMisconfigReason = cfg.ExternalLookup.MisconfigReason
+			info.ExternalLookupProvider = cfg.ExternalLookup.Provider
+			info.ExternalLookupLanguage = cfg.ExternalLookup.Language
+			if strings.TrimSpace(cfg.ExternalLookup.Endpoint) != "" {
+				info.ExternalLookupEndpoint = environment.FormatDisplayAddress(cfg.ExternalLookup.Endpoint)
+			}
+		default:
+			info.ExternalLookupEnabled = false
+			info.ExternalLookupStatus = domain.ExternalLookupDisabled
 		}
 	}
 
