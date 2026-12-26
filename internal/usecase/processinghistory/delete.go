@@ -521,9 +521,10 @@ func buildCleanupScopes(agg *domain.CompletedEnrichment) ([]domain.HistoryScope,
 }
 
 // buildRemuxScope строит область очистки только результатов переупаковки:
-// выборка фильтруется по видам артефактов внутри подтверждённого корня медиатеки.
-// Поддерживаются области с Root != MediaRoot; сохраняются частные каталоги внутри
-// MediaRoot и общие пути, не смешивая пути из Root.
+// выборка включает remux-артефакты, а также созданные пост-действиями poster_file
+// и nfo_file внутри подтверждённого корня медиатеки. Поддерживаются области с
+// Root != MediaRoot; сохраняются частные каталоги внутри MediaRoot и общие пути,
+// не смешивая пути из Root.
 func buildRemuxScope(agg *domain.CompletedEnrichment) (*domain.HistoryScope, error) {
 	mediaRoot := ""
 	for i := range agg.Fact.Scopes {
@@ -542,11 +543,15 @@ func buildRemuxScope(agg *domain.CompletedEnrichment) (*domain.HistoryScope, err
 	var uncovered []string
 	for i := range agg.Artifacts {
 		artifact := &agg.Artifacts[i]
-		if !domain.IsRemuxArtifact(artifact.Kind) {
+		isRemux := domain.IsRemuxArtifact(artifact.Kind)
+		isPostArtifact := artifact.Kind == domain.ArtifactPosterFile || artifact.Kind == domain.ArtifactNFOFile
+		if !isRemux && !isPostArtifact {
 			continue
 		}
 		if !withinRoot(mediaRoot, artifact.FilePath) {
-			uncovered = append(uncovered, artifact.FilePath)
+			if isRemux {
+				uncovered = append(uncovered, artifact.FilePath)
+			}
 			continue
 		}
 		scope.Paths = append(scope.Paths, domain.HistoryPath{

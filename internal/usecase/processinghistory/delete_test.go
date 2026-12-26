@@ -362,6 +362,59 @@ func TestExecuteDeleteRemuxOnlyRemovesRemuxFilesAndTag(t *testing.T) {
 	require.Equal(t, domain.HistoryStepHistoryDelete, outcome.Steps[3].Kind)
 }
 
+func TestExecuteDeleteRemuxOnlyIncludesPostActionArtifactsInsideMediaRoot(t *testing.T) {
+	f := remuxFixture()
+	agg := f.repo.completed[remuxKeyStr]
+	agg.Artifacts = append(agg.Artifacts,
+		domain.ExternalArtifact{
+			ContentType: domain.CategoryAnime,
+			TorrentHash: "hash-a2",
+			Kind:        domain.ArtifactPosterFile,
+			FilePath:    "/media/anime/frieren/poster.jpg",
+			Identity:    domain.FileIdentity{Size: 42, ModTimeUnixNano: 555},
+		},
+		domain.ExternalArtifact{
+			ContentType: domain.CategoryAnime,
+			TorrentHash: "hash-a2",
+			Kind:        domain.ArtifactNFOFile,
+			FilePath:    "/media/anime/frieren/S01E01.nfo",
+			Identity:    domain.FileIdentity{Size: 24, ModTimeUnixNano: 666},
+		},
+		domain.ExternalArtifact{
+			ContentType: domain.CategoryAnime,
+			TorrentHash: "hash-a2",
+			Kind:        domain.ArtifactPosterFile,
+			FilePath:    "/dl/anime/frieren/poster.jpg",
+			Identity:    domain.FileIdentity{Size: 12, ModTimeUnixNano: 777},
+		},
+	)
+
+	outcome, err := f.service.Execute(context.Background(), remuxCommand(domain.HistoryActionDeleteRemuxFiles, "rev-a2"))
+	require.NoError(t, err)
+	require.True(t, outcome.HistoryRemoved)
+	require.Len(t, f.cleanup.scopes, 1)
+
+	got := f.cleanup.scopes[0]
+	require.Equal(t, "/media/anime/frieren", got.Root)
+	require.Equal(t, []domain.HistoryPath{
+		{
+			Path:     "/media/anime/frieren/S01E01.mkv",
+			Kind:     domain.ArtifactRemuxEpisode,
+			Identity: domain.FileIdentity{Size: 100, ModTimeUnixNano: 111},
+		},
+		{
+			Path:     "/media/anime/frieren/poster.jpg",
+			Kind:     domain.ArtifactPosterFile,
+			Identity: domain.FileIdentity{Size: 42, ModTimeUnixNano: 555},
+		},
+		{
+			Path:     "/media/anime/frieren/S01E01.nfo",
+			Kind:     domain.ArtifactNFOFile,
+			Identity: domain.FileIdentity{Size: 24, ModTimeUnixNano: 666},
+		},
+	}, got.Paths)
+}
+
 func TestExecuteDeleteRemuxOnlySkipsTagWhenSourceAbsent(t *testing.T) {
 	f := remuxFixture()
 	delete(f.torrents.views, "hash-a2")
