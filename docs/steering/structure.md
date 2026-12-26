@@ -63,7 +63,7 @@ flowchart TD
 | `internal/infra/remuxer/` | Read-only проверка наличия и целостности готовых MKV-файлов (`MKVChecker`), перекодировка субтитров в UTF-8, платформенная проверка места и inode (`DiskChecker`) и запуск внешней утилиты переупаковки `mkvmerge` (`MKVMergeRunner`). |
 | `internal/logger/` | Настройка и создание модульных логгеров. |
 
-Тесты располагаются рядом с проверяемым пакетом в файлах `*_test.go`; TOML-фикстуры разбора имён — в `internal/mediaparse/testdata/`. Команды и инструменты разработки описаны в [tech.md](tech.md).
+Тесты располагаются рядом с проверяемым пакетом в файлах `*_test.go`; обезличенные TOML-фикстуры разбора имён — в `internal/mediaparse/testdata/`, а приватные локальные снимки реальных раздач (вне git) — в `testdata/local/{anime,series,movie}/` (см. [testing.md](testing.md)). Команды и инструменты разработки описаны в [tech.md](tech.md).
 
 ## Контракты и текущие отклонения
 

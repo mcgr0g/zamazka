@@ -4,4 +4,7 @@ bin/
 /data/
 /config/
 .env
-local
+/local
+/testdata/local/**
+!/testdata/local/**/
+!/testdata/local/**/.gitkeep
