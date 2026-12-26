@@ -149,6 +149,7 @@ type pageTemplates struct {
 	postActionEdit     *template.Template
 	postActionResult   *template.Template
 	orphansList        *template.Template
+	orphanConfirm      *template.Template
 }
 
 type appHandler struct {
@@ -208,6 +209,7 @@ func loadPageTemplates() (*pageTemplates, error) {
 		{"post_action_edit.html", postActionEditTemplateSource, &pages.postActionEdit},
 		{"post_action_result.html", postActionResultTemplateSource, &pages.postActionResult},
 		{"orphans_list.html", orphansListTemplateSource, &pages.orphansList},
+		{"orphan_confirm.html", orphanConfirmTemplateSource, &pages.orphanConfirm},
 	}
 	for _, def := range defs {
 		tmpl, err := template.New(def.name).Parse(def.src)
@@ -326,6 +328,9 @@ func (h *appHandler) scenarioRoutes() []scenarioRoute {
 		{http.MethodGet, "/orphans", orphansEnabled, false, h.handleOrphansList},
 		{http.MethodHead, "/orphans", orphansEnabled, false, h.handleOrphansList},
 		{http.MethodPost, "/orphans/scan", orphansEnabled, true, h.handleOrphansScan},
+		{http.MethodGet, "/orphans/{type}/{id}/confirm", orphansEnabled, false, h.handleOrphanConfirm},
+		{http.MethodHead, "/orphans/{type}/{id}/confirm", orphansEnabled, false, h.handleOrphanConfirm},
+		{http.MethodPost, "/orphans/{type}/{id}/delete", orphansEnabled, true, h.handleOrphanDelete},
 	}
 }
 

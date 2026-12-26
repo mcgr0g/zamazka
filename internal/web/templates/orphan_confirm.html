@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.PageTitle}} — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .nested-header-text {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+    .break-value { overflow-wrap: anywhere; }
+    .orphan-path-box {
+      background: var(--bulma-scheme-main);
+      border: 1px solid var(--bulma-border);
+      border-radius: 6px;
+      padding: 0.6rem 0.75rem;
+    }
+    .orphan-plain-list {
+      margin: 0.5rem 0 0;
+      padding-left: 1.25rem;
+    }
+    .orphan-plain-list li {
+      margin-bottom: 0.35rem;
+    }
+    .step-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.5rem 0;
+      border-bottom: 1px solid var(--bulma-border-weak, #ececec);
+    }
+    .step-row:last-child { border-bottom: 0; }
+    .orphan-card-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Назад</a>
+        <div class="nested-header-text">
+          <h1 class="title is-4 mb-0 break-value">{{.PageHeading}}</h1>
+          {{- if .HeaderSubtitle}}
+          <p class="is-size-7 has-text-grey mb-0">{{.HeaderSubtitle}}</p>
+          {{- end}}
+        </div>
+      </header>
+
+      {{- if .IsOutcome}}
+      <section class="notification {{.OutcomeBannerClass}} mb-4" role="{{if .OutcomeIsAlert}}alert{{else}}status{{end}}">
+        <p class="has-text-weight-semibold">{{.OutcomeHeading}}</p>
+        {{- if .OutcomeMessage}}
+        <p class="is-size-7 mt-1 break-value">{{.OutcomeMessage}}</p>
+        {{- end}}
+        {{- if .HistoryRemoved}}
+        <p class="is-size-7 mt-2">Запись удалена из истории.</p>
+        {{- else}}
+        <p class="is-size-7 mt-2"><strong>Состояние:</strong> запись в истории сохранена.</p>
+        {{- end}}
+      </section>
+
+      {{- if .Warnings}}
+      <section class="notification is-warning is-light mb-4" role="status">
+        <p class="is-size-7 has-text-weight-semibold mb-1">Предупреждения</p>
+        <ul class="is-size-7">
+          {{- range .Warnings}}
+          <li class="break-value">• {{.}}</li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      {{- if .ProblemPaths}}
+      <section class="box mb-4" data-section="problem-paths">
+        <h2 class="title is-6 mb-2">Проблемные пути</h2>
+        <ul class="orphan-plain-list is-size-7">
+          {{- range .ProblemPaths}}
+          <li><code class="break-value">{{.}}</code></li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      {{- if .Steps}}
+      <section class="box mb-4" data-section="steps">
+        <h2 class="title is-6 mb-2">Выполненные и проверенные шаги</h2>
+        <div>
+          {{- range .Steps}}
+          <div class="step-row">
+            <div class="is-size-7 break-value" style="flex: 1 1 14rem;">
+              <strong>{{.KindLabel}}</strong>
+              {{- if .Target}}
+              <div><code class="break-value">{{.Target}}</code></div>
+              {{- end}}
+            </div>
+            <span class="tag is-light {{.OutcomeClass}}">{{.OutcomeLabel}}</span>
+          </div>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
+
+      <div class="buttons">
+        {{- if .ShowRetryConfirm}}
+        <a class="button is-warning is-fullwidth" href="{{.RetryConfirmURL}}">Открыть подтверждение повторно</a>
+        {{- end}}
+        <a class="button {{if .ShowRetryConfirm}}is-light{{else}}is-primary{{end}} is-fullwidth" href="{{.ListURL}}">К списку потеряшек</a>
+      </div>
+      {{- else}}
+
+      {{- if .ErrorMessage}}
+      <section class="notification {{.ErrorBannerClass}} mb-4" role="alert">
+        <p class="break-value">{{.ErrorMessage}}</p>
+      </section>
+      {{- end}}
+
+      {{- if .CanConfirm}}
+      <section class="notification {{.ConsequenceBoxClass}} mb-4" data-section="consequences">
+        <div class="orphan-card-row mb-2">
+          <h2 class="title is-5 mb-0 break-value">{{.ConsequenceTitle}}</h2>
+          <div class="tags mb-0">
+            <span class="tag is-light">{{.ContentTypeLabel}}</span>
+            {{- if .IsRemuxWithContent}}
+            <span class="tag is-info is-light">Переупаковка · контент на диске</span>
+            {{- end}}
+          </div>
+        </div>
+
+        {{- if .BaseDir}}
+        <div class="orphan-path-box mb-3">
+          <p class="is-size-7 has-text-grey mb-1">{{.BaseDirLabel}}</p>
+          <code class="is-size-7 break-value">{{.BaseDir}}</code>
+        </div>
+        {{- end}}
+
+        {{- if .InspectionWarning}}
+        <div class="notification is-warning is-light py-2 px-3 mb-3" role="status">
+          <p class="is-size-7 break-value mb-0"><strong>Предупреждение проверки файлов:</strong> {{.InspectionWarning}}</p>
+        </div>
+        {{- end}}
+
+        <ul class="orphan-plain-list is-size-7">
+          {{- range .PresentFiles}}
+          <li><code class="break-value">{{.DisplayPath}}</code> <span class="has-text-grey">({{.KindLabel}})</span> — {{$.FileDestinationLabel}}</li>
+          {{- end}}
+          {{- range .ConsequenceLines}}
+          <li class="break-value">{{.}}</li>
+          {{- end}}
+        </ul>
+      </section>
+
+      <form method="post" action="{{.DeleteURL}}">
+        <input type="hidden" name="revision" value="{{.Revision}}">
+        <input type="hidden" name="action" value="{{.Action}}">
+        <div class="buttons">
+          <button type="submit" class="button {{.ConfirmButtonClass}} is-fullwidth">{{.ConfirmButtonLabel}}</button>
+          <a class="button is-light is-fullwidth" href="{{.CancelURL}}">Отмена</a>
+        </div>
+      </form>
+      {{- else}}
+      <div class="mt-4">
+        <a class="button is-light is-fullwidth" href="{{.ListURL}}">К списку потеряшек</a>
+      </div>
+      {{- end}}
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>

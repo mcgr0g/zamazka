@@ -222,6 +222,7 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 	guard := &panicOnCallServices{t: t}
 	histGuard := &panicHistoryService{t: t}
 	postGuard := &panicPostActionsService{t: t}
+	orphansGuard := &panicOrphansService{t: t}
 
 	cases := []struct {
 		name         string
@@ -260,6 +261,7 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 				ApplyProcessing: guard,
 				History:         histGuard,
 				PostActions:     postGuard,
+				OrphansService:  orphansGuard,
 				AnalysisHandler: func(http.ResponseWriter, *http.Request, domain.DownloadSelection) {
 					t.Fatal("AnalysisHandler must not be called in overview-only mode")
 				},
@@ -328,6 +330,12 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 				{http.MethodPost, prefix + "/history/serial/uuid-1/poster"},
 				{http.MethodPost, prefix + "/history/serial/uuid-1/nfo"},
 				{http.MethodPost, prefix + "/history/serial/uuid-1/nfo/delete"},
+				{http.MethodGet, prefix + "/orphans"},
+				{http.MethodHead, prefix + "/orphans"},
+				{http.MethodPost, prefix + "/orphans/scan"},
+				{http.MethodGet, prefix + "/orphans/serial/uuid-1/confirm"},
+				{http.MethodHead, prefix + "/orphans/serial/uuid-1/confirm"},
+				{http.MethodPost, prefix + "/orphans/serial/uuid-1/delete"},
 			} {
 				var rec *httptest.ResponseRecorder
 				if route.method == http.MethodPost {

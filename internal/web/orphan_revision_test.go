@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -441,5 +442,436 @@ func TestOrphansBottomNavAcrossAllRootScreensAndOverviewOnly(t *testing.T) {
 		require.Equal(t, http.StatusServiceUnavailable, doHistoryPost(t, ovHandler, "/zamazka/orphans/scan", nil, map[string]string{
 			"Origin": "http://example.com",
 		}).Code)
+		require.Equal(t, http.StatusServiceUnavailable, doWelcomeRequest(t, ovHandler, http.MethodGet, "/zamazka/orphans/serial/serial-1/confirm").Code)
+		require.Equal(t, http.StatusServiceUnavailable, doWelcomeRequest(t, ovHandler, http.MethodHead, "/zamazka/orphans/serial/serial-1/confirm").Code)
+		require.Equal(t, http.StatusServiceUnavailable, doHistoryPost(t, ovHandler, "/zamazka/orphans/serial/serial-1/delete", url.Values{
+			"revision": {"rev-1"},
+			"action":   {"delete_artifacts"},
+		}, map[string]string{
+			"Origin": "http://example.com",
+		}).Code)
+	})
+}
+
+func TestOrphanConfirmAllVariantsNoCheckbox(t *testing.T) {
+	items := sampleOrphanItems()
+	cases := []struct {
+		name            string
+		item            domain.OrphanItem
+		wantHeading     string
+		wantQuestion    string
+		wantBoxClass    string
+		wantButtonClass string
+		wantContains    []string
+		wantNotContains []string
+	}{
+		{
+			name:            "delete_artifacts serial with files base dir and inspection warning",
+			item:            items[0],
+			wantHeading:     "Удалить остатки и историю",
+			wantQuestion:    "Удалить остатки «Dark · Season 01» и историю?",
+			wantBoxClass:    "is-danger",
+			wantButtonClass: "is-danger",
+			wantContains: []string{
+				"Сериал",
+				"Каталог загрузки:",
+				"/media/series/Dark/Season 01",
+				"/media/series/Dark/Season 01/tvshow.nfo",
+				"/media/series/Dark/Season 01/poster.jpg",
+				"access_denied: /media/series/Dark/Season 01/extra",
+				"оставшиеся медиафайлы и посторонние каталоги не затрагиваются",
+				"Запись — из локальной истории.",
+			},
+			wantNotContains: []string{
+				"Переупаковка · контент на диске",
+			},
+		},
+		{
+			name:            "delete_remux anime with base dir and remux tag",
+			item:            items[1],
+			wantHeading:     "Удалить переупаковку и историю",
+			wantQuestion:    "Удалить переупаковку «Mushishi · Season 01» и историю?",
+			wantBoxClass:    "is-danger",
+			wantButtonClass: "is-danger",
+			wantContains: []string{
+				"Аниме · переупаковка",
+				"Переупаковка · контент на диске",
+				"Базовый каталог переупаковки:",
+				"/media/anime/Mushishi/Season 01",
+				"/media/anime/Mushishi/Season 01/Mushishi S01E01.mkv",
+				"/media/anime/Mushishi/Season 01/poster.jpg",
+				"/media/anime/Mushishi/Season 01/extras/NCOP.mkv",
+				"из медиатеки",
+				"другие релизы и соседние каталоги не затрагиваются",
+				"Запись — из локальной истории.",
+			},
+		},
+		{
+			name:            "delete_history_only movie without files",
+			item:            items[3],
+			wantHeading:     "Удалить из истории",
+			wantQuestion:    "Удалить «Old Movie (1999)» из истории?",
+			wantBoxClass:    "is-success",
+			wantButtonClass: "is-primary",
+			wantContains: []string{
+				"Фильм",
+				"Файлов приложения на диске нет — файловая система не затрагивается.",
+				"Убирается только зависшая запись из локальной истории.",
+			},
+			wantNotContains: []string{
+				"Базовый каталог переупаковки:",
+				"Каталог загрузки:",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotKey domain.HistoryKey
+			svc := &stubOrphansService{
+				confirmationFn: func(_ context.Context, key domain.HistoryKey) (domain.OrphanItem, error) {
+					gotKey = key
+					return tc.item, nil
+				},
+			}
+			h := newTestOrphansHandler(t, "/zamazka", svc)
+			confirmPath := "/zamazka/orphans/" + string(tc.item.Key.ContentType) + "/" + tc.item.Key.ID + "/confirm"
+			deletePath := "/zamazka/orphans/" + string(tc.item.Key.ContentType) + "/" + tc.item.Key.ID + "/delete"
+
+			rec := doWelcomeRequest(t, h, http.MethodGet, confirmPath)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, tc.item.Key, gotKey)
+			require.Equal(t, contentSecurityPolicy, rec.Header().Get("Content-Security-Policy"))
+			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+
+			body := rec.Body.String()
+			require.NotContains(t, strings.ToLower(body), "<script")
+			require.Contains(t, body, tc.wantQuestion)
+			for _, want := range tc.wantContains {
+				require.Contains(t, body, want)
+			}
+			for _, forbid := range tc.wantNotContains {
+				require.NotContains(t, body, forbid)
+			}
+
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+			require.NoError(t, err)
+			require.Zero(t, doc.Find(`input[type="checkbox"]`).Length(), "confirmation screen must not have a checkbox")
+			require.Zero(t, doc.Find(`nav[aria-label="Основная навигация"]`).Length(), "nested screen must not have bottom nav")
+			require.Equal(t, tc.wantHeading, strings.TrimSpace(doc.Find("h1").Text()))
+			require.Equal(t, "/zamazka/orphans", doc.Find("header a").AttrOr("href", ""))
+			require.Equal(t, deletePath, doc.Find("form").AttrOr("action", ""))
+			require.Equal(t, string(tc.item.Revision), doc.Find(`form input[type="hidden"][name="revision"]`).AttrOr("value", ""))
+			require.Equal(t, string(tc.item.Action), doc.Find(`form input[type="hidden"][name="action"]`).AttrOr("value", ""))
+			require.True(t, doc.Find(`[data-section="consequences"]`).HasClass(tc.wantBoxClass))
+			submitBtn := doc.Find(`form button[type="submit"]`)
+			require.Equal(t, 1, submitBtn.Length())
+			require.Equal(t, tc.wantHeading, strings.TrimSpace(submitBtn.Text()))
+			require.True(t, submitBtn.HasClass(tc.wantButtonClass))
+			require.Equal(t, "/zamazka/orphans", doc.Find(`form a`).AttrOr("href", ""))
+			require.Equal(t, "Отмена", strings.TrimSpace(doc.Find(`form a`).Text()))
+
+			headRec := doWelcomeRequest(t, h, http.MethodHead, confirmPath)
+			require.Equal(t, http.StatusOK, headRec.Code)
+			require.Empty(t, headRec.Body.String())
+		})
+	}
+}
+
+func TestOrphanConfirmErrorStatuses(t *testing.T) {
+	t.Run("invalid key returns 400", func(t *testing.T) {
+		svc := &stubOrphansService{}
+		h := newTestOrphansHandler(t, "/zamazka", svc)
+		rec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/orphans/unknown/abc/confirm")
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), "Некорректный идентификатор потеряшки")
+		require.Contains(t, rec.Body.String(), `href="/zamazka/orphans"`)
+	})
+
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantText   string
+		forbidText string
+	}{
+		{
+			name:       "not found returns 404",
+			err:        domain.ErrOrphanNotFound,
+			wantStatus: http.StatusNotFound,
+			wantText:   "Потеряшка не найдена",
+		},
+		{
+			name:       "not orphaned returns 409",
+			err:        domain.ErrOrphanNotOrphaned,
+			wantStatus: http.StatusConflict,
+			wantText:   "Загрузка снова присутствует в qBittorrent или запись больше не является потеряшкой",
+		},
+		{
+			name:       "invalid request returns 400",
+			err:        domain.ErrOrphanInvalidRequest,
+			wantStatus: http.StatusBadRequest,
+			wantText:   "Некорректный запрос очистки потеряшки",
+		},
+		{
+			name:       "unexpected error returns 500 without leaking raw error",
+			err:        errors.New("sqlite internal boom"),
+			wantStatus: http.StatusInternalServerError,
+			wantText:   "Не удалось выполнить операцию очистки потеряшки",
+			forbidText: "sqlite internal boom",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubOrphansService{
+				confirmationFn: func(context.Context, domain.HistoryKey) (domain.OrphanItem, error) {
+					return domain.OrphanItem{}, tc.err
+				},
+			}
+			h := newTestOrphansHandler(t, "/zamazka", svc)
+			rec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/orphans/serial/serial-1/confirm")
+			require.Equal(t, tc.wantStatus, rec.Code)
+			require.Contains(t, rec.Body.String(), tc.wantText)
+			require.Contains(t, rec.Body.String(), `href="/zamazka/orphans"`)
+			if tc.forbidText != "" {
+				require.NotContains(t, rec.Body.String(), tc.forbidText)
+			}
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(rec.Body.String()))
+			require.NoError(t, err)
+			require.Zero(t, doc.Find("form").Length())
+		})
+	}
+}
+
+func TestOrphanDeleteOutcomesAndErrors(t *testing.T) {
+	t.Run("clean success returns 200 with removed history and steps", func(t *testing.T) {
+		var gotCmd domain.OrphanCleanupCommand
+		svc := &stubOrphansService{
+			executeFn: func(_ context.Context, cmd domain.OrphanCleanupCommand) (domain.OrphanCleanupOutcome, error) {
+				gotCmd = cmd
+				return domain.OrphanCleanupOutcome{
+					Key:            cmd.Key,
+					Action:         cmd.Action,
+					HistoryRemoved: true,
+					Steps: []domain.HistoryStep{
+						{Kind: domain.HistoryStepFileCleanup, Target: "/media/series/Dark/Season 01/tvshow.nfo", Outcome: domain.HistoryStepDone},
+						{Kind: domain.HistoryStepHistoryDelete, Target: "serial:serial-1", Outcome: domain.HistoryStepDone},
+					},
+				}, nil
+			},
+		}
+		h := newTestOrphansHandler(t, "/zamazka", svc)
+		rec := doHistoryPost(t, h, "/zamazka/orphans/serial/serial-1/delete", url.Values{
+			"revision": {"rev-1"},
+			"action":   {string(domain.OrphanActionDeleteArtifacts)},
+		}, map[string]string{"Origin": "http://example.com"})
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, domain.OrphanCleanupCommand{
+			Key:      domain.HistoryKey{ContentType: domain.CategorySerial, ID: "serial-1"},
+			Revision: domain.HistoryRevision("rev-1"),
+			Action:   domain.OrphanActionDeleteArtifacts,
+		}, gotCmd)
+
+		body := rec.Body.String()
+		require.Contains(t, body, "Очистка завершена")
+		require.Contains(t, body, "Запись удалена из истории")
+		require.Contains(t, body, "/media/series/Dark/Season 01/tvshow.nfo")
+		require.Contains(t, body, "выполнено")
+		require.Contains(t, body, "К списку потеряшек")
+		require.NotContains(t, body, "Открыть подтверждение повторно")
+		require.NotContains(t, body, "запись в истории сохранена")
+	})
+
+	t.Run("already absent files warning returns 200 and removes history", func(t *testing.T) {
+		svc := &stubOrphansService{
+			executeFn: func(_ context.Context, cmd domain.OrphanCleanupCommand) (domain.OrphanCleanupOutcome, error) {
+				return domain.OrphanCleanupOutcome{
+					Key:            cmd.Key,
+					Action:         cmd.Action,
+					HistoryRemoved: true,
+					Warnings:       []string{"cleanup_path_absent"},
+					Steps: []domain.HistoryStep{
+						{Kind: domain.HistoryStepFileCleanup, Target: "/media/series/Dark/Season 01/tvshow.nfo", Outcome: domain.HistoryStepAlreadyAbsent},
+						{Kind: domain.HistoryStepFileCleanup, Target: "/media/series/Dark/Season 01/poster.jpg", Outcome: domain.HistoryStepDone},
+						{Kind: domain.HistoryStepHistoryDelete, Target: "serial:serial-1", Outcome: domain.HistoryStepDone},
+					},
+				}, nil
+			},
+		}
+		h := newTestOrphansHandler(t, "/zamazka", svc)
+		rec := doHistoryPost(t, h, "/zamazka/orphans/serial/serial-1/delete", url.Values{
+			"revision": {"rev-1"},
+			"action":   {string(domain.OrphanActionDeleteArtifacts)},
+		}, map[string]string{"Origin": "http://example.com"})
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		body := rec.Body.String()
+		require.Contains(t, body, "Очистка завершена с предупреждением")
+		require.Contains(t, body, "Часть ожидаемых файлов уже отсутствовала на диске к моменту очистки.")
+		require.Contains(t, body, "уже отсутствовало")
+		require.Contains(t, body, "Запись удалена из истории")
+		require.NotContains(t, body, "Открыть подтверждение повторно")
+	})
+
+	t.Run("filesystem error returns 500 preserves history and shows problem paths steps and retry link", func(t *testing.T) {
+		svc := &stubOrphansService{
+			executeFn: func(_ context.Context, cmd domain.OrphanCleanupCommand) (domain.OrphanCleanupOutcome, error) {
+				return domain.OrphanCleanupOutcome{
+					Key:            cmd.Key,
+					Action:         cmd.Action,
+					HistoryRemoved: false,
+					ProblemPaths:   []string{"/media/anime/Mushishi/Season 01/Mushishi S01E02.mkv"},
+					Steps: []domain.HistoryStep{
+						{Kind: domain.HistoryStepFileCleanup, Target: "/media/anime/Mushishi/Season 01/Mushishi S01E01.mkv", Outcome: domain.HistoryStepDone},
+						{Kind: domain.HistoryStepFileCleanup, Target: "/media/anime/Mushishi/Season 01/Mushishi S01E02.mkv", Outcome: domain.HistoryStepError},
+					},
+				}, fmt.Errorf("%w: permission denied detail", domain.ErrOrphanCleanupFailed)
+			},
+		}
+		h := newTestOrphansHandler(t, "/zamazka", svc)
+		rec := doHistoryPost(t, h, "/zamazka/orphans/anime/remux-1/delete", url.Values{
+			"revision": {"rev-2"},
+			"action":   {string(domain.OrphanActionDeleteRemux)},
+		}, map[string]string{"Origin": "http://example.com"})
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		body := rec.Body.String()
+		require.Contains(t, body, "Не удалось завершить очистку")
+		require.Contains(t, body, "запись в истории сохранена")
+		require.Contains(t, body, "/media/anime/Mushishi/Season 01/Mushishi S01E02.mkv")
+		require.Contains(t, body, "/media/anime/Mushishi/Season 01/Mushishi S01E01.mkv")
+		require.Contains(t, body, "выполнено")
+		require.Contains(t, body, "ошибка")
+		require.Contains(t, body, "Открыть подтверждение повторно")
+		require.Contains(t, body, "К списку потеряшек")
+		require.NotContains(t, body, "permission denied detail")
+
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+		require.NoError(t, err)
+		require.Equal(t, 1, doc.Find(`[data-section="problem-paths"] code`).Length())
+		require.Equal(t, 1, doc.Find(`a[href="/zamazka/orphans/anime/remux-1/confirm"]`).Length())
+		require.Equal(t, 1, doc.Find(`header a[href="/zamazka/orphans"]`).Length())
+		require.Equal(t, 1, doc.Find(`.buttons a[href="/zamazka/orphans"]`).Length())
+	})
+
+	conflictAndErrorCases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantRetry  bool
+	}{
+		{
+			name:       "revision conflict returns 409 with retry link",
+			err:        domain.ErrOrphanRevisionConflict,
+			wantStatus: http.StatusConflict,
+			wantRetry:  true,
+		},
+		{
+			name:       "action mismatch returns 409 with retry link",
+			err:        domain.ErrOrphanActionMismatch,
+			wantStatus: http.StatusConflict,
+			wantRetry:  true,
+		},
+		{
+			name:       "not orphaned returns 409 without retry link",
+			err:        domain.ErrOrphanNotOrphaned,
+			wantStatus: http.StatusConflict,
+			wantRetry:  false,
+		},
+		{
+			name:       "scope conflict wrapped in cleanup failed returns 409 with retry link",
+			err:        fmt.Errorf("%w: %w", domain.ErrOrphanCleanupFailed, domain.ErrHistoryScopeConflict),
+			wantStatus: http.StatusConflict,
+			wantRetry:  true,
+		},
+		{
+			name:       "scope outside root returns 409 with retry link",
+			err:        domain.ErrHistoryScopeOutsideRoot,
+			wantStatus: http.StatusConflict,
+			wantRetry:  true,
+		},
+		{
+			name:       "not found returns 404 without retry link",
+			err:        domain.ErrOrphanNotFound,
+			wantStatus: http.StatusNotFound,
+			wantRetry:  false,
+		},
+		{
+			name:       "invalid request from execute returns 400 without retry link",
+			err:        domain.ErrOrphanInvalidRequest,
+			wantStatus: http.StatusBadRequest,
+			wantRetry:  false,
+		},
+	}
+
+	for _, tc := range conflictAndErrorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubOrphansService{
+				executeFn: func(_ context.Context, cmd domain.OrphanCleanupCommand) (domain.OrphanCleanupOutcome, error) {
+					return domain.OrphanCleanupOutcome{Key: cmd.Key, Action: cmd.Action}, tc.err
+				},
+			}
+			h := newTestOrphansHandler(t, "/zamazka", svc)
+			rec := doHistoryPost(t, h, "/zamazka/orphans/serial/serial-1/delete", url.Values{
+				"revision": {"rev-1"},
+				"action":   {string(domain.OrphanActionDeleteArtifacts)},
+			}, map[string]string{"Origin": "http://example.com"})
+
+			require.Equal(t, tc.wantStatus, rec.Code)
+			require.Contains(t, rec.Body.String(), "запись в истории сохранена")
+			require.Contains(t, rec.Body.String(), "К списку потеряшек")
+			if tc.wantRetry {
+				require.Contains(t, rec.Body.String(), "Открыть подтверждение повторно")
+				require.Contains(t, rec.Body.String(), `href="/zamazka/orphans/serial/serial-1/confirm"`)
+			} else {
+				require.NotContains(t, rec.Body.String(), "Открыть подтверждение повторно")
+			}
+		})
+	}
+
+	t.Run("invalid form and path return 400 without calling Execute", func(t *testing.T) {
+		called := false
+		svc := &stubOrphansService{
+			executeFn: func(context.Context, domain.OrphanCleanupCommand) (domain.OrphanCleanupOutcome, error) {
+				called = true
+				return domain.OrphanCleanupOutcome{}, nil
+			},
+		}
+		h := newTestOrphansHandler(t, "/zamazka", svc)
+
+		for _, tc := range []struct {
+			path string
+			form url.Values
+		}{
+			{"/zamazka/orphans/badtype/id-1/delete", url.Values{"revision": {"rev-1"}, "action": {"delete_artifacts"}}},
+			{"/zamazka/orphans/serial/id-1/delete", url.Values{"revision": {""}, "action": {"delete_artifacts"}}},
+			{"/zamazka/orphans/serial/id-1/delete", url.Values{"revision": {"rev-1"}, "action": {"unknown_action"}}},
+		} {
+			rec := doHistoryPost(t, h, tc.path, tc.form, map[string]string{"Origin": "http://example.com"})
+			require.Equal(t, http.StatusBadRequest, rec.Code, tc.path)
+		}
+		require.False(t, called)
+	})
+
+	t.Run("cross-origin delete POST rejected with 403", func(t *testing.T) {
+		called := false
+		svc := &stubOrphansService{
+			executeFn: func(context.Context, domain.OrphanCleanupCommand) (domain.OrphanCleanupOutcome, error) {
+				called = true
+				return domain.OrphanCleanupOutcome{}, nil
+			},
+		}
+		h := newTestOrphansHandler(t, "/zamazka", svc)
+		rec := doHistoryPost(t, h, "/zamazka/orphans/serial/serial-1/delete", url.Values{
+			"revision": {"rev-1"},
+			"action":   {string(domain.OrphanActionDeleteArtifacts)},
+		}, map[string]string{
+			"Origin":         "https://evil.example",
+			"Sec-Fetch-Site": "cross-site",
+		})
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.False(t, called)
 	})
 }
