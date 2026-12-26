@@ -96,6 +96,7 @@ type seriesAnalysisViewData struct {
 	PlanChanges           []seriesRenameChangeView
 	PlanSkippedFiles      []string
 	PlanUnavailableReason string
+	ExternalLookup        externalLookupBlockView
 }
 
 func (h *appHandler) handleSeriesAnalysisGet(w http.ResponseWriter, r *http.Request, hash string) {
@@ -123,6 +124,7 @@ func (h *appHandler) handleSeriesAnalysisPost(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	lookupReturn := isLookupReturnPost(r)
 	req := buildSeriesAnalysisRequestFromPost(r, hash, resolveSeriesPostManualSubmitted(r))
 	res, err := h.seriesAnalysis.AnalyzeSeries(r.Context(), req)
 	if err != nil {
@@ -134,10 +136,26 @@ func (h *appHandler) handleSeriesAnalysisPost(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if lookupReturn && res.State == domain.SeriesAnalysisStateUnrecognized {
+		overlaySeriesFormMeta(r, req.Title, req.Season, &res.Title, &res.Season)
+	}
+
 	data := h.buildSeriesAnalysisViewData(&res, "")
 	data.ManualSubmitted = req.ManualSubmitted
 	data.SnapshotURL = h.seriesSnapshotURLForRequest(&req)
+	if lookupReturn {
+		applyEpisodeSelectionsToViewData(&data, req.EpisodeSelections)
+	}
 	h.renderTemplate(w, r, http.StatusOK, h.pages.seriesAnalysis, data, "series_analysis")
+}
+
+func overlaySeriesFormMeta(r *http.Request, reqTitle, reqSeason string, dstTitle, dstSeason *string) {
+	if r.PostForm.Has(lookupTitleFormField) {
+		*dstTitle = strings.TrimSpace(reqTitle)
+	}
+	if r.PostForm.Has("season") {
+		*dstSeason = strings.TrimSpace(reqSeason)
+	}
 }
 
 func (h *appHandler) handleSeriesSnapshotGet(w http.ResponseWriter, r *http.Request, hash string) {
@@ -401,6 +419,7 @@ func (h *appHandler) buildSeriesAnalysisViewData(res *domain.SeriesAnalysisResul
 		PlanSeasonCode:        res.SeasonCode,
 		PlanMatchedPattern:    res.MatchedPattern,
 		PlanUnavailableReason: res.PlanUnavailableReason,
+		ExternalLookup:        h.buildExternalLookupBlock(res.Title, h.prefix+analysisLookupSuffix, lookupFilesLabelAnalysis),
 	}
 
 	if res.Plan != nil {
@@ -517,6 +536,9 @@ func buildSeriesSnapshotRequest(r *http.Request, hash string) domain.SeriesAnaly
 }
 
 func resolveSeriesPostManualSubmitted(r *http.Request) bool {
+	if isLookupReturnPost(r) && strings.TrimSpace(r.PostForm.Get("pattern")) == "" {
+		return false
+	}
 	if !r.PostForm.Has("manual") {
 		return true
 	}

@@ -51,7 +51,7 @@
   - _Depends: 1.1, 2.1, 2.4_
   - _Requirements: 1.8, 1.9, 2.6, 4.5, 5.1_
 
-- [ ] 4. Серверный Web UI: «Обзор», 4 формы редактирования и экран выбора названия
+- [x] 4. Серверный Web UI: «Обзор», 4 формы редактирования и экран выбора названия
 - [x] 4.1 Обновить экран «Обзор» и добавить проверку `POST /external-lookup/check`
   - Объявить потребительский интерфейс `ExternalLookupService` и поле `ExternalLookup` в `web.Dependencies` (`internal/web/handler.go`); зарегистрировать `POST /external-lookup/check` рядом с `GET /` с `CrossOriginProtection` (доступно и в полном режиме, и в `OverviewOnly`).
   - Обновить `internal/web/welcome.go` и `internal/web/templates/welcome.html`: отображение `Выключен` / `Недонастроен` (с безопасным русскоязычным пояснением причины) / `Настроен` (провайдер, безопасный адрес, язык при наличии), форма с кнопкой «Проверить» и баннером результата проверки без автозапросов при `GET /`.
@@ -59,7 +59,7 @@
   - _Boundary: Web UI Overview (internal/web/handler.go, welcome*, overview_only_test.go, welcome requirements)_
   - _Depends: 2.4, 3.1_
   - _Requirements: 1.4, 2.1, 4.3, 4.5, 5.1, 5.2, 5.3_
-- [ ] 4.2 Реализовать вложенный экран выбора названия, нижние блоки запуска на 4 формах и перенос правок без JS
+- [x] 4.2 Реализовать вложенный экран выбора названия, нижние блоки запуска на 4 формах и перенос правок без JS
   - Зарегистрировать `POST /analysis/lookup` и `POST /history/{type}/{id}/edit/lookup` в `scenarioRoutes()` (`internal/web/handler.go`) с `useCSRF: true` и подтвердить паритет `OverviewOnly` (`503`) в `TestOverviewOnlyRouteParity` (`internal/web/overview_only_test.go`).
   - Добавить в нижнюю зону действий всех четырёх форм (`movie_analysis.html`, `series_analysis.html`, `anime_analysis.html`, `post_action_edit.html`) за разделителем под «Пересчитать» / «Пересчитать предпросмотр» компактный блок внешнего поиска с переключателем из 3 источников (по умолчанию «из поля названия» при непустом `Title`), кнопкой `formaction` «Найти во внешнем поиске» при `ready` и статусной карточкой при `disabled`/`misconfigured`.
   - Создать `internal/web/templates/external_lookup.html` по согласованному мокапу: «‹ Назад», строка «Искали по: …» со сменой источника и «Искать снова», полноширинные радиокарточки без обрезки `…` и со свободным переносом строк, нижние кнопки «Подставить выбранное» и «Оставить прежнее», состояния пустой выдачи / ошибки / `bot challenge` / недонастроенности.

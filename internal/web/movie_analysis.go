@@ -72,6 +72,7 @@ type movieAnalysisViewData struct {
 	PlanSnapshotJSON      string
 	PlanSkippedFiles      []string
 	PlanUnavailableReason string
+	ExternalLookup        externalLookupBlockView
 }
 
 func (h *appHandler) handleMovieAnalysisGet(w http.ResponseWriter, r *http.Request, hash string) {
@@ -101,6 +102,7 @@ func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	lookupReturn := isLookupReturnPost(r)
 	req := buildMovieAnalysisRequestFromPost(r, hash, resolveMoviePostManualSubmitted(r))
 	res, err := h.movieAnalysis.AnalyzeMovie(r.Context(), req)
 	if err != nil {
@@ -112,10 +114,32 @@ func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if lookupReturn {
+		overlayUnrecognizedMovieMeta(r, &req, &res)
+	}
+
 	data := h.buildMovieAnalysisViewData(&res, "")
 	data.ManualSubmitted = req.ManualSubmitted
 	data.SnapshotURL = h.movieSnapshotURLForRequest(&req)
+	if lookupReturn {
+		applyMovieRoleSelectionsToViewData(&data, &req)
+	}
 	h.renderTemplate(w, r, http.StatusOK, h.pages.movieAnalysis, data, "movie_analysis")
+}
+
+func overlayUnrecognizedMovieMeta(r *http.Request, req *domain.MovieAnalysisRequest, res *domain.MovieAnalysisResult) {
+	if res.State != domain.MovieAnalysisStateUnrecognized || !req.MetadataSubmitted {
+		return
+	}
+	if r.PostForm.Has(lookupTitleFormField) {
+		res.Title = strings.TrimSpace(req.Title)
+	}
+	if r.PostForm.Has("year") {
+		res.Year = strings.TrimSpace(req.Year)
+	}
+	if r.PostForm.Has("version") {
+		res.Version = strings.TrimSpace(req.Version)
+	}
 }
 
 func (h *appHandler) handleMovieSnapshotGet(w http.ResponseWriter, r *http.Request, hash string) {
@@ -392,6 +416,7 @@ func (h *appHandler) buildMovieAnalysisViewData(res *domain.MovieAnalysisResult,
 		AllFiles:              allFiles,
 		Placeholders:          defaultMoviePlaceholders(),
 		PlanUnavailableReason: res.PlanUnavailableReason,
+		ExternalLookup:        h.buildExternalLookupBlock(res.Title, h.prefix+analysisLookupSuffix, lookupFilesLabelAnalysis),
 	}
 
 	if res.Plan != nil {
@@ -487,6 +512,9 @@ func buildMovieSnapshotRequest(r *http.Request, hash string) domain.MovieAnalysi
 }
 
 func resolveMoviePostManualSubmitted(r *http.Request) bool {
+	if isLookupReturnPost(r) && strings.TrimSpace(r.PostForm.Get("pattern")) == "" {
+		return false
+	}
 	if !r.PostForm.Has("manual") {
 		return true
 	}
@@ -502,8 +530,11 @@ func resolveMoviePostManualSubmitted(r *http.Request) bool {
 }
 
 func resolveMoviePostMetadataSubmitted(r *http.Request) bool {
-	if !r.PostForm.Has("title") && !r.PostForm.Has("year") && !r.PostForm.Has("version") {
+	if !r.PostForm.Has(lookupTitleFormField) && !r.PostForm.Has("year") && !r.PostForm.Has("version") {
 		return false
+	}
+	if isLookupReturnPost(r) {
+		return true
 	}
 	matchedPattern := strings.TrimSpace(r.PostForm.Get("matched_pattern"))
 	if matchedPattern == "" {

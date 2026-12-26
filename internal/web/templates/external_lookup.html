@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Внешний поиск — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .break-name { overflow-wrap: anywhere; }
+    .lookup-radio-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+    .lookup-radio-card {
+      display: grid;
+      grid-template-columns: 1.25rem minmax(0, 1fr);
+      gap: 0.75rem;
+      align-items: start;
+      width: 100%;
+      padding: 0.9rem 1rem;
+      border: 1.5px solid var(--bulma-border, #dbdbdb);
+      border-radius: 0.5rem;
+      background: var(--bulma-scheme-main, #ffffff);
+      cursor: pointer;
+    }
+    .lookup-radio-card:has(input:checked) {
+      border-color: var(--bulma-link, #485fc7);
+      background: var(--bulma-info-light, #eff5fb);
+    }
+    .lookup-radio-card input[type="radio"] {
+      width: 1.1rem;
+      height: 1.1rem;
+      margin: 0.15rem 0 0;
+    }
+    .lookup-radio-body {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+    .lookup-radio-title {
+      font-size: 0.92rem;
+      font-weight: 600;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .lookup-radio-meta {
+      font-size: 0.78rem;
+      line-height: 1.35;
+      color: var(--bulma-text-weak, #6a6a6a);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .lookup-query-box {
+      background: var(--bulma-scheme-main-ter, #f5f5f5);
+      border: 1px solid var(--bulma-border-weak, #e6e6e6);
+      border-radius: 0.375rem;
+      padding: 0.65rem 0.75rem;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <form method="post" action="{{.ReturnURL}}">
+          {{- range .PreservedFields}}
+          <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+          {{- end}}
+          <input type="hidden" name="lookup_return" value="1">
+          <button type="submit" class="button is-light is-small">‹ Назад</button>
+        </form>
+        <div style="min-width: 0;">
+          <h1 class="title is-4 mb-0">Внешний поиск</h1>
+          {{- if .ContentTypeLabel}}
+          <p class="is-size-7 has-text-grey">выбор названия · {{.ContentTypeLabel}}</p>
+          {{- end}}
+        </div>
+      </header>
+
+      {{- if and (not .IsDisabled) (not .IsMisconfigured)}}
+      <section class="box mb-4">
+        {{- if .Query}}
+        <div class="lookup-query-box mb-3">
+          <p class="is-size-7 has-text-grey mb-1">Искали по ({{.SourceLabel}}):</p>
+          <p class="is-size-7 has-text-weight-medium break-name">{{.Query}}</p>
+        </div>
+        {{- end}}
+        <form method="post" action="{{.RetryURL}}">
+          {{- range .PreservedFields}}
+          <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+          {{- end}}
+          <div class="field">
+            <label class="label is-small" for="lookup-retry-source">Сменить источник запроса</label>
+            <div class="control">
+              <div class="select is-small is-fullwidth">
+                <select id="lookup-retry-source" name="lookup_source">
+                  <option value="title"{{if eq .Source "title"}} selected{{end}}>Из поля «Название»</option>
+                  <option value="files"{{if eq .Source "files"}} selected{{end}}>{{.FilesLabel}}</option>
+                  <option value="folder"{{if eq .Source "folder"}} selected{{end}}>Из имени корневой папки</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <button type="submit" class="button is-light is-fullwidth">Искать снова</button>
+        </form>
+      </section>
+      {{- end}}
+
+      {{- if .HasError}}
+      <section class="notification {{.ErrorBannerClass}} mb-4" role="{{.ErrorRole}}">
+        <p class="has-text-weight-semibold">{{.ErrorTitle}}</p>
+        <p class="is-size-7 mt-1 break-name">{{.ErrorMessage}}</p>
+      </section>
+      <div class="buttons">
+        {{- if .CanRetry}}
+        <form method="post" action="{{.RetryURL}}" class="mb-2" style="width: 100%;">
+          {{- range .PreservedFields}}
+          <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+          {{- end}}
+          <input type="hidden" name="lookup_source" value="{{.Source}}">
+          <button type="submit" class="button is-primary is-fullwidth">Повторить</button>
+        </form>
+        {{- end}}
+        <form method="post" action="{{.ReturnURL}}" style="width: 100%;">
+          {{- range .PreservedFields}}
+          <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+          {{- end}}
+          <input type="hidden" name="lookup_return" value="1">
+          <button type="submit" class="button is-light is-fullwidth">Вернуться без изменений</button>
+        </form>
+      </div>
+      {{- else if .HasCandidates}}
+      <section class="mb-4">
+        <p class="is-size-7 has-text-weight-semibold mb-1">Найденные варианты ({{len .Candidates}})</p>
+        <p class="is-size-7 has-text-grey mb-3">Отметьте подходящий вариант и нажмите «Подставить выбранное» внизу.</p>
+
+        <form method="post" action="{{.ReturnURL}}">
+          {{- range .PreservedFieldsNoTitle}}
+          <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+          {{- end}}
+          <input type="hidden" name="lookup_return" value="1">
+
+          <div class="lookup-radio-list mb-4" role="radiogroup" aria-label="Варианты названия">
+            {{- range $i, $c := .Candidates}}
+            <label class="lookup-radio-card">
+              <input type="radio" name="title" value="{{$c.Title}}"{{if eq $i 0}} checked{{end}} required>
+              <span class="lookup-radio-body">
+                <span class="lookup-radio-title">{{$c.Title}}</span>
+                {{- if $c.Context}}
+                <span class="lookup-radio-meta">{{$c.Context}}</span>
+                {{- end}}
+              </span>
+            </label>
+            {{- end}}
+          </div>
+
+          <div class="box">
+            <button type="submit" class="button is-primary is-fullwidth mb-2">Подставить выбранное</button>
+            <p class="is-size-7 has-text-grey">Выбранный вариант подставится только в поле «Название» без немедленного переименования и записи в историю.</p>
+          </div>
+        </form>
+
+        <form method="post" action="{{.ReturnURL}}" class="mt-2">
+          {{- range .PreservedFields}}
+          <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+          {{- end}}
+          <input type="hidden" name="lookup_return" value="1">
+          <button type="submit" class="button is-light is-fullwidth">Оставить прежнее</button>
+        </form>
+      </section>
+      {{- else}}
+      <section class="box has-text-centered mb-4" role="status">
+        <p class="has-text-weight-semibold mb-1">Подходящих вариантов не найдено</p>
+        <p class="is-size-7 has-text-grey">Попробуйте сменить источник запроса выше и нажать «Искать снова». Прежнее название и правки формы сохранены.</p>
+      </section>
+      <form method="post" action="{{.ReturnURL}}">
+        {{- range .PreservedFields}}
+        <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+        {{- end}}
+        <input type="hidden" name="lookup_return" value="1">
+        <button type="submit" class="button is-light is-fullwidth">Вернуться без изменений</button>
+      </form>
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>

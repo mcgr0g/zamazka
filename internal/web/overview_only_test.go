@@ -223,6 +223,7 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 	histGuard := &panicHistoryService{t: t}
 	postGuard := &panicPostActionsService{t: t}
 	orphansGuard := &panicOrphansService{t: t}
+	lookupGuard := &overviewOnlyExternalLookupService{t: t}
 
 	cases := []struct {
 		name         string
@@ -253,6 +254,7 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 			h, err := NewHandler(tc.basePath, Dependencies{
 				Overview:        info,
 				OverviewOnly:    tc.overviewOnly,
+				ExternalLookup:  lookupGuard,
 				Downloads:       guard,
 				MovieAnalysis:   guard,
 				SeriesAnalysis:  guard,
@@ -316,6 +318,7 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 				{http.MethodGet, prefix + "/analysis?type=serial&hash=h1"},
 				{http.MethodPost, prefix + "/analysis"},
 				{http.MethodGet, prefix + "/analysis/snapshot?type=kino&hash=h1"},
+				{http.MethodPost, prefix + "/analysis/lookup"},
 				{http.MethodPost, prefix + "/analysis/apply"},
 				{http.MethodGet, prefix + "/history"},
 				{http.MethodHead, prefix + "/history?type=anime"},
@@ -326,6 +329,7 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 				{http.MethodGet, prefix + "/history/serial/uuid-1/edit"},
 				{http.MethodHead, prefix + "/history/serial/uuid-1/edit"},
 				{http.MethodPost, prefix + "/history/serial/uuid-1/edit"},
+				{http.MethodPost, prefix + "/history/serial/uuid-1/edit/lookup"},
 				{http.MethodPost, prefix + "/history/serial/uuid-1/edit/apply"},
 				{http.MethodPost, prefix + "/history/serial/uuid-1/poster"},
 				{http.MethodPost, prefix + "/history/serial/uuid-1/nfo"},
@@ -392,10 +396,12 @@ func TestOverviewOnlyRouteParity(t *testing.T) {
 	histGuard := &panicHistoryService{t: t}
 	postGuard := &panicPostActionsService{t: t}
 	orphansGuard := &panicOrphansService{t: t}
+	lookupGuard := &overviewOnlyExternalLookupService{t: t}
 	info := sampleWelcomeInfo()
 
 	fullHandler, err := NewHandler("/zamazka", Dependencies{
 		Overview:          info,
+		ExternalLookup:    lookupGuard,
 		Downloads:         guard,
 		MovieAnalysis:     guard,
 		SeriesAnalysis:    guard,

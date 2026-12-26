@@ -157,6 +157,7 @@ type pageTemplates struct {
 	historyConfirm     *template.Template
 	postActionEdit     *template.Template
 	postActionResult   *template.Template
+	externalLookup     *template.Template
 	orphansList        *template.Template
 	orphanConfirm      *template.Template
 }
@@ -218,6 +219,7 @@ func loadPageTemplates() (*pageTemplates, error) {
 		{"history_confirm.html", historyConfirmTemplateSource, &pages.historyConfirm},
 		{"post_action_edit.html", postActionEditTemplateSource, &pages.postActionEdit},
 		{"post_action_result.html", postActionResultTemplateSource, &pages.postActionResult},
+		{"external_lookup.html", externalLookupTemplateSource, &pages.externalLookup},
 		{"orphans_list.html", orphansListTemplateSource, &pages.orphansList},
 		{"orphan_confirm.html", orphanConfirmTemplateSource, &pages.orphanConfirm},
 	}
@@ -316,6 +318,7 @@ func (h *appHandler) scenarioRoutes() []scenarioRoute {
 		{http.MethodPost, "/analysis", analysisEnabled, false, h.handleAnalysisPost},
 		{http.MethodGet, "/analysis/snapshot", analysisEnabled, false, h.handleAnalysisSnapshotGet},
 		{http.MethodHead, "/analysis/snapshot", analysisEnabled, false, h.handleAnalysisSnapshotGet},
+		{http.MethodPost, analysisLookupSuffix, analysisEnabled, true, h.handleAnalysisLookupPost},
 		{http.MethodPost, "/analysis/apply", analysisEnabled, true, h.handleAnalysisApplyPost},
 
 		{http.MethodGet, "/history", historyEnabled, false, h.handleHistoryList},
@@ -331,6 +334,7 @@ func (h *appHandler) scenarioRoutes() []scenarioRoute {
 		{http.MethodGet, "/history/{type}/{id}/edit", postActionsEnabled, false, h.handlePostActionEditGet},
 		{http.MethodHead, "/history/{type}/{id}/edit", postActionsEnabled, false, h.handlePostActionEditGet},
 		{http.MethodPost, "/history/{type}/{id}/edit", postActionsEnabled, false, h.handlePostActionEditPreview},
+		{http.MethodPost, "/history/{type}/{id}/edit/lookup", postActionsEnabled, true, h.handlePostActionLookupPost},
 		{http.MethodPost, "/history/{type}/{id}/edit/apply", postActionsEnabled, true, h.handlePostActionEditApply},
 		{http.MethodPost, "/history/{type}/{id}/poster", postActionsEnabled, true, h.handlePostActionPosterPost},
 		{http.MethodPost, "/history/{type}/{id}/nfo", postActionsEnabled, true, h.handlePostActionNFOSavePost},

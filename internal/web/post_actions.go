@@ -95,6 +95,7 @@ type postActionEditViewData struct {
 	HasPreview             bool
 	HasChanges             bool
 	Warnings               []string
+	ExternalLookup         externalLookupBlockView
 }
 
 type postActionStepRow struct {
@@ -607,6 +608,7 @@ func (h *appHandler) buildPostActionEditViewData(view *domain.PostActionEditView
 		data.SingleFilePosterRename = &row
 	}
 	data.HasPreview = previewComputed && view.Available && view.ValidationError == ""
+	data.ExternalLookup = h.buildExternalLookupBlock(view.Title, h.postActionEditLookupURL(view.Key), lookupFilesLabelPostAction)
 	return data
 }
 

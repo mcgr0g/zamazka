@@ -137,6 +137,7 @@ type animeAnalysisViewData struct {
 	PlanSkippedFiles           []string
 	PlanJSON                   string
 	PlanUnavailableReason      string
+	ExternalLookup             externalLookupBlockView
 }
 
 func (h *appHandler) handleAnimeAnalysisGet(w http.ResponseWriter, r *http.Request, hash string) {
@@ -163,6 +164,7 @@ func (h *appHandler) handleAnimeAnalysisPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	lookupReturn := isLookupReturnPost(r)
 	req := parseAnimeAnalysisRequest(r, hash, resolveAnimePostManualSubmitted(r))
 	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), req)
 	if err != nil {
@@ -174,10 +176,26 @@ func (h *appHandler) handleAnimeAnalysisPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if lookupReturn && res.State == domain.AnimeAnalysisStateUnrecognized {
+		overlaySeriesFormMeta(r, req.Title, req.Season, &res.Title, &res.Season)
+	}
+
 	data := h.buildAnimeAnalysisViewData(&res, "")
 	data.ManualSubmitted = req.ManualSubmitted
 	data.SnapshotURL = h.animeSnapshotURLForRequest(&req)
+	restoreAnimeSelectedStrategy(r, &data)
+	if lookupReturn {
+		applyAnimeGroupPreferencesToViewData(data.VoiceGroups, req.VoiceGroups)
+		applyAnimeGroupPreferencesToViewData(data.SubtitleGroups, req.SubtitleGroups)
+		applyAnimeEpisodeSelectionsToViewData(&data, req.EpisodeSelections)
+	}
 	h.renderTemplate(w, r, http.StatusOK, h.pages.animeAnalysis, data, "anime_analysis")
+}
+
+func restoreAnimeSelectedStrategy(r *http.Request, data *animeAnalysisViewData) {
+	if sel, stratErr := parseAnimeStrategy(r.PostForm.Get("selected_strategy")); stratErr == nil && sel != "" {
+		data.SelectedStrategy = string(sel)
+	}
 }
 
 func (h *appHandler) handleAnimeSnapshotGet(w http.ResponseWriter, r *http.Request, hash string) {
@@ -379,6 +397,7 @@ func (h *appHandler) renderAnimeValidationError(w http.ResponseWriter, r *http.R
 	data.PlanJSON = ""
 	data.ManualSubmitted = req.ManualSubmitted && (strings.TrimSpace(req.Pattern) != "" || !r.PostForm.Has("manual") || strings.TrimSpace(r.PostForm.Get("manual")) == "1")
 	data.SnapshotURL = h.animeSnapshotURLForRequest(&snapshotReq)
+	restoreAnimeSelectedStrategy(r, &data)
 	applyAnimeGroupPreferencesToViewData(data.VoiceGroups, req.VoiceGroups)
 	applyAnimeGroupPreferencesToViewData(data.SubtitleGroups, req.SubtitleGroups)
 	applyAnimeEpisodeSelectionsToViewData(&data, req.EpisodeSelections)
@@ -506,6 +525,7 @@ func (h *appHandler) buildAnimeAnalysisViewData(res *domain.AnimeAnalysisResult,
 		PlanSeasonCode:            res.SeasonCode,
 		PlanMatchedPattern:        res.MatchedPattern,
 		PlanUnavailableReason:     res.PlanUnavailableReason,
+		ExternalLookup:            h.buildExternalLookupBlock(res.Title, h.prefix+analysisLookupSuffix, lookupFilesLabelAnalysis),
 	}
 
 	if res.Plan != nil {
@@ -873,6 +893,9 @@ func parseAnimeEpisodeSelectionsFromQuery(raw []string) []domain.AnimeEpisodeSel
 }
 
 func resolveAnimePostManualSubmitted(r *http.Request) bool {
+	if isLookupReturnPost(r) && strings.TrimSpace(r.PostForm.Get("pattern")) == "" {
+		return false
+	}
 	if !r.PostForm.Has("manual") {
 		return true
 	}

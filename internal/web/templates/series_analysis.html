@@ -28,6 +28,20 @@
       border-bottom: 1px solid var(--bulma-border-weak, #ececec);
     }
     .file-row:last-child { border-bottom: 0; }
+    .lookup-box {
+      background: var(--bulma-scheme-main-ter, #f5f5f5);
+      border: 1px solid var(--bulma-border-weak, #e6e6e6);
+      border-radius: 0.375rem;
+      padding: 0.75rem;
+    }
+    .lookup-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.5rem;
+    }
   </style>
 </head>
 <body>
@@ -304,6 +318,47 @@
           <div class="control">
             <button type="submit" class="button is-link is-fullwidth">Пересчитать</button>
           </div>
+          {{- if .ExternalLookup.Show}}
+          <hr class="my-3">
+          {{- if .ExternalLookup.Ready}}
+          <div class="lookup-box">
+            <div class="lookup-head">
+              <p class="is-size-7 has-text-weight-semibold">Внешний поиск названия</p>
+              <span class="tag is-info is-light">Настроен</span>
+            </div>
+            <div class="field mb-2">
+              <label class="label is-small" for="lookup-source">Источник поискового запроса</label>
+              <div class="control">
+                <div class="select is-small is-fullwidth">
+                  <select id="lookup-source" name="lookup_source">
+                    <option value="title"{{if eq .ExternalLookup.DefaultSource "title"}} selected{{end}}>Из поля «Название»</option>
+                    <option value="files"{{if eq .ExternalLookup.DefaultSource "files"}} selected{{end}}>{{.ExternalLookup.FilesLabel}}</option>
+                    <option value="folder"{{if eq .ExternalLookup.DefaultSource "folder"}} selected{{end}}>Из имени корневой папки</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <button type="submit" formaction="{{.ExternalLookup.ActionURL}}" formnovalidate class="button is-link is-outlined is-fullwidth">Найти во внешнем поиске</button>
+            <p class="is-size-7 has-text-grey mt-2">Не применяет изменения автоматически — откроется экран выбора. Все правки формы сохранятся.</p>
+          </div>
+          {{- else if .ExternalLookup.Misconfigured}}
+          <div class="notification is-warning is-light py-3 px-4 mb-0" role="status">
+            <div class="lookup-head">
+              <p class="is-size-7 has-text-weight-semibold">Внешний поиск названия</p>
+              <span class="tag is-warning">Недонастроен</span>
+            </div>
+            <p class="is-size-7">{{.ExternalLookup.Reason}} Локальный анализ и обогащение работают как обычно.</p>
+          </div>
+          {{- else}}
+          <div class="lookup-box">
+            <div class="lookup-head">
+              <p class="is-size-7 has-text-weight-semibold">Внешний поиск названия</p>
+              <span class="tag is-light">Выключен</span>
+            </div>
+            <p class="is-size-7 has-text-grey">Внешний поиск отключён в конфигурации (<code>external_lookup</code> / <code>EXT_LOOKUP_*</code>). Проверить статус можно на экране «Обзор».</p>
+          </div>
+          {{- end}}
+          {{- end}}
         </section>
       </form>
 
