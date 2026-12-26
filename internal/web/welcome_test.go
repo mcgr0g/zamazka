@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -17,6 +18,12 @@ import (
 	"zamazka/internal/domain"
 	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/environment"
+)
+
+const (
+	testLookupProvider = "openserp"
+	testLookupEndpoint = "http://127.0.0.1:7000"
+	testLookupLang     = "ru"
 )
 
 func renderWelcomeDoc(t *testing.T, basePrefix string, info *environment.Info, _ bool) (string, *goquery.Document) {
@@ -157,8 +164,8 @@ func TestWelcomeTemplateTLSRemuxEmptyCategoryAndRootPrefix(t *testing.T) {
 	info.AnimeRemuxTag = "custom-remux-tag"
 	info.RedownloadStrategy = domain.RedownloadAuto
 	info.ExternalLookupEnabled = true
-	info.ExternalLookupProvider = "openserp"
-	info.ExternalLookupEndpoint = "http://127.0.0.1:7000"
+	info.ExternalLookupProvider = testLookupProvider
+	info.ExternalLookupEndpoint = testLookupEndpoint
 	info.MovieCategories.AfterEnrichment = ""
 
 	raw, doc := renderWelcomeDoc(t, "", &info, false)
@@ -166,7 +173,7 @@ func TestWelcomeTemplateTLSRemuxEmptyCategoryAndRootPrefix(t *testing.T) {
 	require.Equal(t, "/static/bulma.min.css", href)
 	for _, want := range []string{
 		"Да", "переупаковка (remux)", "custom-remux-tag",
-		"автоматическое применение (auto)", "Включён", "openserp", "http://127.0.0.1:7000",
+		"автоматическое применение (auto)", "Настроен", testLookupProvider, testLookupEndpoint,
 		emptyValueLabel,
 	} {
 		require.Contains(t, raw, want)
@@ -221,6 +228,7 @@ func TestWelcomeTemplateEscapesUntrustedStrings(t *testing.T) {
 	info.ExternalLookupEnabled = true
 	info.ExternalLookupProvider = xss
 	info.ExternalLookupEndpoint = xss
+	info.ExternalLookupLanguage = xss
 	info.ConnectionStatus = environment.ConnectionFailed
 	info.ConnectionFailure = xss
 	info.ConfigWriteFailure = xss
@@ -228,7 +236,7 @@ func TestWelcomeTemplateEscapesUntrustedStrings(t *testing.T) {
 	raw, doc := renderWelcomeDoc(t, "/", &info, false)
 	require.NotContains(t, raw, xss)
 	require.Zero(t, doc.Find("script").Length())
-	require.Equal(t, 8, strings.Count(raw, escaped))
+	require.Equal(t, 9, strings.Count(raw, escaped))
 }
 
 func TestNewHandlerBasePathValidation(t *testing.T) {
@@ -551,6 +559,311 @@ func TestWelcomeWhitespaceOnlyValuesUseFallbacks(t *testing.T) {
 	require.Equal(t, emptyValueLabel, data.RedownloadStrategy)
 	require.False(t, data.HasExternalLookupProvider)
 	require.Empty(t, data.ExternalLookupProvider)
+	require.False(t, data.HasExternalLookupEndpoint)
 	require.Equal(t, environment.UnavailableAddressText, data.ExternalLookupEndpoint)
+	require.False(t, data.HasExternalLookupLanguage)
+	require.Empty(t, data.ExternalLookupLanguage)
 	require.Equal(t, "Причина не указана", data.ConnectionFailure)
+}
+
+type stubExternalLookupService struct {
+	state       domain.ExternalLookupConfigState
+	healthFn    func(ctx context.Context) domain.ExternalLookupHealthResult
+	healthCalls int
+}
+
+func (s *stubExternalLookupService) ConfigState() domain.ExternalLookupConfigState {
+	return s.state
+}
+
+func (s *stubExternalLookupService) CheckHealth(ctx context.Context) domain.ExternalLookupHealthResult {
+	s.healthCalls++
+	if s.healthFn != nil {
+		return s.healthFn(ctx)
+	}
+	return domain.ExternalLookupHealthResult{}
+}
+
+func (*stubExternalLookupService) LookupForAnalysis(context.Context, *domain.ExternalLookupAnalysisRequest) (*domain.ExternalLookupResult, error) {
+	return nil, errors.New("unexpected LookupForAnalysis call")
+}
+
+func (*stubExternalLookupService) LookupForPostAction(context.Context, *domain.ExternalLookupPostActionRequest) (*domain.ExternalLookupResult, error) {
+	return nil, errors.New("unexpected LookupForPostAction call")
+}
+
+func TestWelcomeExternalLookupStatuses(t *testing.T) {
+	t.Run("disabled shows config hint without check button", func(t *testing.T) {
+		info := sampleWelcomeInfo()
+		info.ExternalLookupStatus = domain.ExternalLookupDisabled
+		info.ExternalLookupEnabled = false
+		svc := &stubExternalLookupService{}
+		h, err := NewHandler("/zamazka", Dependencies{Overview: info, ExternalLookup: svc})
+		require.NoError(t, err)
+
+		rec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Zero(t, svc.healthCalls)
+		body := rec.Body.String()
+		require.Contains(t, body, "Выключен")
+		require.Contains(t, body, "EXT_LOOKUP_*")
+		require.NotContains(t, body, "Проверить")
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+		require.NoError(t, err)
+		require.Zero(t, doc.Find("form, button").Length())
+	})
+
+	t.Run("misconfigured shows safe reason for all six codes without check button", func(t *testing.T) {
+		cases := []struct {
+			reason domain.ExternalLookupMisconfigReason
+			want   string
+		}{
+			{domain.ExternalLookupMisconfigMissingProvider, "Не указан провайдер внешнего поиска"},
+			{domain.ExternalLookupMisconfigUnknownProvider, "неподдерживаемый провайдер внешнего поиска"},
+			{domain.ExternalLookupMisconfigMissingEndpoint, "Не указан адрес сервиса внешнего поиска"},
+			{domain.ExternalLookupMisconfigInvalidEndpoint, "Некорректный адрес сервиса внешнего поиска"},
+			{domain.ExternalLookupMisconfigMissingTimeout, "Не указан таймаут внешнего поиска"},
+			{domain.ExternalLookupMisconfigInvalidTimeout, "Некорректный таймаут внешнего поиска"},
+			{domain.ExternalLookupMisconfigReason("other_code"), "неполны или некорректны"},
+		}
+		for _, tc := range cases {
+			t.Run(string(tc.reason), func(t *testing.T) {
+				info := sampleWelcomeInfo()
+				info.ExternalLookupStatus = domain.ExternalLookupMisconfigured
+				info.ExternalLookupMisconfigReason = tc.reason
+				info.ExternalLookupEndpoint = "http://secret-user:secret-pass@example.com"
+				svc := &stubExternalLookupService{}
+				h, err := NewHandler("/zamazka", Dependencies{Overview: info, ExternalLookup: svc})
+				require.NoError(t, err)
+
+				rec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Zero(t, svc.healthCalls)
+				body := rec.Body.String()
+				require.Contains(t, body, "Недонастроен")
+				require.Contains(t, body, tc.want)
+				require.NotContains(t, body, "secret-pass")
+				require.NotContains(t, body, "Проверить")
+			})
+		}
+	})
+
+	t.Run("ready shows provider endpoint optional language and check button without auto-check", func(t *testing.T) {
+		info := sampleWelcomeInfo()
+		info.ExternalLookupStatus = domain.ExternalLookupReady
+		info.ExternalLookupEnabled = true
+		info.ExternalLookupProvider = testLookupProvider
+		info.ExternalLookupEndpoint = testLookupEndpoint
+		info.ExternalLookupLanguage = testLookupLang
+		svc := &stubExternalLookupService{}
+		h, err := NewHandler("/zamazka", Dependencies{Overview: info, ExternalLookup: svc})
+		require.NoError(t, err)
+
+		rec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Zero(t, svc.healthCalls)
+		body := rec.Body.String()
+		require.Contains(t, body, "Настроен")
+		require.Contains(t, body, testLookupProvider)
+		require.Contains(t, body, testLookupEndpoint)
+		require.Contains(t, body, "Язык:")
+		require.Contains(t, body, testLookupLang)
+		require.Contains(t, body, "Проверить")
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+		require.NoError(t, err)
+		action, ok := doc.Find("form").Attr("action")
+		require.True(t, ok)
+		require.Equal(t, "/zamazka/external-lookup/check", action)
+
+		// Without language, provider, or endpoint, empty rows are omitted.
+		infoNoLang := sampleWelcomeInfo()
+		infoNoLang.ExternalLookupStatus = domain.ExternalLookupReady
+		infoNoLang.ExternalLookupEnabled = true
+		infoNoLang.ExternalLookupProvider = ""
+		infoNoLang.ExternalLookupEndpoint = "   "
+		infoNoLang.ExternalLookupLanguage = ""
+		hNoLang, err := NewHandler("/", Dependencies{Overview: infoNoLang, ExternalLookup: svc})
+		require.NoError(t, err)
+		recNoLang := doWelcomeRequest(t, hNoLang, http.MethodGet, "/")
+		require.Equal(t, http.StatusOK, recNoLang.Code)
+		require.Zero(t, svc.healthCalls)
+		bodyNoLang := recNoLang.Body.String()
+		require.NotContains(t, bodyNoLang, "Провайдер:")
+		require.NotContains(t, bodyNoLang, "Адрес:")
+		require.NotContains(t, bodyNoLang, "Язык:")
+		require.Contains(t, bodyNoLang, `action="/external-lookup/check"`)
+	})
+}
+
+func TestWelcomeExternalLookupHealthCheck(t *testing.T) {
+	readyInfo := func() environment.Info {
+		info := sampleWelcomeInfo()
+		info.ExternalLookupStatus = domain.ExternalLookupReady
+		info.ExternalLookupEnabled = true
+		info.ExternalLookupProvider = testLookupProvider
+		info.ExternalLookupEndpoint = testLookupEndpoint
+		info.ExternalLookupLanguage = testLookupLang
+		return info
+	}
+
+	t.Run("available healthy", func(t *testing.T) {
+		svc := &stubExternalLookupService{
+			healthFn: func(context.Context) domain.ExternalLookupHealthResult {
+				return domain.ExternalLookupHealthResult{
+					Available:    true,
+					ReadyEngines: []string{"google", "duck"},
+				}
+			},
+		}
+		h, err := NewHandler("/zamazka", Dependencies{Overview: readyInfo(), ExternalLookup: svc})
+		require.NoError(t, err)
+		rec := doPostForm(t, h, "/zamazka/external-lookup/check", url.Values{})
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 1, svc.healthCalls)
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(rec.Body.String()))
+		require.NoError(t, err)
+		banner := doc.Find(".notification.is-success.is-light")
+		require.Equal(t, 2, banner.Length())
+		require.Contains(t, rec.Body.String(), "Доступен")
+		require.Contains(t, rec.Body.String(), "Готовые движки: google, duck")
+	})
+
+	t.Run("available degraded", func(t *testing.T) {
+		svc := &stubExternalLookupService{
+			healthFn: func(context.Context) domain.ExternalLookupHealthResult {
+				return domain.ExternalLookupHealthResult{
+					Available:          true,
+					Degraded:           true,
+					ReadyEngines:       []string{"duck"},
+					UnavailableEngines: []string{"google", "yandex"},
+				}
+			},
+		}
+		h, err := NewHandler("/zamazka", Dependencies{Overview: readyInfo(), ExternalLookup: svc})
+		require.NoError(t, err)
+		rec := doPostForm(t, h, "/zamazka/external-lookup/check", url.Values{})
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 1, svc.healthCalls)
+		body := rec.Body.String()
+		require.Contains(t, body, "Доступен частично")
+		require.Contains(t, body, "Готовые движки: duck")
+		require.Contains(t, body, "Недоступные движки: google, yandex")
+	})
+
+	t.Run("unavailable error variants never leak raw details", func(t *testing.T) {
+		secretErr := "top-secret-token-leaked-in-error"
+		cases := []struct {
+			name string
+			res  domain.ExternalLookupHealthResult
+			want string
+		}{
+			{
+				name: "timeout",
+				res: domain.ExternalLookupHealthResult{
+					Available:          false,
+					UnavailableEngines: []string{"google"},
+					Err:                errors.Join(domain.ErrExternalLookupTimeout, errors.New(secretErr)),
+				},
+				want: "Истекло время ожидания ответа сервиса внешнего поиска",
+			},
+			{
+				name: "bad response",
+				res: domain.ExternalLookupHealthResult{
+					Available: false,
+					Err:       errors.Join(domain.ErrExternalLookupBadResponse, errors.New(secretErr)),
+				},
+				want: "некорректный ответ",
+			},
+			{
+				name: "default unavailable",
+				res: domain.ExternalLookupHealthResult{
+					Available:          false,
+					UnavailableEngines: []string{"bing"},
+					Err:                errors.Join(domain.ErrExternalLookupUnavailable, errors.New(secretErr)),
+				},
+				want: "Не удалось подключиться к сервису внешнего поиска",
+			},
+			{
+				name: "disabled",
+				res: domain.ExternalLookupHealthResult{
+					Available: false,
+					Err:       domain.ErrExternalLookupDisabled,
+				},
+				want: "Внешний поиск выключен в конфигурации",
+			},
+			{
+				name: "misconfigured",
+				res: domain.ExternalLookupHealthResult{
+					Available: false,
+					ConfigState: domain.ExternalLookupConfigState{
+						Status:          domain.ExternalLookupMisconfigured,
+						MisconfigReason: domain.ExternalLookupMisconfigMissingEndpoint,
+					},
+					Err: domain.ErrExternalLookupMisconfigured,
+				},
+				want: "Не указан адрес сервиса внешнего поиска",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				svc := &stubExternalLookupService{
+					healthFn: func(context.Context) domain.ExternalLookupHealthResult { return tc.res },
+				}
+				h, err := NewHandler("/zamazka", Dependencies{Overview: readyInfo(), ExternalLookup: svc})
+				require.NoError(t, err)
+				rec := doPostForm(t, h, "/zamazka/external-lookup/check", url.Values{})
+				require.Equal(t, http.StatusOK, rec.Code)
+				body := rec.Body.String()
+				require.Contains(t, body, "Недоступен")
+				require.Contains(t, body, tc.want)
+				require.NotContains(t, body, secretErr)
+				if len(tc.res.UnavailableEngines) > 0 {
+					require.Contains(t, body, "Недоступные движки: "+strings.Join(tc.res.UnavailableEngines, ", "))
+				}
+			})
+		}
+	})
+
+	t.Run("nil service renders safe warning without panic", func(t *testing.T) {
+		h, err := NewHandler("/zamazka", Dependencies{Overview: readyInfo(), ExternalLookup: nil})
+		require.NoError(t, err)
+		rec := doPostForm(t, h, "/zamazka/external-lookup/check", url.Values{})
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "Проверка недоступна")
+	})
+
+	t.Run("escapes untrusted engine names", func(t *testing.T) {
+		xss := `<script>alert("eng")</script>`
+		escaped := `&lt;script&gt;alert(&#34;eng&#34;)&lt;/script&gt;`
+		svc := &stubExternalLookupService{
+			healthFn: func(context.Context) domain.ExternalLookupHealthResult {
+				return domain.ExternalLookupHealthResult{
+					Available:          true,
+					Degraded:           true,
+					ReadyEngines:       []string{xss},
+					UnavailableEngines: []string{xss},
+				}
+			},
+		}
+		h, err := NewHandler("/zamazka", Dependencies{Overview: readyInfo(), ExternalLookup: svc})
+		require.NoError(t, err)
+		rec := doPostForm(t, h, "/zamazka/external-lookup/check", url.Values{})
+		require.Equal(t, http.StatusOK, rec.Code)
+		body := rec.Body.String()
+		require.NotContains(t, body, xss)
+		require.Equal(t, 2, strings.Count(body, escaped))
+	})
+
+	t.Run("rejects cross-origin POST with 403", func(t *testing.T) {
+		svc := &stubExternalLookupService{}
+		h, err := NewHandler("/zamazka", Dependencies{Overview: readyInfo(), ExternalLookup: svc})
+		require.NoError(t, err)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/external-lookup/check", strings.NewReader(""))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "https://evil.example")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Zero(t, svc.healthCalls)
+	})
 }

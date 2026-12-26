@@ -111,11 +111,20 @@ type CategoryPathsReader interface {
 	GetCategorySavePaths(ctx context.Context) (map[string]string, error)
 }
 
+// ExternalLookupService — минимальный потребительский интерфейс прикладного сервиса внешнего поиска названия.
+type ExternalLookupService interface {
+	ConfigState() domain.ExternalLookupConfigState
+	CheckHealth(ctx context.Context) domain.ExternalLookupHealthResult
+	LookupForAnalysis(ctx context.Context, req *domain.ExternalLookupAnalysisRequest) (*domain.ExternalLookupResult, error)
+	LookupForPostAction(ctx context.Context, req *domain.ExternalLookupPostActionRequest) (*domain.ExternalLookupResult, error)
+}
+
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview           environment.Info
 	OverviewOnly       bool
 	CategoryPaths      CategoryPathsReader
+	ExternalLookup     ExternalLookupService
 	Downloads          DownloadsService
 	MovieAnalysis      MovieAnalysisService
 	SeriesAnalysis     SeriesAnalysisService
@@ -157,6 +166,7 @@ type appHandler struct {
 	overview           environment.Info
 	overviewOnly       bool
 	categoryPaths      CategoryPathsReader
+	externalLookup     ExternalLookupService
 	downloads          DownloadsService
 	movieAnalysis      MovieAnalysisService
 	seriesAnalysis     SeriesAnalysisService
@@ -242,6 +252,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		overview:           deps.Overview,
 		overviewOnly:       deps.OverviewOnly || deps.Overview.ConnectionStatus == environment.ConnectionFailed,
 		categoryPaths:      deps.CategoryPaths,
+		externalLookup:     deps.ExternalLookup,
 		downloads:          deps.Downloads,
 		movieAnalysis:      deps.MovieAnalysis,
 		seriesAnalysis:     deps.SeriesAnalysis,
@@ -335,10 +346,12 @@ func (h *appHandler) scenarioRoutes() []scenarioRoute {
 }
 
 func (h *appHandler) registerRoutes(mux *http.ServeMux) {
+	csrf := http.NewCrossOriginProtection()
 	overviewPath := h.prefix + "/{$}"
 	cssPath := h.prefix + staticBulmaSuffix
 	mux.HandleFunc("GET "+overviewPath, h.handleOverview)
 	mux.HandleFunc("HEAD "+overviewPath, h.handleOverview)
+	mux.Handle("POST "+h.prefix+externalLookupCheckSuffix, csrf.Handler(http.HandlerFunc(h.handleExternalLookupCheck)))
 	mux.HandleFunc("GET "+cssPath, h.handleCSS)
 	mux.HandleFunc("HEAD "+cssPath, h.handleCSS)
 
@@ -356,7 +369,6 @@ func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 		return
 	}
 
-	csrf := http.NewCrossOriginProtection()
 	for _, rt := range routes {
 		if !rt.enabled {
 			continue
@@ -417,23 +429,7 @@ func (h *appHandler) loadWelcomeCategoryPaths(r *http.Request) (map[string]strin
 }
 
 func (h *appHandler) handleOverview(w http.ResponseWriter, r *http.Request) {
-	showNav := !h.overviewOnly && (h.downloads != nil || h.history != nil || h.orphansService != nil)
-	paths, pathsOK := h.loadWelcomeCategoryPaths(r)
-	data := buildWelcomeViewDataWithPaths(h.prefix, &h.overview, showNav, paths, pathsOK, h.categoryPaths != nil)
-	data.ShowDownloadsNav = !h.overviewOnly && h.downloads != nil
-	data.ShowHistoryNav = !h.overviewOnly && h.history != nil
-	data.ShowOrphansNav = !h.overviewOnly && h.orphansService != nil
-	data.NavCols = 1
-	if data.ShowDownloadsNav {
-		data.NavCols++
-	}
-	if data.ShowHistoryNav {
-		data.NavCols++
-	}
-	if data.ShowOrphansNav {
-		data.NavCols++
-	}
-	h.renderTemplate(w, r, http.StatusOK, h.pages.welcome, data, "welcome")
+	h.renderOverview(w, r, nil, false)
 }
 
 func (*appHandler) handleCSS(w http.ResponseWriter, r *http.Request) {

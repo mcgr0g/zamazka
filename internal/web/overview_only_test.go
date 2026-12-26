@@ -438,3 +438,75 @@ func TestOverviewOnlyRouteParity(t *testing.T) {
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s %s", rt.method, samplePath)
 	}
 }
+
+type overviewOnlyExternalLookupService struct {
+	t           *testing.T
+	healthCalls int
+}
+
+func (*overviewOnlyExternalLookupService) ConfigState() domain.ExternalLookupConfigState {
+	return domain.ExternalLookupConfigState{
+		Status:          domain.ExternalLookupReady,
+		Provider:        testLookupProvider,
+		DisplayEndpoint: testLookupEndpoint,
+		Language:        testLookupLang,
+	}
+}
+
+func (s *overviewOnlyExternalLookupService) CheckHealth(context.Context) domain.ExternalLookupHealthResult {
+	s.healthCalls++
+	return domain.ExternalLookupHealthResult{
+		Available:    true,
+		ReadyEngines: []string{"duck"},
+	}
+}
+
+func (s *overviewOnlyExternalLookupService) LookupForAnalysis(context.Context, *domain.ExternalLookupAnalysisRequest) (*domain.ExternalLookupResult, error) {
+	s.t.Helper()
+	s.t.Fatal("externalLookup.LookupForAnalysis must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (s *overviewOnlyExternalLookupService) LookupForPostAction(context.Context, *domain.ExternalLookupPostActionRequest) (*domain.ExternalLookupResult, error) {
+	s.t.Helper()
+	s.t.Fatal("externalLookup.LookupForPostAction must not be called in overview-only mode")
+	return nil, nil
+}
+
+func TestOverviewOnlyMode_AllowsExternalLookupHealthCheck(t *testing.T) {
+	lookupSvc := &overviewOnlyExternalLookupService{t: t}
+	info := sampleWelcomeInfo()
+	info.ConnectionStatus = environment.ConnectionFailed
+	info.ConnectionFailure = "qBittorrent unavailable"
+	info.ExternalLookupStatus = domain.ExternalLookupReady
+	info.ExternalLookupEnabled = true
+	info.ExternalLookupProvider = testLookupProvider
+	info.ExternalLookupEndpoint = testLookupEndpoint
+	info.ExternalLookupLanguage = testLookupLang
+
+	h, err := NewHandler("/zamazka", Dependencies{
+		Overview:       info,
+		OverviewOnly:   true,
+		ExternalLookup: lookupSvc,
+	})
+	require.NoError(t, err)
+
+	getRec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+	require.Equal(t, http.StatusOK, getRec.Code)
+	require.Zero(t, lookupSvc.healthCalls)
+	require.Contains(t, getRec.Body.String(), "Проверить")
+
+	postRec := doPostForm(t, h, "/zamazka/external-lookup/check", url.Values{})
+	require.Equal(t, http.StatusOK, postRec.Code)
+	require.Equal(t, 1, lookupSvc.healthCalls)
+	require.Contains(t, postRec.Body.String(), "Доступен")
+	require.Contains(t, postRec.Body.String(), "Готовые движки: duck")
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/zamazka/external-lookup/check", strings.NewReader(""))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://evil.example")
+	csrfRec := httptest.NewRecorder()
+	h.ServeHTTP(csrfRec, req)
+	require.Equal(t, http.StatusForbidden, csrfRec.Code)
+	require.Equal(t, 1, lookupSvc.healthCalls)
+}

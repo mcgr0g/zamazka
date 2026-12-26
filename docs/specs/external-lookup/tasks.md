@@ -52,7 +52,7 @@
   - _Requirements: 1.8, 1.9, 2.6, 4.5, 5.1_
 
 - [ ] 4. Серверный Web UI: «Обзор», 4 формы редактирования и экран выбора названия
-- [ ] 4.1 Обновить экран «Обзор» и добавить проверку `POST /external-lookup/check`
+- [x] 4.1 Обновить экран «Обзор» и добавить проверку `POST /external-lookup/check`
   - Объявить потребительский интерфейс `ExternalLookupService` и поле `ExternalLookup` в `web.Dependencies` (`internal/web/handler.go`); зарегистрировать `POST /external-lookup/check` рядом с `GET /` с `CrossOriginProtection` (доступно и в полном режиме, и в `OverviewOnly`).
   - Обновить `internal/web/welcome.go` и `internal/web/templates/welcome.html`: отображение `Выключен` / `Недонастроен` (с безопасным русскоязычным пояснением причины) / `Настроен` (провайдер, безопасный адрес, язык при наличии), форма с кнопкой «Проверить» и баннером результата проверки без автозапросов при `GET /`.
   - Синхронизировать `docs/specs/welcome/requirements.md` и подтвердить HTTP-, DOM- и CSRF-тестами в `internal/web/welcome_test.go` и `internal/web/overview_only_test.go`.

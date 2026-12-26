@@ -2,6 +2,8 @@ package web
 
 import (
 	_ "embed"
+	"errors"
+	"net/http"
 	"strings"
 
 	"zamazka/internal/domain"
@@ -12,11 +14,14 @@ import (
 var welcomeTemplateSource string
 
 const (
-	emptyValueLabel       = "Не задана"
-	staticBulmaSuffix     = "/static/bulma.min.css"
-	categoryPathUnknown   = "не получено"
-	categoryNotFoundLabel = "категория не найдена"
-	categoryPathEmpty     = "путь не задан"
+	emptyValueLabel           = "Не задана"
+	staticBulmaSuffix         = "/static/bulma.min.css"
+	externalLookupCheckSuffix = "/external-lookup/check"
+	infoTagClass              = "is-info is-light"
+	ariaRoleStatus            = "status"
+	categoryPathUnknown       = "не получено"
+	categoryNotFoundLabel     = "категория не найдена"
+	categoryPathEmpty         = "путь не задан"
 )
 
 type welcomeCategoryCell struct {
@@ -33,38 +38,54 @@ type welcomeCategoryRow struct {
 }
 
 type welcomeViewData struct {
-	StylesheetURL             string
-	ShowNavigation            bool
-	ShowDownloadsNav          bool
-	ShowHistoryNav            bool
-	ShowOrphansNav            bool
-	NavCols                   int
-	OverviewURL               string
-	DownloadsURL              string
-	HistoryURL                string
-	OrphansURL                string
-	Version                   string
-	QBittorrentAddress        string
-	TLSIgnoreLabel            string
-	TLSIgnoreTagClass         string
-	ConnectionLabel           string
-	ConnectionBannerClass     string
-	ConnectionNote            string
-	HasConnectionFailure      bool
-	ConnectionFailure         string
-	HasConfigWriteFailure     bool
-	ConfigWriteFailure        string
-	HasAnimeCategoryOverlap   bool
-	Categories                []welcomeCategoryRow
-	AnimeStrategy             string
-	AnimeRemuxTag             string
-	RedownloadStrategy        string
-	ExternalLookupEnabled     bool
-	ExternalLookupLabel       string
-	ExternalLookupTagClass    string
-	HasExternalLookupProvider bool
-	ExternalLookupProvider    string
-	ExternalLookupEndpoint    string
+	StylesheetURL                 string
+	ShowNavigation                bool
+	ShowDownloadsNav              bool
+	ShowHistoryNav                bool
+	ShowOrphansNav                bool
+	NavCols                       int
+	OverviewURL                   string
+	DownloadsURL                  string
+	HistoryURL                    string
+	OrphansURL                    string
+	Version                       string
+	QBittorrentAddress            string
+	TLSIgnoreLabel                string
+	TLSIgnoreTagClass             string
+	ConnectionLabel               string
+	ConnectionBannerClass         string
+	ConnectionNote                string
+	HasConnectionFailure          bool
+	ConnectionFailure             string
+	HasConfigWriteFailure         bool
+	ConfigWriteFailure            string
+	HasAnimeCategoryOverlap       bool
+	Categories                    []welcomeCategoryRow
+	AnimeStrategy                 string
+	AnimeRemuxTag                 string
+	RedownloadStrategy            string
+	ExternalLookupEnabled         bool
+	ExternalLookupLabel           string
+	ExternalLookupTagClass        string
+	ExternalLookupIsDisabled      bool
+	ExternalLookupIsMisconfigured bool
+	ExternalLookupIsReady         bool
+	ExternalLookupMisconfigText   string
+	HasExternalLookupProvider     bool
+	ExternalLookupProvider        string
+	HasExternalLookupEndpoint     bool
+	ExternalLookupEndpoint        string
+	HasExternalLookupLanguage     bool
+	ExternalLookupLanguage        string
+	ShowExternalLookupCheckButton bool
+	ExternalLookupCheckURL        string
+	HasExternalLookupHealthResult bool
+	ExternalLookupHealthBanner    string
+	ExternalLookupHealthRole      string
+	ExternalLookupHealthTitle     string
+	ExternalLookupHealthMessage   string
+	ExternalLookupHealthReady     string
+	ExternalLookupHealthUnavail   string
 }
 
 func buildWelcomeViewData(basePrefix string, info *environment.Info, showNavigation bool) welcomeViewData {
@@ -82,7 +103,6 @@ func buildWelcomeViewDataWithPaths(
 	prefix := strings.TrimRight(basePrefix, "/")
 	animePending := strings.TrimSpace(info.AnimeCategories.ForAnalysis)
 	animeEnriched := strings.TrimSpace(info.AnimeCategories.AfterEnrichment)
-	externalProvider := strings.TrimSpace(info.ExternalLookupProvider)
 	data := welcomeViewData{
 		StylesheetURL:           prefix + staticBulmaSuffix,
 		ShowNavigation:          showNavigation,
@@ -92,10 +112,11 @@ func buildWelcomeViewDataWithPaths(
 		DownloadsURL:            prefix + "/downloads",
 		HistoryURL:              prefix + "/history",
 		OrphansURL:              prefix + "/orphans",
+		ExternalLookupCheckURL:  prefix + externalLookupCheckSuffix,
 		Version:                 nonEmptyOr(info.Version, emptyValueLabel),
 		QBittorrentAddress:      nonEmptyOr(info.QBittorrentAddress, environment.UnavailableAddressText),
 		TLSIgnoreLabel:          "Нет",
-		TLSIgnoreTagClass:       "is-info is-light",
+		TLSIgnoreTagClass:       infoTagClass,
 		HasConfigWriteFailure:   info.ConfigWriteFailure != "",
 		ConfigWriteFailure:      info.ConfigWriteFailure,
 		HasAnimeCategoryOverlap: animePending != "" && animeEnriched != "" && animePending == animeEnriched,
@@ -116,21 +137,12 @@ func buildWelcomeViewDataWithPaths(
 				AfterEnrichment: resolveWelcomeCategoryCell(info.AnimeCategories.AfterEnrichment, paths, pathsOK, true),
 			},
 		},
-		AnimeStrategy:             formatAnimeStrategy(info.AnimeStrategy),
-		AnimeRemuxTag:             nonEmptyOr(info.AnimeRemuxTag, emptyValueLabel),
-		RedownloadStrategy:        formatRedownloadStrategy(info.RedownloadStrategy),
-		ExternalLookupEnabled:     info.ExternalLookupEnabled,
-		ExternalLookupLabel:       "Выключен",
-		ExternalLookupTagClass:    lightTagClass,
-		HasExternalLookupProvider: info.ExternalLookupEnabled && externalProvider != "",
-		ExternalLookupProvider:    externalProvider,
-		ExternalLookupEndpoint:    nonEmptyOr(info.ExternalLookupEndpoint, environment.UnavailableAddressText),
+		AnimeStrategy:      formatAnimeStrategy(info.AnimeStrategy),
+		AnimeRemuxTag:      nonEmptyOr(info.AnimeRemuxTag, emptyValueLabel),
+		RedownloadStrategy: formatRedownloadStrategy(info.RedownloadStrategy),
 	}
 
-	if info.ExternalLookupEnabled {
-		data.ExternalLookupLabel = "Включён"
-		data.ExternalLookupTagClass = "is-info is-light"
-	}
+	applyExternalLookupConfig(&data, info, false)
 
 	if info.QBittorrentTLSIgnore {
 		data.TLSIgnoreLabel = "Да"
@@ -222,6 +234,178 @@ func formatRedownloadStrategy(strategy domain.RedownloadStrategy) string {
 	default:
 		return nonEmptyOr(string(strategy), emptyValueLabel)
 	}
+}
+
+func (h *appHandler) renderOverview(w http.ResponseWriter, r *http.Request, health *domain.ExternalLookupHealthResult, healthUnavailable bool) {
+	showNav := !h.overviewOnly && (h.downloads != nil || h.history != nil || h.orphansService != nil)
+	paths, pathsOK := h.loadWelcomeCategoryPaths(r)
+	data := buildWelcomeViewDataWithPaths(h.prefix, &h.overview, showNav, paths, pathsOK, h.categoryPaths != nil)
+	applyExternalLookupConfig(&data, &h.overview, h.externalLookup != nil)
+	if healthUnavailable {
+		data.HasExternalLookupHealthResult = true
+		data.ExternalLookupHealthBanner = warningTagClass
+		data.ExternalLookupHealthRole = ariaRoleStatus
+		data.ExternalLookupHealthTitle = "Проверка недоступна"
+		data.ExternalLookupHealthMessage = "Сервис внешнего поиска не подключён. Локальная работа zamazka не затронута."
+	} else if health != nil {
+		applyExternalLookupHealth(&data, health)
+	}
+	data.ShowDownloadsNav = !h.overviewOnly && h.downloads != nil
+	data.ShowHistoryNav = !h.overviewOnly && h.history != nil
+	data.ShowOrphansNav = !h.overviewOnly && h.orphansService != nil
+	data.NavCols = 1
+	if data.ShowDownloadsNav {
+		data.NavCols++
+	}
+	if data.ShowHistoryNav {
+		data.NavCols++
+	}
+	if data.ShowOrphansNav {
+		data.NavCols++
+	}
+	h.renderTemplate(w, r, http.StatusOK, h.pages.welcome, data, "welcome")
+}
+
+func (h *appHandler) handleExternalLookupCheck(w http.ResponseWriter, r *http.Request) {
+	if h.externalLookup == nil {
+		h.renderOverview(w, r, nil, true)
+		return
+	}
+	res := h.externalLookup.CheckHealth(r.Context())
+	h.renderOverview(w, r, &res, false)
+}
+
+func resolveExternalLookupStatus(info *environment.Info) domain.ExternalLookupStatusKind {
+	switch info.ExternalLookupStatus {
+	case domain.ExternalLookupDisabled, domain.ExternalLookupMisconfigured, domain.ExternalLookupReady:
+		return info.ExternalLookupStatus
+	default:
+		if info.ExternalLookupEnabled {
+			return domain.ExternalLookupReady
+		}
+		return domain.ExternalLookupDisabled
+	}
+}
+
+func applyExternalLookupConfig(data *welcomeViewData, info *environment.Info, hasService bool) {
+	status := resolveExternalLookupStatus(info)
+	data.ExternalLookupIsDisabled = false
+	data.ExternalLookupIsMisconfigured = false
+	data.ExternalLookupIsReady = false
+	data.ExternalLookupMisconfigText = ""
+	data.HasExternalLookupProvider = false
+	data.ExternalLookupProvider = ""
+	data.HasExternalLookupEndpoint = false
+	data.ExternalLookupEndpoint = ""
+	data.HasExternalLookupLanguage = false
+	data.ExternalLookupLanguage = ""
+	data.ShowExternalLookupCheckButton = false
+
+	switch status {
+	case domain.ExternalLookupMisconfigured:
+		data.ExternalLookupEnabled = true
+		data.ExternalLookupLabel = "Недонастроен"
+		data.ExternalLookupTagClass = warningTagClass
+		data.ExternalLookupIsMisconfigured = true
+		data.ExternalLookupMisconfigText = externalLookupMisconfigText(info.ExternalLookupMisconfigReason)
+	case domain.ExternalLookupReady:
+		externalProvider := strings.TrimSpace(info.ExternalLookupProvider)
+		externalEndpoint := strings.TrimSpace(info.ExternalLookupEndpoint)
+		externalLanguage := strings.TrimSpace(info.ExternalLookupLanguage)
+		data.ExternalLookupEnabled = true
+		data.ExternalLookupLabel = "Настроен"
+		data.ExternalLookupTagClass = infoTagClass
+		data.ExternalLookupIsReady = true
+		data.HasExternalLookupProvider = externalProvider != ""
+		data.ExternalLookupProvider = externalProvider
+		data.HasExternalLookupEndpoint = externalEndpoint != ""
+		data.ExternalLookupEndpoint = nonEmptyOr(externalEndpoint, environment.UnavailableAddressText)
+		data.HasExternalLookupLanguage = externalLanguage != ""
+		data.ExternalLookupLanguage = externalLanguage
+		data.ShowExternalLookupCheckButton = hasService
+	default:
+		data.ExternalLookupEnabled = false
+		data.ExternalLookupLabel = "Выключен"
+		data.ExternalLookupTagClass = lightTagClass
+		data.ExternalLookupIsDisabled = true
+	}
+}
+
+func applyExternalLookupHealth(data *welcomeViewData, res *domain.ExternalLookupHealthResult) {
+	data.HasExternalLookupHealthResult = true
+	data.ExternalLookupHealthReady = joinCleanEngines(res.ReadyEngines)
+	data.ExternalLookupHealthUnavail = joinCleanEngines(res.UnavailableEngines)
+
+	if res.Available && !res.Degraded {
+		data.ExternalLookupHealthBanner = successBannerClass
+		data.ExternalLookupHealthRole = ariaRoleStatus
+		data.ExternalLookupHealthTitle = "Доступен"
+		data.ExternalLookupHealthMessage = "Сервис ответил без поисковых запросов."
+		data.ExternalLookupHealthUnavail = ""
+		return
+	}
+	if res.Available && res.Degraded {
+		data.ExternalLookupHealthBanner = warningTagClass
+		data.ExternalLookupHealthRole = ariaRoleStatus
+		data.ExternalLookupHealthTitle = "Доступен частично"
+		data.ExternalLookupHealthMessage = "Сервис ответил без поисковых запросов, но часть движков недоступна."
+		return
+	}
+
+	data.ExternalLookupHealthTitle = "Недоступен"
+	data.ExternalLookupHealthReady = ""
+	if errors.Is(res.Err, domain.ErrExternalLookupDisabled) || errors.Is(res.Err, domain.ErrExternalLookupMisconfigured) {
+		data.ExternalLookupHealthBanner = warningTagClass
+		data.ExternalLookupHealthRole = ariaRoleStatus
+	} else {
+		data.ExternalLookupHealthBanner = dangerBannerClass
+		data.ExternalLookupHealthRole = "alert"
+	}
+	data.ExternalLookupHealthMessage = externalLookupHealthErrText(res)
+}
+
+func externalLookupMisconfigText(reason domain.ExternalLookupMisconfigReason) string {
+	switch reason {
+	case domain.ExternalLookupMisconfigMissingProvider:
+		return "Не указан провайдер внешнего поиска (external_lookup.provider / EXT_LOOKUP_PROVIDER)."
+	case domain.ExternalLookupMisconfigUnknownProvider:
+		return "Указан неподдерживаемый провайдер внешнего поиска (external_lookup.provider / EXT_LOOKUP_PROVIDER)."
+	case domain.ExternalLookupMisconfigMissingEndpoint:
+		return "Не указан адрес сервиса внешнего поиска (external_lookup.endpoint / EXT_LOOKUP_ENDPOINT)."
+	case domain.ExternalLookupMisconfigInvalidEndpoint:
+		return "Некорректный адрес сервиса внешнего поиска (external_lookup.endpoint / EXT_LOOKUP_ENDPOINT). Допустим только http/https-адрес без логина/пароля и фрагмента."
+	case domain.ExternalLookupMisconfigMissingTimeout:
+		return "Не указан таймаут внешнего поиска (external_lookup.timeout / EXT_LOOKUP_TIMEOUT)."
+	case domain.ExternalLookupMisconfigInvalidTimeout:
+		return "Некорректный таймаут внешнего поиска (external_lookup.timeout / EXT_LOOKUP_TIMEOUT). Укажите положительную длительность."
+	default:
+		return "Настройки внешнего поиска неполны или некорректны."
+	}
+}
+
+func externalLookupHealthErrText(res *domain.ExternalLookupHealthResult) string {
+	switch {
+	case errors.Is(res.Err, domain.ErrExternalLookupDisabled):
+		return "Внешний поиск выключен в конфигурации. Сетевой запрос не выполнялся."
+	case errors.Is(res.Err, domain.ErrExternalLookupMisconfigured):
+		return externalLookupMisconfigText(res.ConfigState.MisconfigReason) + " Сетевой запрос не выполнялся."
+	case errors.Is(res.Err, domain.ErrExternalLookupTimeout):
+		return "Истекло время ожидания ответа сервиса внешнего поиска. Локальная работа zamazka не затронута."
+	case errors.Is(res.Err, domain.ErrExternalLookupBadResponse):
+		return "Сервис внешнего поиска вернул некорректный ответ. Локальная работа zamazka не затронута."
+	default:
+		return "Не удалось подключиться к сервису внешнего поиска. Локальная работа zamazka не затронута."
+	}
+}
+
+func joinCleanEngines(engines []string) string {
+	cleaned := make([]string, 0, len(engines))
+	for _, engine := range engines {
+		if trimmed := strings.TrimSpace(engine); trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	return strings.Join(cleaned, ", ")
 }
 
 func nonEmptyOr(value, fallback string) string {

@@ -16,6 +16,13 @@
       display: block;
       margin-top: 0.2rem;
     }
+    .lookup-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
     {{- if .ShowNavigation}}
     .app-shell-with-nav { padding-bottom: 5.5rem; }
     .app-bottom-dock {
@@ -160,12 +167,49 @@
             <tr>
               <th scope="row">Внешний поиск названия</th>
               <td>
-                <span class="tag is-medium {{.ExternalLookupTagClass}}">{{.ExternalLookupLabel}}</span>
-                {{- if .ExternalLookupEnabled}}
+                {{- if .ExternalLookupIsReady}}
+                <div class="lookup-head">
+                  <span class="tag is-medium {{.ExternalLookupTagClass}}">{{.ExternalLookupLabel}}</span>
+                  {{- if .ShowExternalLookupCheckButton}}
+                  <form method="post" action="{{.ExternalLookupCheckURL}}">
+                    <button type="submit" class="button is-link is-outlined is-small">Проверить</button>
+                  </form>
+                  {{- end}}
+                </div>
                 {{- if .HasExternalLookupProvider}}
                 <p class="mt-2 is-size-7">Провайдер: <code class="break-value">{{.ExternalLookupProvider}}</code></p>
                 {{- end}}
+                {{- if .HasExternalLookupEndpoint}}
                 <p class="mt-1 is-size-7">Адрес: <code class="break-value">{{.ExternalLookupEndpoint}}</code></p>
+                {{- end}}
+                {{- if .HasExternalLookupLanguage}}
+                <p class="mt-1 is-size-7">Язык: <code class="break-value">{{.ExternalLookupLanguage}}</code></p>
+                {{- end}}
+                {{- if not .HasExternalLookupHealthResult}}
+                <p class="mt-2 is-size-7 has-text-grey">Автоматическая проверка при открытии «Обзора» не выполняется.</p>
+                {{- end}}
+                {{- else if .ExternalLookupIsMisconfigured}}
+                <span class="tag is-medium {{.ExternalLookupTagClass}}">{{.ExternalLookupLabel}}</span>
+                <div class="notification is-warning is-light mt-2 mb-0" role="status">
+                  <p class="is-size-7"><strong>Требуется завершить настройку.</strong> {{.ExternalLookupMisconfigText}} Запуск zamazka не заблокирован.</p>
+                </div>
+                {{- else}}
+                <span class="tag is-medium {{.ExternalLookupTagClass}}">{{.ExternalLookupLabel}}</span>
+                <p class="mt-2 is-size-7 has-text-grey">Включение и настройка выполняются через конфигурацию или переменные <code>EXT_LOOKUP_*</code>.</p>
+                {{- end}}
+                {{- if .HasExternalLookupHealthResult}}
+                <div class="notification {{.ExternalLookupHealthBanner}} mt-2 mb-0" role="{{.ExternalLookupHealthRole}}">
+                  <p class="is-size-7"><strong>{{.ExternalLookupHealthTitle}}</strong></p>
+                  {{- if .ExternalLookupHealthMessage}}
+                  <p class="is-size-7 mt-1">{{.ExternalLookupHealthMessage}}</p>
+                  {{- end}}
+                  {{- if .ExternalLookupHealthReady}}
+                  <p class="is-size-7 mt-1 break-value">Готовые движки: {{.ExternalLookupHealthReady}}</p>
+                  {{- end}}
+                  {{- if .ExternalLookupHealthUnavail}}
+                  <p class="is-size-7 mt-1 break-value">Недоступные движки: {{.ExternalLookupHealthUnavail}}</p>
+                  {{- end}}
+                </div>
                 {{- end}}
               </td>
             </tr>
