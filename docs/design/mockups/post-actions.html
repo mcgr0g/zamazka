@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Действия после обогащения — мокап Web UI</title>
+<!--
+  Автономный интерактивный HTML-мокап Web UI для спецификации post-actions.
+  Визуальная система переиспользует app-flow-series.html: @layer fallback (светлая/тёмная тема),
+  .stack (max-width: 420px), .appbar, .card, .card-warn, .card-err, .card-accent, .card-info,
+  .badge, .meta-grid, .mono-block, .edit-box, .field, .btn, .row-link, .tabs, .demo-bar,
+  .chip-btn, .ph-grid, details.
+  Переключатели экранов и состояний реализованы минимальным inline JS только для демонстрации;
+  в реальном Web UI это серверные ссылки и HTML-формы (ADR-002).
+  Слой @layer fallback задаёт тему для прямого открытия файла в браузере.
+-->
+<style>
+  @layer fallback {
+    :root {
+      color-scheme: light dark;
+      --background: #f8fafc;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --card: #ffffff;
+      --card-foreground: #0f172a;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #1e293b;
+      --border: #cbd5e1;
+      --ring: #64748b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --accent: #16a34a;
+      --accent-surface: #f0fdf4;
+      --accent-foreground: #14532d;
+      --warning: #d97706;
+      --warning-surface: #fffbeb;
+      --warning-foreground: #78350f;
+      --destructive: #dc2626;
+      --destructive-surface: #fef2f2;
+      --destructive-foreground: #7f1d1d;
+      --info: #2563eb;
+      --info-surface: #eff6ff;
+      --info-foreground: #1e3a8a;
+      --success: #16a34a;
+      --code-background: #f1f5f9;
+      --radius: 10px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0f172a;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --card: #1e293b;
+        --card-foreground: #f1f5f9;
+        --secondary: #0f172a;
+        --secondary-foreground: #e2e8f0;
+        --border: #334155;
+        --ring: #94a3b8;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --accent: #22c55e;
+        --accent-surface: #052e16;
+        --accent-foreground: #bbf7d0;
+        --warning: #f59e0b;
+        --warning-surface: #451a03;
+        --warning-foreground: #fde68a;
+        --destructive: #ef4444;
+        --destructive-surface: #450a0a;
+        --destructive-foreground: #fecaca;
+        --info: #60a5fa;
+        --info-surface: #172554;
+        --info-foreground: #bfdbfe;
+        --success: #22c55e;
+        --code-background: #0b1120;
+      }
+    }
+    body {
+      background: var(--background);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; font-family: var(--font-sans); color: var(--foreground); font-size: 14px; line-height: 1.45; }
+  .stack { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 420px; margin: 0 auto; padding: 12px; }
+
+  /* ===== верхняя переключалка экранов ===== */
+  .switcher { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 6px; background: var(--secondary); border: 1px solid var(--border); border-radius: var(--radius); }
+  .sb-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--secondary-foreground); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 6px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sb-btn.active { background: var(--card); color: var(--card-foreground); border-color: var(--border); }
+
+  /* ===== общие компоненты ===== */
+  .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 6px; background: var(--secondary); border: 1px solid var(--border); border-radius: var(--radius); }
+  .tabs.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 4px; }
+  .tab-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--secondary-foreground); font: inherit; font-size: 12px; font-weight: 600; padding: 7px 6px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tab-btn.active { background: var(--card); color: var(--card-foreground); border-color: var(--border); }
+
+  .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-warn { background: var(--warning-surface); color: var(--warning-foreground); border-color: var(--warning); }
+  .card-err { background: var(--destructive-surface); color: var(--destructive-foreground); border-color: var(--destructive); }
+  .card-accent { background: var(--accent-surface); color: var(--accent-foreground); border-color: var(--accent); }
+  .card-info { background: var(--info-surface); color: var(--info-foreground); border-color: var(--info); }
+  .card.is-disabled { opacity: 0.6; }
+
+  .ph-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; font-size: 11px; color: var(--muted-foreground); margin-top: 6px; }
+  .ph-grid code { font-family: var(--font-mono); color: var(--foreground); }
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .torrent-title { font-weight: 700; font-size: 14px; overflow-wrap: break-word; word-break: normal; }
+
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); white-space: nowrap; }
+  .badge-ok { border-color: var(--success); color: var(--success); background: var(--accent-surface); }
+  .badge-warn { border-color: var(--warning); color: var(--warning-foreground); background: var(--warning-surface); }
+  .badge-err { border-color: var(--destructive); color: var(--destructive-foreground); background: var(--destructive-surface); }
+  .badge-info { border-color: var(--info); color: var(--info-foreground); background: var(--info-surface); }
+
+  .section-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); margin: 0; }
+  .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .meta-box { background: var(--secondary); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 8px 10px; min-width: 0; }
+  .meta-label { font-size: 11px; color: var(--muted-foreground); }
+  .meta-val { font-size: 13px; font-weight: 600; overflow-wrap: break-word; word-break: normal; }
+  .meta-val.mono { font-family: var(--font-mono); font-size: 12px; }
+
+  .mono-block { font-family: var(--font-mono); font-size: 12px; background: var(--code-background); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: break-word; word-break: normal; }
+  .mono-block .hint { font-family: var(--font-sans); }
+  .range-ellipsis { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 12px; padding: 2px 0; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip-btn { appearance: none; border: 1px solid var(--border); background: var(--card); color: var(--card-foreground); font: inherit; font-size: 12px; padding: 4px 10px; border-radius: calc(var(--radius) - 2px); cursor: pointer; }
+  .chip-btn.selected, .chip-btn.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+
+  details { border-top: 1px solid var(--border); padding-top: 8px; }
+  summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--info); list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary::before { content: "▸ "; }
+  details[open] > summary::before { content: "▾ "; }
+
+  .edit-box { border: 1px dashed var(--ring); border-radius: calc(var(--radius) - 2px); padding: 12px; background: var(--secondary); display: flex; flex-direction: column; gap: 10px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 12px; font-weight: 600; }
+  .field input { width: 100%; padding: 8px 10px; font: inherit; font-size: 13px; background: var(--background); color: var(--foreground); border: 1px solid var(--ring); border-radius: calc(var(--radius) - 2px); }
+  .field input.mono { font-family: var(--font-mono); font-size: 12px; }
+  .field input.input-err { border-color: var(--destructive); background: var(--destructive-surface); color: var(--destructive-foreground); }
+  .field input:disabled { opacity: 0.65; cursor: not-allowed; background: var(--secondary); }
+
+  .hint { font-size: 11px; color: var(--muted-foreground); }
+  .card-warn .hint, .card-err .hint, .card-accent .hint, .card-info .hint { color: inherit; opacity: 0.88; }
+  .status-line { font-size: 12px; display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; }
+  .status-line.ok { color: var(--success); }
+  .status-line.err { color: var(--destructive); }
+  .status-line code { font-family: var(--font-mono); font-size: 11px; color: var(--foreground); overflow-wrap: break-word; word-break: normal; }
+
+  .actions { display: flex; flex-direction: column; gap: 8px; }
+  .btn { appearance: none; width: 100%; padding: 10px 14px; border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: center; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); }
+  .btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .btn-danger-outline { border-color: var(--destructive); color: var(--destructive); background: var(--destructive-surface); }
+  .btn-sm { width: auto; padding: 6px 12px; font-size: 12px; }
+  .card > .btn-sm { align-self: flex-start; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn:disabled { opacity: 0.52; cursor: not-allowed; }
+
+  .row-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; background: var(--card); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); cursor: pointer; width: 100%; font: inherit; color: var(--card-foreground); text-align: left; appearance: none; }
+  .row-link small { display: block; font-size: 11px; color: var(--muted-foreground); font-weight: 400; }
+  .row-link b { font-size: 13px; }
+  .row-link .chev { color: var(--muted-foreground); flex: 0 0 auto; }
+  .row-link:disabled { opacity: 0.55; cursor: not-allowed; }
+  .row-link.danger b { color: var(--destructive); }
+
+  ul.plain { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+
+  /* ===== оболочка приложения на телефоне ===== */
+  .phone { border: 1px solid var(--border); border-radius: calc(var(--radius) + 8px); overflow: hidden; display: flex; flex-direction: column; background: var(--background); }
+  .scr { display: none; flex-direction: column; }
+  .scr.on { display: flex; }
+  .pn { display: none; flex-direction: column; }
+  .pn.on { display: flex; }
+  .scr-body > .pn { gap: 12px; }
+  .sub-pn { display: none; flex-direction: column; gap: 8px; }
+  .sub-pn.on { display: flex; }
+
+  .appbar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--card); }
+  .appbar .back { appearance: none; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); font: inherit; font-size: 13px; border-radius: calc(var(--radius) - 2px); padding: 4px 9px; cursor: pointer; white-space: nowrap; }
+  .appbar .back[aria-disabled="true"] { opacity: 0.72; cursor: default; }
+  .appbar .ttl { flex: 1; min-width: 0; }
+  .appbar .ttl b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .appbar .ttl span { display: block; font-size: 11px; color: var(--muted-foreground); overflow-wrap: break-word; word-break: normal; }
+  .scr-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+
+  .demo-wrap { padding: 0 12px 12px; }
+  .demo-bar { border: 1px dashed var(--border); border-radius: calc(var(--radius) - 2px); padding: 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--muted-foreground); background: var(--card); }
+  .demo-bar > span { width: 100%; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <div class="switcher" role="tablist" aria-label="Экраны действий после обогащения">
+    <button class="sb-btn active" data-sw="scr:cd">1 Карточка</button>
+    <button class="sb-btn" data-sw="scr:ed">2 Правка</button>
+    <button class="sb-btn" data-sw="scr:rs">3 Результат</button>
+  </div>
+
+  <div class="phone">
+
+    <!-- ================= ЭКРАН 1. КАРТОЧКА ОБОГАЩЕНИЯ ================= -->
+    <section class="scr on" data-g="scr" data-id="cd">
+
+      <!-- 1.1 Сериал (7 серий) -->
+      <div class="pn on" data-g="cd" data-id="series">
+        <div class="appbar">
+          <button class="back" type="button" aria-disabled="true" title="В приложении ведёт к списку «История»">‹ История</button>
+          <div class="ttl"><b>Stranger Things · S05</b><span>Сериал · 7 серий</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="card">
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Обработано</div><div class="meta-val">12 дек, 22:10</div></div>
+              <div class="meta-box"><div class="meta-label">Категория</div><div class="meta-val mono">series</div></div>
+              <div class="meta-box"><div class="meta-label">Серий</div><div class="meta-val">7</div></div>
+              <div class="meta-box"><div class="meta-label">Паттерн</div><div class="meta-val mono">%t.S%sE%e.%*</div></div>
+            </div>
+            <div class="mono-block"><div class="hint">Каталог загрузки:</div><div>/media/series/Stranger Things/</div></div>
+          </div>
+
+          <p class="section-title">Действия</p>
+          <button class="row-link" type="button" data-sw="scr:ed ed:series">
+            <span><b>Исправить название или паттерн</b><small>с предпросмотром и проверкой перед применением</small></span>
+            <span class="chev">›</span>
+          </button>
+
+          <div class="card">
+            <div class="field">
+              <label for="poster-series">Постер по ссылке</label>
+              <input id="poster-series" type="url" placeholder="https://example.com/poster.jpg" />
+              <div class="hint">Скачивается файлом в каталог загрузки и при обновлении заменяет прежний постер этой карточки.</div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary" type="button" data-sw="pstat:ok">Скачать постер</button>
+            </div>
+            <div class="sub-pn on" data-g="pstat" data-id="idle"></div>
+            <div class="sub-pn" data-g="pstat" data-id="ok">
+              <div class="status-line ok"><span class="badge badge-ok">Постер сохранён</span><code>/media/series/Stranger Things/poster.jpg</code></div>
+            </div>
+            <div class="sub-pn" data-g="pstat" data-id="err">
+              <div class="status-line err"><span class="badge badge-err">Ошибка ссылки</span><span>Сервер вернул страницу HTML вместо изображения. Прежний постер не удалён.</span></div>
+            </div>
+            <div class="chips" aria-label="Статус загрузки постера (демо)">
+              <button class="chip-btn active" type="button" data-sw="pstat:idle">Ожидание</button>
+              <button class="chip-btn" type="button" data-sw="pstat:ok">Постер сохранён</button>
+              <button class="chip-btn" type="button" data-sw="pstat:err">Ошибка ссылки</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between"><span><b>nfo-файл</b></span><span class="badge">Недоступно</span></div>
+            <div class="hint">Доступно только для сериала или аниме с ровно одной серией (сейчас распознано 7 серий).</div>
+          </div>
+
+          <button class="row-link" type="button">
+            <span><b>Скачать полный отчёт</b><small>все пары «было → стало», постер и пути файлов</small></span>
+            <span class="chev">⤓</span>
+          </button>
+
+          <p class="section-title">Удаление</p>
+          <button class="row-link danger" type="button">
+            <span><b>Удалить…</b><small>загрузка с файлами, постер и карточка в истории</small></span>
+            <span class="chev">›</span>
+          </button>
+          <button class="row-link" type="button">
+            <span><b>Забыть…</b><small>убрать только карточку, файлы не трогать</small></span>
+            <span class="chev">›</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 1.2 Одна серия (с NFO) -->
+      <div class="pn" data-g="cd" data-id="single">
+        <div class="appbar">
+          <button class="back" type="button" aria-disabled="true" title="В приложении ведёт к списку «История»">‹ История</button>
+          <div class="ttl"><b>Frieren · S01</b><span>Аниме · 1 серия</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="card">
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Обработано</div><div class="meta-val">14 дек, 19:05</div></div>
+              <div class="meta-box"><div class="meta-label">Категория</div><div class="meta-val mono">ani-ready</div></div>
+              <div class="meta-box"><div class="meta-label">Серий</div><div class="meta-val">1</div></div>
+              <div class="meta-box"><div class="meta-label">Паттерн</div><div class="meta-val mono">%t - S%sE%e.%*</div></div>
+            </div>
+            <div class="mono-block"><div class="hint">Каталог загрузки:</div><div>/media/anime/Frieren/</div></div>
+          </div>
+
+          <p class="section-title">Действия</p>
+          <button class="row-link" type="button" data-sw="scr:ed ed:flat">
+            <span><b>Исправить название или паттерн</b><small>с предпросмотром и проверкой перед применением</small></span>
+            <span class="chev">›</span>
+          </button>
+
+          <div class="card">
+            <div class="field">
+              <label for="poster-single">Постер по ссылке</label>
+              <input id="poster-single" type="url" value="https://example.com/frieren.jpg" />
+              <div class="hint">Скачивается файлом в каталог загрузки и при обновлении заменяет прежний постер этой карточки.</div>
+            </div>
+            <button class="btn btn-sm" type="button">Скачать постер</button>
+            <div class="status-line ok"><span class="badge badge-ok">Постер сохранён</span><code>poster.jpg</code></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <span><b>nfo-файл</b></span>
+              <div class="tabs c2" role="tablist" aria-label="Состояние nfo-файла">
+                <button class="tab-btn" type="button" data-sw="nfo:absent">Не создан</button>
+                <button class="tab-btn active" type="button" data-sw="nfo:created">Создан</button>
+              </div>
+            </div>
+
+            <div class="sub-pn" data-g="nfo" data-id="absent">
+              <div class="row-between"><span class="hint">Файл метаданных ещё не записан рядом с видеофайлом.</span><span class="badge">Не создан</span></div>
+              <button class="btn btn-sm btn-primary" type="button" data-sw="nfo:created">Создать nfo-файл</button>
+            </div>
+
+            <div class="sub-pn on" data-g="nfo" data-id="created">
+              <div class="row-between"><span class="hint">Помогает Jellyfin корректно отобразить единственную серию.</span><span class="badge badge-ok">Создан</span></div>
+              <div class="mono-block"><div>Frieren - S01E01.nfo</div></div>
+              <div class="hint">При переименовании nfo-файл автоматически пересоздаётся под новое название и имя файла.</div>
+              <div class="btn-row">
+                <button class="btn btn-sm" type="button">Обновить nfo-файл</button>
+                <button class="btn btn-sm btn-danger-outline" type="button" data-sw="nfo:absent">Удалить nfo-файл</button>
+              </div>
+            </div>
+          </div>
+
+          <button class="row-link" type="button">
+            <span><b>Скачать полный отчёт</b><small>все пары «было → стало», постер, nfo и пути</small></span>
+            <span class="chev">⤓</span>
+          </button>
+
+          <p class="section-title">Удаление</p>
+          <button class="row-link danger" type="button">
+            <span><b>Удалить…</b><small>загрузка с файлами, постер, nfo и карточка в истории</small></span>
+            <span class="chev">›</span>
+          </button>
+          <button class="row-link" type="button">
+            <span><b>Забыть…</b><small>убрать только карточку, файлы не трогать</small></span>
+            <span class="chev">›</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 1.3 Фильм (одиночный файл) -->
+      <div class="pn" data-g="cd" data-id="movie">
+        <div class="appbar">
+          <button class="back" type="button" aria-disabled="true" title="В приложении ведёт к списку «История»">‹ История</button>
+          <div class="ttl"><b>Arrival (2016)</b><span>Фильм · одиночный файл</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="card">
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Обработано</div><div class="meta-val">3 дек, 20:15</div></div>
+              <div class="meta-box"><div class="meta-label">Категория</div><div class="meta-val mono">movie</div></div>
+              <div class="meta-box"><div class="meta-label">Файлов</div><div class="meta-val">1 видео</div></div>
+              <div class="meta-box"><div class="meta-label">Паттерн</div><div class="meta-val mono">%t.%y.%*</div></div>
+            </div>
+            <div class="mono-block"><div class="hint">Расположение (без собственной папки):</div><div>/media/movies/Arrival (2016).mkv</div></div>
+          </div>
+
+          <p class="section-title">Действия</p>
+          <button class="row-link" type="button" data-sw="scr:ed ed:movie">
+            <span><b>Исправить название или паттерн</b><small>изменить название, год, версию или паттерн</small></span>
+            <span class="chev">›</span>
+          </button>
+
+          <div class="card">
+            <div class="field">
+              <label for="poster-movie">Постер по ссылке</label>
+              <input id="poster-movie" type="url" value="https://example.com/arrival-poster.jpg" />
+              <div class="hint">Для одиночного файла без собственной папки постер сохраняется рядом как <code>&lt;Имя&gt;-poster.jpg</code> (при обновлении заменяет прежний).</div>
+            </div>
+            <button class="btn btn-sm" type="button">Скачать постер</button>
+            <div class="status-line ok"><span class="badge badge-ok">Постер сохранён</span><code>Arrival (2016)-poster.jpg</code></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between"><span><b>nfo-файл</b></span><span class="badge">Недоступно</span></div>
+            <div class="hint">Недоступно (только для сериала или аниме с одной серией).</div>
+          </div>
+
+          <button class="row-link" type="button">
+            <span><b>Скачать полный отчёт</b><small>все пары «было → стало», постер и пути файлов</small></span>
+            <span class="chev">⤓</span>
+          </button>
+
+          <p class="section-title">Удаление</p>
+          <button class="row-link danger" type="button">
+            <span><b>Удалить…</b><small>загрузка с файлами, постер и карточка в истории</small></span>
+            <span class="chev">›</span>
+          </button>
+          <button class="row-link" type="button">
+            <span><b>Забыть…</b><small>убрать только карточку, файлы не трогать</small></span>
+            <span class="chev">›</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 1.4 Аниме remux -->
+      <div class="pn" data-g="cd" data-id="remux">
+        <div class="appbar">
+          <button class="back" type="button" aria-disabled="true" title="В приложении ведёт к списку «История»">‹ История</button>
+          <div class="ttl"><b>Frieren · S01</b><span>Аниме · переупаковка (remux)</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="card">
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Обработано</div><div class="meta-val">1 дек, 18:40</div></div>
+              <div class="meta-box"><div class="meta-label">Тег в qBittorrent</div><div class="meta-val"><span class="badge badge-info">zamazano</span></div></div>
+              <div class="meta-box"><div class="meta-label">Эпизодов</div><div class="meta-val">28 MKV</div></div>
+              <div class="meta-box"><div class="meta-label">Паттерн</div><div class="meta-val mono">[SubsPlease] %t - %e.%*</div></div>
+            </div>
+            <div class="mono-block"><div class="hint">Базовый каталог медиатеки:</div><div>/media/anime/Frieren/Season 01/</div></div>
+            <div class="hint">Действия работают локально с готовыми MKV в медиатеке без изменения исходной раздачи в qBittorrent.</div>
+          </div>
+
+          <p class="section-title">Действия</p>
+          <button class="row-link" type="button" data-sw="scr:ed ed:remux">
+            <span><b>Исправить название или паттерн</b><small>переименует MKV и перенесёт каталог без повторной переупаковки</small></span>
+            <span class="chev">›</span>
+          </button>
+
+          <div class="card">
+            <div class="field">
+              <label for="poster-remux">Постер по ссылке</label>
+              <input id="poster-remux" type="url" placeholder="https://example.com/frieren-poster.jpg" />
+              <div class="hint">Скачивается в целевой каталог медиатеки и при обновлении заменяет прежний постер этой карточки.</div>
+            </div>
+            <button class="btn btn-sm" type="button">Скачать постер</button>
+          </div>
+
+          <div class="card">
+            <div class="row-between"><span><b>nfo-файл</b></span><span class="badge">Недоступно</span></div>
+            <div class="hint">Доступно только для сериала или аниме с ровно одной серией (сейчас 28 эпизодов).</div>
+          </div>
+
+          <button class="row-link" type="button">
+            <span><b>Скачать полный отчёт</b><small>все пары «было → стало», постер и пути файлов</small></span>
+            <span class="chev">⤓</span>
+          </button>
+
+          <p class="section-title">Удаление</p>
+          <button class="row-link danger" type="button">
+            <span><b>Удалить всё…</b><small>файлы переупаковки в медиатеке и исходная раздача в qBittorrent</small></span>
+            <span class="chev">›</span>
+          </button>
+          <button class="row-link danger" type="button">
+            <span><b>Удалить только файлы переупаковки…</b><small>убрать MKV и постер; раздача останется в «ani-raw», тег zamazano снимется</small></span>
+            <span class="chev">›</span>
+          </button>
+          <button class="row-link" type="button">
+            <span><b>Забыть…</b><small>убрать только карточку, файлы и раздачу не трогать</small></span>
+            <span class="chev">›</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 1.5 Действия заблокированы -->
+      <div class="pn" data-g="cd" data-id="blocked">
+        <div class="appbar">
+          <button class="back" type="button" aria-disabled="true" title="В приложении ведёт к списку «История»">‹ История</button>
+          <div class="ttl"><b>Dark · S01</b><span>Сериал · действия заблокированы</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="card card-warn">
+            <div class="row-between"><span class="torrent-title">Действия над файлами заблокированы</span><span class="badge badge-warn">Заблокировано</span></div>
+            <div class="hint">Загрузка отсутствует в qBittorrent. Изменение названия, постер и nfo-файл отключены до устранения причины.</div>
+            <div class="hint">Для аниме с переупаковкой аналогичная блокировка срабатывает, если целевой каталог переупаковки не найден на диске.</div>
+          </div>
+
+          <div class="card">
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Обработано</div><div class="meta-val">18 ноя, 14:20</div></div>
+              <div class="meta-box"><div class="meta-label">Категория</div><div class="meta-val mono">series</div></div>
+              <div class="meta-box"><div class="meta-label">Серий</div><div class="meta-val">10</div></div>
+              <div class="meta-box"><div class="meta-label">Паттерн</div><div class="meta-val mono">%t.S%sE%e.%*</div></div>
+            </div>
+            <div class="mono-block"><div class="hint">Каталог из истории:</div><div>/media/series/Dark/</div></div>
+          </div>
+
+          <p class="section-title">Действия</p>
+          <button class="row-link" type="button" disabled>
+            <span><b>Исправить название или паттерн</b><small>недоступно, пока загрузка отсутствует</small></span>
+            <span class="chev">›</span>
+          </button>
+
+          <div class="card is-disabled">
+            <div class="field">
+              <label for="poster-blocked">Постер по ссылке</label>
+              <input id="poster-blocked" type="url" placeholder="https://example.com/poster.jpg" disabled />
+              <div class="hint">Отключено, пока загрузка или каталог недоступны.</div>
+            </div>
+            <button class="btn btn-sm" type="button" disabled>Скачать постер</button>
+          </div>
+
+          <div class="card is-disabled">
+            <div class="row-between"><span><b>nfo-файл</b></span><span class="badge">Отключено</span></div>
+            <div class="hint">Управление nfo-файлом заблокировано до восстановления доступа к файлам.</div>
+            <button class="btn btn-sm" type="button" disabled>Создать nfo-файл</button>
+          </div>
+
+          <button class="row-link" type="button">
+            <span><b>Скачать полный отчёт</b><small>доступно всегда · все пары «было → стало» и пути</small></span>
+            <span class="chev">⤓</span>
+          </button>
+
+          <p class="section-title">Удаление</p>
+          <button class="row-link danger" type="button">
+            <span><b>Удалить…</b><small>очистит оставшиеся файлы приложения и карточку в истории</small></span>
+            <span class="chev">›</span>
+          </button>
+          <button class="row-link" type="button">
+            <span><b>Забыть…</b><small>доступно всегда · убрать только карточку, файлы не трогать</small></span>
+            <span class="chev">›</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="demo-wrap">
+        <div class="demo-bar">
+          <span>Состояние карточки (демо):</span>
+          <button class="chip-btn active" type="button" data-sw="cd:series">Сериал (7 серий)</button>
+          <button class="chip-btn" type="button" data-sw="cd:single">1 серия (с NFO)</button>
+          <button class="chip-btn" type="button" data-sw="cd:movie">Фильм (одиночный файл)</button>
+          <button class="chip-btn" type="button" data-sw="cd:remux">Аниме remux</button>
+          <button class="chip-btn" type="button" data-sw="cd:blocked">Действия заблокированы</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= ЭКРАН 2. ПРАВКА НАЗВАНИЯ И ПАТТЕРНА ================= -->
+    <section class="scr" data-g="scr" data-id="ed">
+
+      <!-- 2.1 Сериал -->
+      <div class="pn on" data-g="ed" data-id="series">
+        <div class="appbar">
+          <button class="back" type="button" data-sw="scr:cd cd:series">‹ Карточка</button>
+          <div class="ttl"><b>Правка названия</b><span>Stranger Things · S05</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="mono-block">
+            <div class="hint">Исходные имена (не меняются):</div>
+            <div>Stranger.Things.S05E01.1080p.WEB-DL.mkv</div>
+            <div class="range-ellipsis">… ещё 5 серий …</div>
+            <div>Stranger.Things.S05E07.1080p.WEB-DL.mkv</div>
+          </div>
+
+          <div class="edit-box">
+            <div class="field">
+              <label for="ed-s-title">Название</label>
+              <input id="ed-s-title" type="text" value="Stranger Things (2016)" />
+            </div>
+            <div class="field">
+              <label for="ed-s-season">Сезон</label>
+              <input id="ed-s-season" type="text" value="05" />
+            </div>
+            <div class="field">
+              <label for="ed-s-pattern">Паттерн</label>
+              <input id="ed-s-pattern" class="mono" type="text" value="%t.S%sE%e.%*" />
+            </div>
+            <details>
+              <summary>Справка по плейсхолдерам</summary>
+              <div class="ph-grid">
+                <div><code>%t</code> название</div>
+                <div><code>%s</code> сезон</div>
+                <div><code>%e</code> номер серии</div>
+                <div><code>%*</code> пропуск текста</div>
+              </div>
+            </details>
+            <button class="btn btn-sm" type="button">Пересчитать предпросмотр</button>
+          </div>
+
+          <div class="card">
+            <p class="section-title">План переименования</p>
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Название и сезон</div><div class="meta-val">Stranger Things (2016) · S05</div></div>
+              <div class="meta-box"><div class="meta-label">Переименований</div><div class="meta-val">7 файлов</div></div>
+            </div>
+            <div class="mono-block">
+              <div>Stranger Things - S05E01.mkv → Stranger Things (2016) - S05E01.mkv</div>
+              <div class="range-ellipsis">… ещё 5 серий …</div>
+              <div>Stranger Things - S05E07.mkv → Stranger Things (2016) - S05E07.mkv</div>
+            </div>
+            <div class="hint">Если ранее был создан nfo-файл, он будет автоматически пересоздан под новое название и имя файла.</div>
+          </div>
+
+          <div class="actions">
+            <button class="btn" type="button" data-sw="scr:rs rs:dry">Пробный запуск (DryRun)</button>
+            <button class="btn btn-primary" type="button" data-sw="scr:rs rs:done">Применить</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2.2 Фильм -->
+      <div class="pn" data-g="ed" data-id="movie">
+        <div class="appbar">
+          <button class="back" type="button" data-sw="scr:cd cd:movie">‹ Карточка</button>
+          <div class="ttl"><b>Правка названия</b><span>Arrival (2016)</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="mono-block">
+            <div class="hint">Исходное имя (не меняется):</div>
+            <div>Arrival.2016.1080p.BDRip.Extended.mkv</div>
+          </div>
+
+          <div class="edit-box">
+            <div class="field">
+              <label for="ed-m-title">Название</label>
+              <input id="ed-m-title" type="text" value="Arrival" />
+            </div>
+            <div class="meta-grid">
+              <div class="field">
+                <label for="ed-m-year">Год</label>
+                <input id="ed-m-year" type="text" value="2016" />
+              </div>
+              <div class="field">
+                <label for="ed-m-ver">Версия</label>
+                <input id="ed-m-ver" type="text" value="Extended" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="ed-m-pattern">Паттерн</label>
+              <input id="ed-m-pattern" class="mono" type="text" value="%t.%y.%*.%v.%*" />
+            </div>
+            <details>
+              <summary>Справка по плейсхолдерам</summary>
+              <div class="ph-grid">
+                <div><code>%t</code> название</div>
+                <div><code>%y</code> год</div>
+                <div><code>%v</code> версия / издание</div>
+                <div><code>%*</code> пропуск текста</div>
+              </div>
+            </details>
+            <button class="btn btn-sm" type="button">Пересчитать предпросмотр</button>
+          </div>
+
+          <div class="card">
+            <p class="section-title">План переименования</p>
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Итоговое название</div><div class="meta-val">Arrival (2016) · Extended</div></div>
+              <div class="meta-box"><div class="meta-label">Переименований</div><div class="meta-val">1 видео + постер</div></div>
+            </div>
+            <div class="mono-block">
+              <div>Arrival (2016).mkv → Arrival (2016) - Extended.mkv</div>
+            </div>
+            <div class="hint">Если был сохранён постер одиночного файла, он тоже переименуется: <code>Arrival (2016)-poster.jpg → Arrival (2016) - Extended-poster.jpg</code>.</div>
+          </div>
+
+          <div class="actions">
+            <button class="btn" type="button" data-sw="scr:rs rs:dry">Пробный запуск (DryRun)</button>
+            <button class="btn btn-primary" type="button" data-sw="scr:rs rs:done">Применить</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2.3 Аниме flat-rename -->
+      <div class="pn" data-g="ed" data-id="flat">
+        <div class="appbar">
+          <button class="back" type="button" data-sw="scr:cd cd:single">‹ Карточка</button>
+          <div class="ttl"><b>Правка названия</b><span>Cowboy Bebop · flat-rename</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="mono-block">
+            <div class="hint">Исходные имена (не меняются):</div>
+            <div>Cowboy.Bebop.01.BDRip.1080p.mkv</div>
+            <div>RUS Sound/Anilibria/Cowboy.Bebop.01.mka</div>
+            <div>RUS Subs/Full/Cowboy.Bebop.01.ass</div>
+          </div>
+
+          <div class="edit-box">
+            <div class="field">
+              <label for="ed-f-title">Название</label>
+              <input id="ed-f-title" type="text" value="Cowboy Bebop (1998)" />
+            </div>
+            <div class="field">
+              <label for="ed-f-season">Сезон</label>
+              <input id="ed-f-season" type="text" value="01" />
+            </div>
+            <div class="field">
+              <label for="ed-f-pattern">Паттерн</label>
+              <input id="ed-f-pattern" class="mono" type="text" value="%t.%e.%*" />
+            </div>
+            <details>
+              <summary>Справка по плейсхолдерам</summary>
+              <div class="ph-grid">
+                <div><code>%t</code> название</div>
+                <div><code>%s</code> сезон</div>
+                <div><code>%e</code> номер серии</div>
+                <div><code>%*</code> пропуск текста</div>
+              </div>
+            </details>
+            <button class="btn btn-sm" type="button">Пересчитать предпросмотр</button>
+          </div>
+
+          <div class="card">
+            <p class="section-title">План переименования</p>
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Стратегия</div><div class="meta-val mono">flat-rename</div></div>
+              <div class="meta-box"><div class="meta-label">Файлов</div><div class="meta-val">1 видео + 4 дорожки</div></div>
+            </div>
+            <div class="mono-block">
+              <div>Cowboy Bebop - S01E01.mkv → Cowboy Bebop (1998) - S01E01.mkv</div>
+              <div>Cowboy Bebop - S01E01.ru.anilibria.mka → Cowboy Bebop (1998) - S01E01.ru.anilibria.mka</div>
+              <div>Cowboy Bebop - S01E01.ru.ass → Cowboy Bebop (1998) - S01E01.ru.ass</div>
+              <div>Cowboy Bebop - S01E01.en.ass → Cowboy Bebop (1998) - S01E01.en.ass</div>
+              <div>Cowboy Bebop - S01E01.ja.ass → Cowboy Bebop (1998) - S01E01.ja.ass</div>
+            </div>
+            <div class="hint">Выбранные внешние дорожки озвучки и субтитры (ru/en/ja) переименовываются синхронно через qBittorrent без повторной смены категории.</div>
+          </div>
+
+          <div class="actions">
+            <button class="btn" type="button" data-sw="scr:rs rs:dry">Пробный запуск (DryRun)</button>
+            <button class="btn btn-primary" type="button" data-sw="scr:rs rs:done">Применить</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2.4 Аниме remux -->
+      <div class="pn" data-g="ed" data-id="remux">
+        <div class="appbar">
+          <button class="back" type="button" data-sw="scr:cd cd:remux">‹ Карточка</button>
+          <div class="ttl"><b>Правка названия</b><span>Frieren · переупаковка</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="mono-block">
+            <div class="hint">Исходные имена (не меняются):</div>
+            <div>[SubsPlease] Sousou no Frieren - 01 (1080p).mkv</div>
+            <div class="range-ellipsis">… ещё 26 серий …</div>
+            <div>[SubsPlease] Sousou no Frieren - 28 (1080p).mkv</div>
+          </div>
+
+          <div class="edit-box">
+            <div class="field">
+              <label for="ed-r-title">Название</label>
+              <input id="ed-r-title" type="text" value="Sousou no Frieren" />
+            </div>
+            <div class="field">
+              <label for="ed-r-season">Сезон</label>
+              <input id="ed-r-season" type="text" value="01" />
+            </div>
+            <div class="field">
+              <label for="ed-r-pattern">Паттерн</label>
+              <input id="ed-r-pattern" class="mono" type="text" value="[SubsPlease] %t - %e.%*" />
+            </div>
+            <details>
+              <summary>Справка по плейсхолдерам</summary>
+              <div class="ph-grid">
+                <div><code>%t</code> название</div>
+                <div><code>%s</code> сезон</div>
+                <div><code>%e</code> номер серии</div>
+                <div><code>%*</code> пропуск текста</div>
+              </div>
+            </details>
+            <button class="btn btn-sm" type="button">Пересчитать предпросмотр</button>
+          </div>
+
+          <div class="card card-info">
+            <p class="section-title">Смена каталога медиатеки</p>
+            <div class="mono-block">
+              <div>/media/anime/Frieren/Season 01/ → /media/anime/Sousou no Frieren/Season 01/</div>
+            </div>
+            <div class="hint">Вместе с MKV переносятся постер, <code>extra</code> и <code>nfo-файл</code> (если создан). Прежний каталог удалится, только если опустеет. Повторный запуск <code>mkvmerge</code> не выполняется; исходная раздача в qBittorrent не меняется.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">План переименования</p>
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Стратегия</div><div class="meta-val mono">remux (локально)</div></div>
+              <div class="meta-box"><div class="meta-label">Файлов</div><div class="meta-val">28 MKV + внешние</div></div>
+            </div>
+            <div class="mono-block">
+              <div>Frieren - S01E01.mkv → Sousou no Frieren - S01E01.mkv</div>
+              <div class="range-ellipsis">… ещё 26 серий …</div>
+              <div>Frieren - S01E28.mkv → Sousou no Frieren - S01E28.mkv</div>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="btn" type="button" data-sw="scr:rs rs:dry">Пробный запуск (DryRun)</button>
+            <button class="btn btn-primary" type="button" data-sw="scr:rs rs:done">Применить</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2.5 Ошибка проверки -->
+      <div class="pn" data-g="ed" data-id="err">
+        <div class="appbar">
+          <button class="back" type="button" data-sw="scr:cd cd:series">‹ Карточка</button>
+          <div class="ttl"><b>Правка названия</b><span>Stranger Things · S05</span></div>
+        </div>
+        <div class="scr-body">
+          <div class="card card-err">
+            <div class="row-between"><span class="torrent-title">Не удалось подготовить переименование</span><span class="badge badge-err">Ошибка проверки</span></div>
+            <div class="hint">Паттерн <code>%t_ep%e.mkv</code> не распознал исходные имена файлов. Также проверьте, что итоговые имена не создают конфликт путей.</div>
+            <div class="hint">Файлы на диске и история не изменены.</div>
+          </div>
+
+          <div class="mono-block">
+            <div class="hint">Исходные имена (не меняются):</div>
+            <div>Stranger.Things.S05E01.1080p.WEB-DL.mkv</div>
+            <div class="range-ellipsis">… ещё 5 серий …</div>
+            <div>Stranger.Things.S05E07.1080p.WEB-DL.mkv</div>
+          </div>
+
+          <div class="edit-box">
+            <div class="field">
+              <label for="ed-e-title">Название</label>
+              <input id="ed-e-title" type="text" value="Stranger Things" />
+            </div>
+            <div class="field">
+              <label for="ed-e-season">Сезон</label>
+              <input id="ed-e-season" type="text" value="05" />
+            </div>
+            <div class="field">
+              <label for="ed-e-pattern">Паттерн</label>
+              <input id="ed-e-pattern" class="mono input-err" type="text" value="%t_ep%e.mkv" />
+            </div>
+            <details>
+              <summary>Справка по плейсхолдерам</summary>
+              <div class="ph-grid">
+                <div><code>%t</code> название</div>
+                <div><code>%s</code> сезон</div>
+                <div><code>%e</code> номер серии</div>
+                <div><code>%*</code> пропуск текста</div>
+              </div>
+            </details>
+            <button class="btn btn-sm" type="button">Пересчитать предпросмотр</button>
+          </div>
+
+          <div class="actions">
+            <button class="btn" type="button" disabled>Пробный запуск (DryRun)</button>
+            <button class="btn btn-primary" type="button" disabled>Применить</button>
+            <div class="hint">Применение отключено до исправления ошибки проверки.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo-wrap">
+        <div class="demo-bar">
+          <span>Сценарий правки (демо):</span>
+          <button class="chip-btn active" type="button" data-sw="ed:series">Сериал</button>
+          <button class="chip-btn" type="button" data-sw="ed:movie">Фильм</button>
+          <button class="chip-btn" type="button" data-sw="ed:flat">Аниме flat-rename</button>
+          <button class="chip-btn" type="button" data-sw="ed:remux">Аниме remux</button>
+          <button class="chip-btn" type="button" data-sw="ed:err">Ошибка проверки</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= ЭКРАН 3. РЕЗУЛЬТАТ ПРАВКИ ================= -->
+    <section class="scr" data-g="scr" data-id="rs">
+      <div class="appbar">
+        <button class="back" type="button" data-back="rs" data-sw="scr:ed">‹ Назад</button>
+        <div class="ttl"><b>Результат правки</b><span>Stranger Things (2016) · S05</span></div>
+      </div>
+      <div class="scr-body">
+
+        <!-- 3.1 Пробный запуск (DryRun) -->
+        <div class="pn on" data-g="rs" data-id="dry">
+          <div class="card card-info">
+            <div class="row-between"><span class="torrent-title">Пробный запуск (DryRun) — изменения не вносились</span><span class="badge badge-info">DryRun</span></div>
+            <div class="hint">План проверен без изменения qBittorrent, файловой системы и истории.</div>
+          </div>
+          <div class="card">
+            <p class="section-title">Планируемые операции</p>
+            <div class="mono-block">
+              <div>Stranger Things - S05E01.mkv → Stranger Things (2016) - S05E01.mkv</div>
+              <div class="range-ellipsis">… ещё 5 серий …</div>
+              <div>Stranger Things - S05E07.mkv → Stranger Things (2016) - S05E07.mkv</div>
+            </div>
+            <ul class="plain">
+              <li>Переименование 7 видеофайлов по конвенции Jellyfin</li>
+              <li>Пересоздание nfo-файла под новое название (если он был создан ранее)</li>
+              <li>Обновление названия, паттерна и путей в истории без изменения исходных имён</li>
+            </ul>
+            <div class="hint">Для аниме remux в этом списке отдельно отражается перенос каталога медиатеки.</div>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" type="button" data-sw="rs:done">Применить</button>
+            <button class="btn" type="button" data-sw="scr:ed">Изменить параметры</button>
+          </div>
+        </div>
+
+        <!-- 3.2 Готово -->
+        <div class="pn" data-g="rs" data-id="done">
+          <div class="card card-accent">
+            <div class="row-between"><span class="torrent-title">Готово</span><span class="badge badge-ok">Применено</span></div>
+            <div class="hint">Переименование завершено. Исходные имена файлов загрузки сохранены без изменений.</div>
+          </div>
+          <div class="card">
+            <p class="section-title">Выполненные операции</p>
+            <div class="mono-block">
+              <div>✓ Stranger Things - S05E01.mkv → Stranger Things (2016) - S05E01.mkv</div>
+              <div class="range-ellipsis">… ещё 5 серий …</div>
+              <div>✓ Stranger Things - S05E07.mkv → Stranger Things (2016) - S05E07.mkv</div>
+            </div>
+            <ul class="plain">
+              <li>Пересоздан nfo-файл под новое название и обновлён его путь в истории</li>
+              <li>Сохранены новое название, паттерн и актуальные пути файлов</li>
+            </ul>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" type="button" data-sw="scr:cd">Открыть карточку</button>
+          </div>
+        </div>
+
+        <!-- 3.3 Частичный сбой -->
+        <div class="pn" data-g="rs" data-id="fail">
+          <div class="card card-err">
+            <div class="row-between"><span class="torrent-title">Частичный сбой</span><span class="badge badge-err">Остановлено</span></div>
+            <div class="hint">Переименование остановилось на серии E05: qBittorrent вернул ошибку доступа к файлу. Оставшиеся шаги прерваны, чтобы не повредить карточку.</div>
+          </div>
+          <div class="card">
+            <p class="section-title">Что уже сделано</p>
+            <ul class="plain">
+              <li>Переименованы серии E01–E04 (4 из 7 файлов)</li>
+            </ul>
+          </div>
+          <div class="card">
+            <p class="section-title">Не выполнено</p>
+            <ul class="plain">
+              <li>Серии E05–E07 не переименованы</li>
+              <li>nfo-файл не пересоздан</li>
+              <li>Операция не отмечена как полностью завершённая в истории</li>
+            </ul>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" type="button" data-sw="scr:cd">Вернуться к карточке</button>
+          </div>
+        </div>
+
+      </div>
+
+      <div class="demo-wrap">
+        <div class="demo-bar">
+          <span>Исход правки (демо):</span>
+          <button class="chip-btn active" type="button" data-sw="rs:dry">Пробный запуск (DryRun)</button>
+          <button class="chip-btn" type="button" data-sw="rs:done">Готово</button>
+          <button class="chip-btn" type="button" data-sw="rs:fail">Частичный сбой</button>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<script>
+  var last = {};
+  function show(group, id) {
+    document.querySelectorAll('[data-g="' + group + '"]').forEach(function (p) {
+      p.classList.toggle('on', p.dataset.id === id);
+    });
+    document.querySelectorAll('[data-sw]').forEach(function (b) {
+      if (!(b.classList.contains('tab-btn') || b.classList.contains('chip-btn') || b.classList.contains('sb-btn'))) return;
+      var toks = b.dataset.sw.split(' ').filter(function (t) { return t.indexOf(group + ':') === 0; });
+      if (toks.length) {
+        b.classList.toggle('active', toks[0] === group + ':' + id);
+      }
+    });
+  }
+  function currentScreen() {
+    var s = document.querySelector('.scr.on');
+    return s ? s.dataset.id : null;
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-sw]');
+    if (!b || b.disabled) return;
+    var target = null;
+    var toks = b.dataset.sw.split(' ');
+    if (b.dataset.back && last[b.dataset.back]) target = 'scr:' + last[b.dataset.back];
+    var list = target ? [target] : toks;
+    list.forEach(function (t) {
+      var p = t.split(':');
+      if (p.length !== 2) return;
+      if (p[0] === 'scr') {
+        var cur = currentScreen();
+        if (cur && cur !== p[1]) last[p[1]] = cur;
+      }
+      show(p[0], p[1]);
+    });
+  });
+
+  // перенос длинных имён и путей только по разделителям (без разрыва слов) и по стрелке перехода
+  function breakSegment(str) {
+    return str
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/([._\-\/\\])/g, '$1<wbr>');
+  }
+  function addBreakPoints(root) {
+    root.querySelectorAll('.torrent-title, .mono-block div, .meta-val.mono, .status-line code, .card .hint code').forEach(function (el) {
+      if (el.children.length) return;
+      var txt = el.textContent;
+      if (!txt) return;
+      if (txt.indexOf('→') !== -1) {
+        var parts = txt.split('→');
+        el.innerHTML = parts.map(function (part) {
+          return breakSegment(part.trim());
+        }).join('&nbsp;→ <wbr>');
+        return;
+      }
+      el.innerHTML = breakSegment(txt);
+    });
+  }
+  addBreakPoints(document);
+</script>
+</body>
+</html>

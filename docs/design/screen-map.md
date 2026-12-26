@@ -10,6 +10,7 @@
 |---|---|
 | [app-flow-series.html](mockups/app-flow-series.html) | Сквозной поток сериала на телефоне: 10 экранов и их состояния (интерактивный мокап) |
 | [series-analysis.html](mockups/series-analysis.html), [movie-analysis.html](mockups/movie-analysis.html), [anime-analysis.html](mockups/anime-analysis.html) | Согласованные полные экраны анализа |
+| [post-actions.html](mockups/post-actions.html) | Действия после обогащения: состояния карточки, экран правки названия/паттерна и результат (`DryRun`, готово, частичный сбой) |
 
 Мокапы рассчитаны на ширину телефона (≈360–390 px); на широком экране те же экраны остаются одной колонкой.
 
