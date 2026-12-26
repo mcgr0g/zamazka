@@ -1,7 +1,7 @@
 # План реализации: post-actions
 
 - [ ] 1. Основа: доменные контракты и хранилище истории в SQLite
-- [ ] 1.1 Определить доменные контракты действий после обогащения и расширить `domain.Anime`
+- [x] 1.1 Определить доменные контракты действий после обогащения и расширить `domain.Anime`
   - Создать `internal/domain/post_actions.go` с доменными типами контекста карточки (`PostActionCardState`), формы и предпросмотра правки (`PostActionEditView`, `PostActionRenameRequest`, `PostActionPlannedRename`), исходов операций (`PostActionRenameOutcome`, `PostActionStep`, `PostActionPosterOutcome`, `PostActionNFOOutcome`), структур `PostActionPosterRequest`, `PostActionNFORequest`, `EpisodeNFO`, `DownloadedPoster`, `PostActionFileMove`, `PostActionMovedFile`, `PostActionDirCleanupResult`, `PostActionTorrentView`, `PostActionRecord`, `PostActionDBUpdate` и sentinel-ошибок сценариев (многопольные структуры передавать в контрактах по указателю `*T` по правилам `development.md`).
   - Добавить поле `PosterURL string` в `domain.Anime` (`internal/domain/entity.go`) и опциональное поле `MovieVersion string` в `domain.EnrichmentFact` (`internal/domain/processing_history.go`).
   - Наблюдаемый результат: пакет `internal/domain` компилируется без внешних зависимостей, а `mise run task-check ./internal/domain` проходит без ошибок.

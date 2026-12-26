@@ -58,6 +58,7 @@ type Anime struct {
 	VoiceGroups      []string
 	SubtitleGroups   []string
 	CustomPattern    string
+	PosterURL        string
 	PlanJSON         string
 	PlanDigest       string
 	CreatedAt        time.Time

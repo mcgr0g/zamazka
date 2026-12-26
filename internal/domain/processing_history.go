@@ -274,6 +274,7 @@ type EnrichmentFact struct {
 	Steps         []string           `json:"steps,omitempty"`
 	SourcePath    string             `json:"source_path,omitempty"`
 	TargetPath    string             `json:"target_path,omitempty"`
+	MovieVersion  string             `json:"movie_version,omitempty"`
 	Summary       HistorySummaryData `json:"summary"`
 	Renames       []HistoryRename    `json:"renames,omitempty"`
 	Files         []HistoryFactFile  `json:"files,omitempty"`
