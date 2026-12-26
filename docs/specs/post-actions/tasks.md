@@ -52,7 +52,7 @@
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.3, 3.4, 3.5, 4.1, 4.2, 4.3, 4.4, 5.1, 5.2, 5.3, 5.4, 5.5_
 
 - [ ] 3. Серверный Web UI и сборка приложения
-- [ ] 3.1 Реализовать серверный Web UI пост-действий и обновить карточку истории
+- [x] 3.1 Реализовать серверный Web UI пост-действий и обновить карточку истории
   - Создать `internal/web/post_actions.go` и шаблоны `internal/web/templates/post_action_edit.html`, `internal/web/templates/post_action_result.html` по согласованному мокапу `docs/design/mockups/post-actions.html` и карте экранов `docs/design/screen-map.md`.
   - Обновить `internal/web/processing_history.go` и `internal/web/templates/history_detail.html`: добавить на карточку статус доступности пост-действий, ссылку «Исправить название или паттерн», встроенную форму постера по ссылке и блок управления `nfo-файлом` (при блокировке отключать только пост-действия, сохраняя доступными отчёт, удаление и «Забыть»).
   - В `internal/web/handler.go` добавить `PostActions` в `Dependencies`, загрузить новые шаблоны и зарегистрировать все маршруты (`/history/{type}/{id}/edit`, `/edit/apply`, `/poster`, `/nfo`, `/nfo/delete`) в `scenarioRoutes()` с `CrossOriginProtection` на мутирующих `POST` и ограничением формы `64 KiB`.

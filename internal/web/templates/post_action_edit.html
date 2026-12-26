@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.PageTitle}} — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .break-name { overflow-wrap: anywhere; }
+    .ph-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.35rem 0.75rem;
+    }
+    .rename-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.5rem 0;
+      border-bottom: 1px solid var(--bulma-border-weak, #ececec);
+    }
+    .rename-row:last-child { border-bottom: 0; }
+    .mono-list {
+      font-family: monospace;
+      font-size: 0.8rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Карточка</a>
+        <div style="min-width: 0;">
+          <h1 class="title is-4 mb-0">Правка названия</h1>
+          {{- if or .Title .Subtitle}}
+          <p class="is-size-7 has-text-grey break-name">{{.Title}}{{if and .Title .Subtitle}} · {{end}}{{.Subtitle}}</p>
+          {{- end}}
+        </div>
+      </header>
+
+      {{- if .ErrorMessage}}
+      <section class="notification is-danger is-light" role="alert">
+        <p>{{.ErrorMessage}}</p>
+        <div class="mt-4">
+          <a class="button is-light" href="{{.BackURL}}">Вернуться к карточке</a>
+        </div>
+      </section>
+      {{- else if not .Available}}
+      <section class="notification is-warning is-light" data-state="blocked" role="alert">
+        <p class="has-text-weight-semibold">Действия над файлами заблокированы</p>
+        <p class="is-size-7 mt-1 break-name">{{.BlockedReason}}</p>
+        <div class="mt-4">
+          <a class="button is-light" href="{{.BackURL}}">Вернуться к карточке</a>
+        </div>
+      </section>
+      {{- else}}
+
+      {{- if .ValidationError}}
+      <section class="notification is-danger is-light mb-4" data-state="validation-error" role="alert">
+        <p class="has-text-weight-semibold">Не удалось подготовить переименование</p>
+        <p class="is-size-7 mt-1 break-name">{{.ValidationError}}</p>
+        <p class="is-size-7 mt-1">Файлы на диске и история не изменены.</p>
+      </section>
+      {{- end}}
+
+      {{- if .Warnings}}
+      <section class="notification is-warning is-light mb-4" role="status">
+        <p class="is-size-7 has-text-weight-semibold mb-1">Предупреждения</p>
+        <ul class="is-size-7">
+          {{- range .Warnings}}
+          <li class="break-name">• {{.}}</li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      {{- if .OriginalNames}}
+      <section class="box mb-4" data-section="original-names">
+        <p class="is-size-7 has-text-grey mb-2">Исходные имена (не меняются):</p>
+        <div class="mono-list break-name">
+          {{- range .OriginalNames}}
+          <div>{{.}}</div>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
+
+      <section class="box mb-4">
+        <form method="post" action="{{.EditURL}}">
+          <input type="hidden" name="revision" value="{{.Revision}}">
+
+          <div class="field">
+            <label class="label is-small" for="pa-title">Название</label>
+            <div class="control">
+              <input id="pa-title" class="input is-small" type="text" name="title" value="{{.Title}}">
+            </div>
+          </div>
+
+          {{- if .IsMovie}}
+          <div class="columns is-mobile">
+            <div class="column">
+              <div class="field">
+                <label class="label is-small" for="pa-year">Год</label>
+                <div class="control">
+                  <input id="pa-year" class="input is-small" type="text" name="year" value="{{.Year}}" placeholder="2016">
+                </div>
+              </div>
+            </div>
+            <div class="column">
+              <div class="field">
+                <label class="label is-small" for="pa-version">Версия</label>
+                <div class="control">
+                  <input id="pa-version" class="input is-small" type="text" name="movie_version" value="{{.MovieVersion}}" placeholder="Extended">
+                </div>
+              </div>
+            </div>
+          </div>
+          {{- else}}
+          <div class="field">
+            <label class="label is-small" for="pa-season">Сезон</label>
+            <div class="control">
+              <input id="pa-season" class="input is-small" type="text" name="season" value="{{.Season}}" placeholder="01">
+            </div>
+          </div>
+          {{- end}}
+
+          <div class="field">
+            <label class="label is-small" for="pa-pattern">Паттерн</label>
+            <div class="control">
+              <input id="pa-pattern" class="input is-small{{if .ValidationError}} is-danger{{end}}" type="text" name="pattern" value="{{.Pattern}}" style="font-family: monospace;">
+            </div>
+          </div>
+
+          <details class="mb-3">
+            <summary class="is-size-7 has-text-link" style="cursor: pointer;">Справка по плейсхолдерам</summary>
+            <div class="ph-grid mt-2 is-size-7 has-text-grey">
+              {{- range .Placeholders}}
+              <div><code>{{.Token}}</code> — {{.Description}}</div>
+              {{- end}}
+            </div>
+          </details>
+
+          <button type="submit" class="button is-light is-fullwidth">Пересчитать предпросмотр</button>
+        </form>
+      </section>
+
+      {{- if .DirWillMove}}
+      <section class="notification is-info is-light mb-4" data-section="dir-move">
+        <p class="has-text-weight-semibold is-size-7 mb-2">Смена каталога медиатеки</p>
+        <p class="is-size-7 break-name">
+          <code>{{.CurrentTargetDir}}</code> → <code>{{.PlannedTargetDir}}</code>
+        </p>
+        <p class="is-size-7 mt-2">Вместе с MKV переносятся постер, <code>extra</code> и <code>nfo-файл</code> (если создан). Прежний каталог удалится, только если опустеет. Повторный запуск <code>mkvmerge</code> не выполняется; исходная раздача в qBittorrent не меняется.</p>
+      </section>
+      {{- end}}
+
+      {{- if .HasPreview}}
+      <section class="box mb-4" data-section="preview-plan">
+        <h2 class="title is-6 mb-3">План переименования</h2>
+        {{- if .StrategyLabel}}
+        <p class="is-size-7 mb-2"><strong>Стратегия:</strong> <code>{{.StrategyLabel}}</code></p>
+        {{- end}}
+        {{- if .PlannedRenames}}
+        <div class="mb-2">
+          {{- range .PlannedRenames}}
+          <div class="rename-row">
+            <div class="is-size-7 break-name" style="flex: 1 1 14rem;">
+              <code class="break-name">{{.CurrentPath}}</code> → <code class="break-name">{{.TargetPath}}</code>
+            </div>
+            <div class="tags mb-0">
+              {{- if .EpisodeCode}}
+              <span class="tag is-info is-light">{{.EpisodeCode}}</span>
+              {{- end}}
+              {{- if .KindLabel}}
+              <span class="tag is-light">{{.KindLabel}}</span>
+              {{- end}}
+            </div>
+          </div>
+          {{- end}}
+        </div>
+        {{- else}}
+        <p class="is-size-7 has-text-grey mb-2">Переименования файлов не требуются.</p>
+        {{- end}}
+
+        {{- if .SingleFilePosterRename}}
+        <p class="is-size-7 mt-2 break-name" data-section="single-file-poster-rename">
+          <strong>Постер одиночного файла:</strong>
+          <code class="break-name">{{.SingleFilePosterRename.CurrentPath}}</code> → <code class="break-name">{{.SingleFilePosterRename.TargetPath}}</code>
+        </p>
+        {{- end}}
+
+        {{- if .WillRecreateNFO}}
+        <p class="is-size-7 mt-2" data-section="nfo-recreate-notice">
+          Созданный ранее <code>nfo-файл</code>{{if .NFOFileName}} (<code>{{.NFOFileName}}</code>){{end}} будет автоматически пересоздан под новое название и имя файла.
+        </p>
+        {{- end}}
+      </section>
+
+      <section class="box mb-5">
+        <form method="post" action="{{.ApplyURL}}">
+          <input type="hidden" name="revision" value="{{.Revision}}">
+          <input type="hidden" name="title" value="{{.Title}}">
+          {{- if .IsMovie}}
+          <input type="hidden" name="year" value="{{.Year}}">
+          <input type="hidden" name="movie_version" value="{{.MovieVersion}}">
+          {{- else}}
+          <input type="hidden" name="season" value="{{.Season}}">
+          {{- end}}
+          <input type="hidden" name="pattern" value="{{.Pattern}}">
+          <div class="buttons">
+            <button type="submit" name="dry_run" value="1" class="button is-light is-fullwidth">Пробный запуск (DryRun)</button>
+            <button type="submit" name="dry_run" value="0" class="button is-primary is-fullwidth">Применить</button>
+          </div>
+        </form>
+      </section>
+      {{- else}}
+      <section class="box mb-5">
+        <p class="is-size-7 has-text-grey mb-3">
+          {{- if .ValidationError}}
+          Применение отключено до исправления ошибки проверки.
+          {{- else}}
+          Нажмите «Пересчитать предпросмотр», чтобы проверить итоговые имена файлов перед пробным запуском или применением.
+          {{- end}}
+        </p>
+        <div class="buttons">
+          <button type="button" class="button is-light is-fullwidth" disabled>Пробный запуск (DryRun)</button>
+          <button type="button" class="button is-primary is-fullwidth" disabled>Применить</button>
+        </div>
+      </section>
+      {{- end}}
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>

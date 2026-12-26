@@ -36,6 +36,16 @@
         </div>
       </section>
       {{- else}}
+      {{- if and .PostActionsEnabled (not .PostAvailable)}}
+      <section class="notification is-warning is-light mb-4" data-state="post-actions-blocked" role="alert">
+        <div class="is-flex is-justify-content-space-between is-align-items-center mb-1">
+          <p class="has-text-weight-semibold mb-0">Действия над файлами заблокированы</p>
+          <span class="tag is-warning is-light">Заблокировано</span>
+        </div>
+        <p class="is-size-7 break-name">{{.PostBlockedReason}} Изменение названия, постер и nfo-файл отключены до устранения причины.</p>
+      </section>
+      {{- end}}
+
       <section class="box mb-4">
         <p class="is-size-7 has-text-grey mb-1">{{.ContentTypeLabel}}</p>
         <h2 class="title is-5 mb-1 break-name">{{.Title}}</h2>
@@ -105,6 +115,110 @@
           {{- end}}
           {{- if .HasNFO}}
           <span class="tag is-info is-light">NFO</span>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
+
+      {{- if .PostActionsEnabled}}
+      <section class="box mb-4" data-section="post-actions">
+        <h2 class="title is-6 mb-3">Действия после обогащения</h2>
+        <div class="mb-4">
+          {{- if .PostAvailable}}
+          <a class="button is-light is-fullwidth" href="{{.EditURL}}">Исправить название или паттерн</a>
+          <p class="is-size-7 has-text-grey mt-1">
+            {{- if .IsRemux}}
+            Переименует MKV и перенесёт каталог без повторной переупаковки.
+            {{- else}}
+            С предпросмотром и проверкой перед применением.
+            {{- end}}
+          </p>
+          {{- else}}
+          <button class="button is-light is-fullwidth" type="button" disabled>Исправить название или паттерн</button>
+          <p class="is-size-7 has-text-grey mt-1">Недоступно, пока файлы или загрузка недоступны.</p>
+          {{- end}}
+        </div>
+
+        <div class="mb-4" data-section="poster-form">
+          <form method="post" action="{{.PosterActionURL}}" novalidate>
+            <input type="hidden" name="revision" value="{{.Revision}}">
+            <div class="field">
+              <label class="label is-small" for="poster-url">Постер по ссылке</label>
+              <div class="control">
+                <input id="poster-url" class="input is-small{{if .PosterIsError}} is-danger{{end}}" type="url" name="poster_url" value="{{.PosterURLValue}}" placeholder="https://example.com/poster.jpg"{{if not .PostAvailable}} disabled{{end}}>
+              </div>
+              <p class="help">{{.PosterHint}}</p>
+            </div>
+            <button type="submit" class="button is-primary is-small"{{if not .PostAvailable}} disabled{{end}}>Скачать постер</button>
+          </form>
+
+          {{- if .PosterStatusMessage}}
+          <div class="notification {{.PosterStatusClass}} is-light is-size-7 mt-2 mb-0 py-2 px-3" data-state="poster-status" role="status">
+            <span class="tag {{.PosterStatusClass}} mr-1">{{.PosterStatusBadge}}</span>
+            {{- if .PosterIsError}}
+            <span class="break-name">{{.PosterStatusMessage}}</span>
+            {{- else}}
+            <code class="break-name">{{.PosterStatusMessage}}</code>
+            {{- end}}
+          </div>
+          {{- else if .HasPoster}}
+          <p class="is-size-7 mt-2">
+            <span class="tag is-success is-light mr-1">Постер сохранён</span>
+            {{- if .PosterFileName}}
+            <code class="break-name">{{.PosterFileName}}</code>
+            {{- end}}
+          </p>
+          {{- end}}
+        </div>
+
+        <div data-section="nfo-block">
+          <div class="is-flex is-justify-content-space-between is-align-items-center mb-2">
+            <span class="has-text-weight-semibold is-size-7">nfo-файл</span>
+            {{- if not .PostAvailable}}
+            <span class="tag is-light">Отключено</span>
+            {{- else if not .NFOEligible}}
+            <span class="tag is-light">Недоступно</span>
+            {{- else if .HasNFO}}
+            <span class="tag is-success is-light">Создан</span>
+            {{- else}}
+            <span class="tag is-light">Не создан</span>
+            {{- end}}
+          </div>
+
+          {{- if .NFOStatusMessage}}
+          <div class="notification {{.NFOStatusClass}} is-light is-size-7 mb-2 py-2 px-3" data-state="nfo-status" role="status">
+            <span class="tag {{.NFOStatusClass}} mr-1">{{.NFOStatusBadge}}</span>
+            <span class="break-name">{{.NFOStatusMessage}}</span>
+          </div>
+          {{- end}}
+
+          {{- if not .PostAvailable}}
+          <p class="is-size-7 has-text-grey mb-2">Управление nfo-файлом заблокировано до восстановления доступа к файлам.</p>
+          <button type="button" class="button is-small" disabled>{{if .HasNFO}}Обновить nfo-файл{{else}}Создать nfo-файл{{end}}</button>
+          {{- else if not .NFOEligible}}
+          <p class="is-size-7 has-text-grey">{{.NFOIneligibleReason}}</p>
+          {{- else if not .HasNFO}}
+          <p class="is-size-7 has-text-grey mb-2">Файл метаданных ещё не записан рядом с видеофайлом.</p>
+          <form method="post" action="{{.NFOSaveURL}}">
+            <input type="hidden" name="revision" value="{{.Revision}}">
+            <button type="submit" class="button is-primary is-small">Создать nfo-файл</button>
+          </form>
+          {{- else}}
+          <p class="is-size-7 has-text-grey mb-2">Помогает Jellyfin корректно отобразить единственную серию.</p>
+          {{- if .NFOFileName}}
+          <p class="is-size-7 mb-2"><code class="break-name">{{.NFOFileName}}</code></p>
+          {{- end}}
+          <p class="is-size-7 has-text-grey mb-2">При переименовании nfo-файл автоматически пересоздаётся под новое название и имя файла.</p>
+          <div class="buttons">
+            <form method="post" action="{{.NFOSaveURL}}">
+              <input type="hidden" name="revision" value="{{.Revision}}">
+              <button type="submit" class="button is-small">Обновить nfo-файл</button>
+            </form>
+            <form method="post" action="{{.NFODeleteURL}}">
+              <input type="hidden" name="revision" value="{{.Revision}}">
+              <button type="submit" class="button is-danger is-outlined is-small">Удалить nfo-файл</button>
+            </form>
+          </div>
           {{- end}}
         </div>
       </section>

@@ -138,9 +138,56 @@ func (p *panicHistoryService) Execute(context.Context, domain.HistoryCommand) (d
 	return domain.HistoryOutcome{}, nil
 }
 
+type panicPostActionsService struct {
+	t *testing.T
+}
+
+func (p *panicPostActionsService) InspectCardState(context.Context, domain.HistoryKey) (*domain.PostActionCardState, error) {
+	p.t.Helper()
+	p.t.Fatal("postActions.InspectCardState must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicPostActionsService) LoadEditForm(context.Context, domain.HistoryKey) (*domain.PostActionEditView, error) {
+	p.t.Helper()
+	p.t.Fatal("postActions.LoadEditForm must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicPostActionsService) PreviewRename(context.Context, *domain.PostActionRenameRequest) (*domain.PostActionEditView, error) {
+	p.t.Helper()
+	p.t.Fatal("postActions.PreviewRename must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicPostActionsService) ApplyRename(context.Context, *domain.PostActionRenameRequest) (*domain.PostActionRenameOutcome, error) {
+	p.t.Helper()
+	p.t.Fatal("postActions.ApplyRename must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicPostActionsService) SavePoster(context.Context, *domain.PostActionPosterRequest) (*domain.PostActionPosterOutcome, error) {
+	p.t.Helper()
+	p.t.Fatal("postActions.SavePoster must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicPostActionsService) SaveNFO(context.Context, *domain.PostActionNFORequest) (*domain.PostActionNFOOutcome, error) {
+	p.t.Helper()
+	p.t.Fatal("postActions.SaveNFO must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicPostActionsService) DeleteNFO(context.Context, *domain.PostActionNFORequest) (*domain.PostActionNFOOutcome, error) {
+	p.t.Helper()
+	p.t.Fatal("postActions.DeleteNFO must not be called in overview-only mode")
+	return nil, nil
+}
+
 func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutCallingServices(t *testing.T) {
 	guard := &panicOnCallServices{t: t}
 	histGuard := &panicHistoryService{t: t}
+	postGuard := &panicPostActionsService{t: t}
 
 	cases := []struct {
 		name         string
@@ -178,6 +225,7 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 				AnimeProcessing: guard,
 				ApplyProcessing: guard,
 				History:         histGuard,
+				PostActions:     postGuard,
 				AnalysisHandler: func(http.ResponseWriter, *http.Request, domain.DownloadSelection) {
 					t.Fatal("AnalysisHandler must not be called in overview-only mode")
 				},
@@ -239,6 +287,13 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 				{http.MethodGet, prefix + "/history/serial/uuid-1/report"},
 				{http.MethodGet, prefix + "/history/serial/uuid-1/confirm/forget"},
 				{http.MethodPost, prefix + "/history/serial/uuid-1/confirm/forget"},
+				{http.MethodGet, prefix + "/history/serial/uuid-1/edit"},
+				{http.MethodHead, prefix + "/history/serial/uuid-1/edit"},
+				{http.MethodPost, prefix + "/history/serial/uuid-1/edit"},
+				{http.MethodPost, prefix + "/history/serial/uuid-1/edit/apply"},
+				{http.MethodPost, prefix + "/history/serial/uuid-1/poster"},
+				{http.MethodPost, prefix + "/history/serial/uuid-1/nfo"},
+				{http.MethodPost, prefix + "/history/serial/uuid-1/nfo/delete"},
 			} {
 				var rec *httptest.ResponseRecorder
 				if route.method == http.MethodPost {
@@ -293,6 +348,7 @@ func TestDownloadsPageIncludesHistoryNavOnlyWhenHistoryAttached(t *testing.T) {
 func TestOverviewOnlyRouteParity(t *testing.T) {
 	guard := &panicOnCallServices{t: t}
 	histGuard := &panicHistoryService{t: t}
+	postGuard := &panicPostActionsService{t: t}
 	info := sampleWelcomeInfo()
 
 	fullHandler, err := NewHandler("/zamazka", Dependencies{
@@ -304,6 +360,7 @@ func TestOverviewOnlyRouteParity(t *testing.T) {
 		AnimeProcessing:   guard,
 		ApplyProcessing:   guard,
 		History:           histGuard,
+		PostActions:       postGuard,
 		AnalysisHandler:   func(http.ResponseWriter, *http.Request, domain.DownloadSelection) {},
 		AnimeRetryHandler: func(http.ResponseWriter, *http.Request, string) {},
 	})

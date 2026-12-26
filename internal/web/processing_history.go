@@ -60,31 +60,55 @@ type historyListViewData struct {
 }
 
 type historyDetailViewData struct {
-	StylesheetURL      string
-	PageTitle          string
-	BackURL            string
-	ErrorMessage       string
-	ContentTypeLabel   string
-	Title              string
-	Subtitle           string
-	CompletedAtLabel   string
-	StrategyLabel      string
-	CategoryLabel      string
-	Category           string
-	RemuxTag           string
-	TagAssigned        bool
-	BasePath           string
-	EpisodeCount       int
-	FirstTargetName    string
-	LastTargetName     string
-	HasPoster          bool
-	HasExtra           bool
-	HasNFO             bool
-	ReportURL          string
-	DeleteURL          string
-	DeleteRemuxURL     string
-	ForgetURL          string
-	CanDeleteRemuxOnly bool
+	StylesheetURL       string
+	PageTitle           string
+	BackURL             string
+	ErrorMessage        string
+	ContentTypeLabel    string
+	Title               string
+	Subtitle            string
+	CompletedAtLabel    string
+	StrategyLabel       string
+	CategoryLabel       string
+	Category            string
+	RemuxTag            string
+	TagAssigned         bool
+	BasePath            string
+	EpisodeCount        int
+	FirstTargetName     string
+	LastTargetName      string
+	HasPoster           bool
+	HasExtra            bool
+	HasNFO              bool
+	ReportURL           string
+	DeleteURL           string
+	DeleteRemuxURL      string
+	ForgetURL           string
+	CanDeleteRemuxOnly  bool
+	PostActionsEnabled  bool
+	PostAvailable       bool
+	PostBlockedReason   string
+	Revision            string
+	EditURL             string
+	PosterActionURL     string
+	PosterURLValue      string
+	PosterFileName      string
+	PosterHint          string
+	PosterStatusMessage string
+	PosterStatusClass   string
+	PosterStatusBadge   string
+	PosterIsError       bool
+	IsSingleFileTorrent bool
+	IsRemux             bool
+	NFOEligible         bool
+	NFOIneligibleReason string
+	NFOFileName         string
+	NFOSaveURL          string
+	NFODeleteURL        string
+	NFOStatusMessage    string
+	NFOStatusClass      string
+	NFOStatusBadge      string
+	NFOIsError          bool
 }
 
 type historyStepView struct {
@@ -194,6 +218,7 @@ func (h *appHandler) handleHistoryDetail(w http.ResponseWriter, r *http.Request)
 	}
 
 	data := h.buildHistoryDetailViewData(&summary)
+	h.applyPostActionCardState(r, key, &summary, &data)
 	h.renderTemplate(w, r, http.StatusOK, h.pages.historyDetail, data, "history_detail")
 }
 

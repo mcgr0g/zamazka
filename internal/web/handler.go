@@ -86,6 +86,17 @@ type HistoryService interface {
 	Execute(ctx context.Context, command domain.HistoryCommand) (domain.HistoryOutcome, error)
 }
 
+// PostActionsService — минимальный потребительский интерфейс прикладного сервиса пост-действий.
+type PostActionsService interface {
+	InspectCardState(ctx context.Context, key domain.HistoryKey) (*domain.PostActionCardState, error)
+	LoadEditForm(ctx context.Context, key domain.HistoryKey) (*domain.PostActionEditView, error)
+	PreviewRename(ctx context.Context, req *domain.PostActionRenameRequest) (*domain.PostActionEditView, error)
+	ApplyRename(ctx context.Context, req *domain.PostActionRenameRequest) (*domain.PostActionRenameOutcome, error)
+	SavePoster(ctx context.Context, req *domain.PostActionPosterRequest) (*domain.PostActionPosterOutcome, error)
+	SaveNFO(ctx context.Context, req *domain.PostActionNFORequest) (*domain.PostActionNFOOutcome, error)
+	DeleteNFO(ctx context.Context, req *domain.PostActionNFORequest) (*domain.PostActionNFOOutcome, error)
+}
+
 // CategoryPathsReader читает фактические пути сохранения категорий qBittorrent для диагностики на экране «Обзор».
 type CategoryPathsReader interface {
 	GetCategorySavePaths(ctx context.Context) (map[string]string, error)
@@ -103,6 +114,7 @@ type Dependencies struct {
 	AnimeProcessing    AnimeProcessingService
 	ApplyProcessing    ApplyProcessingService
 	History            HistoryService
+	PostActions        PostActionsService
 	AnalysisHandler    AnalysisHandler
 	MovieApplyHandler  MovieApplyHandler
 	SeriesApplyHandler SeriesApplyHandler
@@ -124,6 +136,8 @@ type pageTemplates struct {
 	historyList        *template.Template
 	historyDetail      *template.Template
 	historyConfirm     *template.Template
+	postActionEdit     *template.Template
+	postActionResult   *template.Template
 }
 
 type appHandler struct {
@@ -138,6 +152,7 @@ type appHandler struct {
 	animeProcessing    AnimeProcessingService
 	applyProcessing    ApplyProcessingService
 	history            HistoryService
+	postActions        PostActionsService
 	analysisHandler    AnalysisHandler
 	movieApplyHandler  MovieApplyHandler
 	seriesApplyHandler SeriesApplyHandler
@@ -208,6 +223,14 @@ func loadPageTemplates() (*pageTemplates, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse history_confirm template: %w", err)
 	}
+	postActionEditTmpl, err := template.New("post_action_edit.html").Parse(postActionEditTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse post_action_edit template: %w", err)
+	}
+	postActionResultTmpl, err := template.New("post_action_result.html").Parse(postActionResultTemplateSource)
+	if err != nil {
+		return nil, fmt.Errorf("parse post_action_result template: %w", err)
+	}
 	return &pageTemplates{
 		welcome:            welcomeTmpl,
 		downloads:          dlTmpl,
@@ -221,6 +244,8 @@ func loadPageTemplates() (*pageTemplates, error) {
 		historyList:        historyListTmpl,
 		historyDetail:      historyDetailTmpl,
 		historyConfirm:     historyConfirmTmpl,
+		postActionEdit:     postActionEditTmpl,
+		postActionResult:   postActionResultTmpl,
 	}, nil
 }
 
@@ -252,6 +277,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		animeProcessing:    deps.AnimeProcessing,
 		applyProcessing:    deps.ApplyProcessing,
 		history:            deps.History,
+		postActions:        deps.PostActions,
 		analysisHandler:    deps.AnalysisHandler,
 		movieApplyHandler:  deps.MovieApplyHandler,
 		seriesApplyHandler: deps.SeriesApplyHandler,
@@ -287,6 +313,7 @@ func (h *appHandler) scenarioRoutes() []scenarioRoute {
 	retryEnabled := h.downloads != nil || h.hasAnimeRetryService() || h.animeRetryHandler != nil
 	analysisEnabled := h.hasAnalysisRoutes()
 	historyEnabled := h.history != nil
+	postActionsEnabled := h.postActions != nil
 
 	return []scenarioRoute{
 		{http.MethodGet, "/downloads", downloadsEnabled, false, h.handleDownloadsList},
@@ -315,6 +342,14 @@ func (h *appHandler) scenarioRoutes() []scenarioRoute {
 		{http.MethodGet, "/history/{type}/{id}/confirm/{action}", historyEnabled, false, h.handleHistoryConfirmGet},
 		{http.MethodHead, "/history/{type}/{id}/confirm/{action}", historyEnabled, false, h.handleHistoryConfirmGet},
 		{http.MethodPost, "/history/{type}/{id}/confirm/{action}", historyEnabled, true, h.handleHistoryConfirmPost},
+
+		{http.MethodGet, "/history/{type}/{id}/edit", postActionsEnabled, false, h.handlePostActionEditGet},
+		{http.MethodHead, "/history/{type}/{id}/edit", postActionsEnabled, false, h.handlePostActionEditGet},
+		{http.MethodPost, "/history/{type}/{id}/edit", postActionsEnabled, false, h.handlePostActionEditPreview},
+		{http.MethodPost, "/history/{type}/{id}/edit/apply", postActionsEnabled, true, h.handlePostActionEditApply},
+		{http.MethodPost, "/history/{type}/{id}/poster", postActionsEnabled, true, h.handlePostActionPosterPost},
+		{http.MethodPost, "/history/{type}/{id}/nfo", postActionsEnabled, true, h.handlePostActionNFOSavePost},
+		{http.MethodPost, "/history/{type}/{id}/nfo/delete", postActionsEnabled, true, h.handlePostActionNFODeletePost},
 	}
 }
 
