@@ -192,6 +192,9 @@
         {{- if .ShowHistoryNav}}
         <a class="button is-light" href="{{.HistoryURL}}">История</a>
         {{- end}}
+        {{- if .ShowOrphansNav}}
+        <a class="button is-light" href="{{.OrphansURL}}">Потеряшки</a>
+        {{- end}}
       </nav>
     </div>
   </div>

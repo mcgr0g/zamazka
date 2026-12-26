@@ -48,7 +48,9 @@ type historyListViewData struct {
 	OverviewURL      string
 	DownloadsURL     string
 	HistoryURL       string
+	OrphansURL       string
 	ShowDownloadsNav bool
+	ShowOrphansNav   bool
 	NavCols          int
 	ContentTypeLabel string
 	IsAnime          bool
@@ -344,14 +346,19 @@ func (h *appHandler) handleHistoryConfirmPost(w http.ResponseWriter, r *http.Req
 func (h *appHandler) baseHistoryListViewData(active domain.DownloadCategory) historyListViewData {
 	navCols := 2
 	if h.downloads != nil {
-		navCols = 3
+		navCols++
+	}
+	if h.orphansService != nil {
+		navCols++
 	}
 	return historyListViewData{
 		StylesheetURL:    h.prefix + staticBulmaSuffix,
 		OverviewURL:      h.prefix + "/",
 		DownloadsURL:     h.prefix + "/downloads",
 		HistoryURL:       h.prefix + "/history",
+		OrphansURL:       h.prefix + "/orphans",
 		ShowDownloadsNav: h.downloads != nil,
+		ShowOrphansNav:   h.orphansService != nil,
 		NavCols:          navCols,
 		ContentTypeLabel: historyContentTypeLabel(active),
 		Tabs: []contentTypeTab{

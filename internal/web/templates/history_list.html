@@ -158,6 +158,9 @@
         <a class="button is-light" href="{{.DownloadsURL}}">Загрузки</a>
         {{- end}}
         <a class="button is-link" href="{{.HistoryURL}}" aria-current="page">История</a>
+        {{- if .ShowOrphansNav}}
+        <a class="button is-light" href="{{.OrphansURL}}">Потеряшки</a>
+        {{- end}}
       </nav>
     </div>
   </div>

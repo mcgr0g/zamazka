@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Потеряшки — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .app-shell-orphans { padding-bottom: 6.5rem; }
+    .app-bottom-dock {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 30;
+      background: var(--bulma-scheme-main);
+      border-top: 1px solid var(--bulma-border);
+      padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom));
+    }
+    .app-bottom-nav {
+      display: grid;
+      grid-template-columns: repeat({{.NavCols}}, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+    .app-bottom-nav a {
+      text-align: center;
+      font-weight: 600;
+    }
+    .break-value { overflow-wrap: anywhere; }
+    .orphan-scan-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .orphan-card-remux {
+      border-left: 4px solid var(--bulma-info);
+    }
+    .orphan-file-list {
+      margin: 0.4rem 0 0;
+      padding-left: 1.25rem;
+    }
+    .orphan-file-list li {
+      margin-bottom: 0.25rem;
+    }
+    .orphan-path-box {
+      background: var(--bulma-scheme-main-bis);
+      border: 1px solid var(--bulma-border);
+      border-radius: 6px;
+      padding: 0.6rem 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="section app-shell-orphans">
+    <div class="container is-max-tablet">
+      <header class="mb-5">
+        <h1 class="title is-3">Потеряшки</h1>
+        <p class="subtitle is-6 has-text-grey">Есть в истории, отсутствуют в qBittorrent</p>
+      </header>
+
+      <section class="box mb-4" aria-labelledby="orphan-scan-heading">
+        <div class="orphan-scan-row mb-2">
+          <h2 id="orphan-scan-heading" class="title is-6 mb-0">Проверка загрузок</h2>
+          <span class="tag {{.ScanBadgeClass}}">{{.ScanBadgeLabel}}</span>
+        </div>
+        <div class="orphan-scan-row mb-2">
+          <p class="is-size-7 has-text-grey mb-0">{{.ScanStatusText}}</p>
+          <form method="post" action="{{.ScanActionURL}}">
+            <button type="submit" class="button is-primary is-small">Проверить сейчас</button>
+          </form>
+        </div>
+        <p class="is-size-7 has-text-grey mb-0">Автоматически ничего не удаляется: потеряшки остаются в списке, пока вы не очистите их вручную.</p>
+      </section>
+
+      {{- if .ShowScheduleOffBanner}}
+      <section class="notification is-warning is-light mb-4" role="status">
+        <p class="has-text-weight-semibold mb-1">Проверка по расписанию отключена</p>
+        <p class="is-size-7 mb-0">В конфигурации задан интервал <code>orphan_scan_min = 0</code>. Список потеряшек обновляется только по кнопке «Проверить сейчас».</p>
+      </section>
+      {{- end}}
+
+      {{- if .HasScanResult}}
+      <section class="notification is-success is-light mb-4" role="status">
+        <p class="has-text-weight-semibold mb-1">Проверка завершена</p>
+        <p class="is-size-7 mb-0">Проверено завершённых записей: {{.ScanCheckedCount}}. Новых потеряшек: {{.ScanMarkedCount}}. Автоматически восстановлено: {{.ScanRestoredCount}}.</p>
+      </section>
+      {{- end}}
+
+      {{- if .ScanErrorMessage}}
+      <section class="notification is-danger is-light mb-4" role="alert">
+        <p class="has-text-weight-semibold mb-1">Не удалось проверить загрузки в qBittorrent</p>
+        <p class="is-size-7 mb-0">{{.ScanErrorMessage}}</p>
+      </section>
+      {{- end}}
+
+      {{- if .ListErrorMessage}}
+      <section class="notification is-danger is-light mb-4" role="alert">
+        <p>{{.ListErrorMessage}}</p>
+      </section>
+      {{- else if not .Items}}
+      <section class="box has-text-centered py-6">
+        <p class="title is-5 has-text-grey">Потеряшек нет</p>
+        <p class="is-size-7 has-text-grey">Все завершённые обогащения подтверждены в qBittorrent либо уже очищены.</p>
+      </section>
+      {{- else}}
+      <section aria-label="Список потеряшек">
+        {{- range .Items}}
+        <article class="box mb-4{{if .IsRemuxWithContent}} orphan-card-remux{{end}}">
+          <div class="orphan-scan-row mb-2">
+            <div>
+              <h2 class="title is-5 mb-1 break-value">{{.Title}}</h2>
+              {{- if .Subtitle}}
+              <p class="is-size-7 has-text-grey mb-0">{{.Subtitle}}</p>
+              {{- end}}
+            </div>
+            <div class="tags mb-0">
+              <span class="tag is-light">{{.ContentTypeLabel}}</span>
+              {{- if .IsRemuxWithContent}}
+              <span class="tag is-info is-light">Переупаковка · контент на диске</span>
+              {{- end}}
+            </div>
+          </div>
+
+          {{- if .IsHistoryOnly}}
+          <p class="is-size-7 has-text-grey mb-2">Файлов приложения на диске нет — осталась только запись в истории.</p>
+          {{- else if .PresentFiles}}
+          <p class="is-size-7 has-text-grey mb-1">
+            {{- if .IsRemuxWithContent}}Готовые файлы на диске ({{len .PresentFiles}}):{{else}}Остаточные файлы приложения на диске ({{len .PresentFiles}}):{{end}}
+          </p>
+          <ul class="orphan-file-list is-size-7 mb-3">
+            {{- range .PresentFiles}}
+            <li><code class="break-value">{{.DisplayPath}}</code> <span class="has-text-grey">({{.KindLabel}})</span></li>
+            {{- end}}
+          </ul>
+          {{- end}}
+
+          {{- if .BaseDir}}
+          <div class="orphan-path-box mb-3">
+            <p class="is-size-7 has-text-grey mb-1">{{.BaseDirLabel}}</p>
+            <code class="is-size-7 break-value">{{.BaseDir}}</code>
+          </div>
+          {{- end}}
+
+          {{- if .InspectionWarning}}
+          <div class="notification is-warning is-light py-2 px-3 mb-3" role="status">
+            <p class="is-size-7 break-value mb-0"><strong>Предупреждение проверки файлов:</strong> {{.InspectionWarning}}</p>
+          </div>
+          {{- end}}
+
+          <div>
+            <a class="button {{.ActionButtonClass}} is-small" href="{{.ConfirmURL}}">{{.ActionLabel}}</a>
+          </div>
+        </article>
+        {{- end}}
+      </section>
+      {{- end}}
+    </div>
+  </main>
+
+  <div class="app-bottom-dock">
+    <div class="container is-max-tablet">
+      <nav class="app-bottom-nav" aria-label="Основная навигация">
+        <a class="button is-light" href="{{.OverviewURL}}">Обзор</a>
+        {{- if .ShowDownloadsNav}}
+        <a class="button is-light" href="{{.DownloadsURL}}">Загрузки</a>
+        {{- end}}
+        {{- if .ShowHistoryNav}}
+        <a class="button is-light" href="{{.HistoryURL}}">История</a>
+        {{- end}}
+        <a class="button is-link" href="{{.OrphansURL}}" aria-current="page">Потеряшки</a>
+      </nav>
+    </div>
+  </div>
+</body>
+</html>

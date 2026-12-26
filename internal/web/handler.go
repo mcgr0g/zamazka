@@ -97,6 +97,15 @@ type PostActionsService interface {
 	DeleteNFO(ctx context.Context, req *domain.PostActionNFORequest) (*domain.PostActionNFOOutcome, error)
 }
 
+// OrphansService — минимальный потребительский интерфейс прикладного сервиса ревизии потеряшек.
+type OrphansService interface {
+	Scan(ctx context.Context) (domain.OrphanScanSummary, error)
+	ScanStatus() domain.OrphanScanStatus
+	ListOrphans(ctx context.Context) ([]domain.OrphanItem, error)
+	Confirmation(ctx context.Context, key domain.HistoryKey) (domain.OrphanItem, error)
+	Execute(ctx context.Context, cmd domain.OrphanCleanupCommand) (domain.OrphanCleanupOutcome, error)
+}
+
 // CategoryPathsReader читает фактические пути сохранения категорий qBittorrent для диагностики на экране «Обзор».
 type CategoryPathsReader interface {
 	GetCategorySavePaths(ctx context.Context) (map[string]string, error)
@@ -115,6 +124,7 @@ type Dependencies struct {
 	ApplyProcessing    ApplyProcessingService
 	History            HistoryService
 	PostActions        PostActionsService
+	OrphansService     OrphansService
 	AnalysisHandler    AnalysisHandler
 	MovieApplyHandler  MovieApplyHandler
 	SeriesApplyHandler SeriesApplyHandler
@@ -138,6 +148,7 @@ type pageTemplates struct {
 	historyConfirm     *template.Template
 	postActionEdit     *template.Template
 	postActionResult   *template.Template
+	orphansList        *template.Template
 }
 
 type appHandler struct {
@@ -153,6 +164,7 @@ type appHandler struct {
 	applyProcessing    ApplyProcessingService
 	history            HistoryService
 	postActions        PostActionsService
+	orphansService     OrphansService
 	analysisHandler    AnalysisHandler
 	movieApplyHandler  MovieApplyHandler
 	seriesApplyHandler SeriesApplyHandler
@@ -175,78 +187,36 @@ func NewHandler(basePath string, deps Dependencies) (http.Handler, error) {
 }
 
 func loadPageTemplates() (*pageTemplates, error) {
-	welcomeTmpl, err := template.New("welcome.html").Parse(welcomeTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse welcome template: %w", err)
+	pages := &pageTemplates{}
+	defs := []struct {
+		name string
+		src  string
+		dst  **template.Template
+	}{
+		{"welcome.html", welcomeTemplateSource, &pages.welcome},
+		{"downloads.html", downloadsTemplateSource, &pages.downloads},
+		{"download_delete.html", downloadDeleteTemplateSource, &pages.downloadDelete},
+		{"handoff_unavailable.html", handoffUnavailableTemplateSource, &pages.handoffUnavailable},
+		{"movie_analysis.html", movieAnalysisTemplateSource, &pages.movieAnalysis},
+		{"series_analysis.html", seriesAnalysisTemplateSource, &pages.seriesAnalysis},
+		{"anime_analysis.html", animeAnalysisTemplateSource, &pages.animeAnalysis},
+		{"anime_result.html", animeResultTemplateSource, &pages.animeResult},
+		{"apply_result.html", applyResultTemplateSource, &pages.applyResult},
+		{"history_list.html", historyListTemplateSource, &pages.historyList},
+		{"history_detail.html", historyDetailTemplateSource, &pages.historyDetail},
+		{"history_confirm.html", historyConfirmTemplateSource, &pages.historyConfirm},
+		{"post_action_edit.html", postActionEditTemplateSource, &pages.postActionEdit},
+		{"post_action_result.html", postActionResultTemplateSource, &pages.postActionResult},
+		{"orphans_list.html", orphansListTemplateSource, &pages.orphansList},
 	}
-	dlTmpl, err := template.New("downloads.html").Parse(downloadsTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse downloads template: %w", err)
+	for _, def := range defs {
+		tmpl, err := template.New(def.name).Parse(def.src)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s template: %w", strings.TrimSuffix(def.name, ".html"), err)
+		}
+		*def.dst = tmpl
 	}
-	delTmpl, err := template.New("download_delete.html").Parse(downloadDeleteTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse download_delete template: %w", err)
-	}
-	handoffTmpl, err := template.New("handoff_unavailable.html").Parse(handoffUnavailableTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse handoff_unavailable template: %w", err)
-	}
-	movieTmpl, err := template.New("movie_analysis.html").Parse(movieAnalysisTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse movie_analysis template: %w", err)
-	}
-	seriesTmpl, err := template.New("series_analysis.html").Parse(seriesAnalysisTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse series_analysis template: %w", err)
-	}
-	animeTmpl, err := template.New("anime_analysis.html").Parse(animeAnalysisTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse anime_analysis template: %w", err)
-	}
-	animeResultTmpl, err := template.New("anime_result.html").Parse(animeResultTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse anime_result template: %w", err)
-	}
-	applyResultTmpl, err := template.New("apply_result.html").Parse(applyResultTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse apply_result template: %w", err)
-	}
-	historyListTmpl, err := template.New("history_list.html").Parse(historyListTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse history_list template: %w", err)
-	}
-	historyDetailTmpl, err := template.New("history_detail.html").Parse(historyDetailTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse history_detail template: %w", err)
-	}
-	historyConfirmTmpl, err := template.New("history_confirm.html").Parse(historyConfirmTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse history_confirm template: %w", err)
-	}
-	postActionEditTmpl, err := template.New("post_action_edit.html").Parse(postActionEditTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse post_action_edit template: %w", err)
-	}
-	postActionResultTmpl, err := template.New("post_action_result.html").Parse(postActionResultTemplateSource)
-	if err != nil {
-		return nil, fmt.Errorf("parse post_action_result template: %w", err)
-	}
-	return &pageTemplates{
-		welcome:            welcomeTmpl,
-		downloads:          dlTmpl,
-		downloadDelete:     delTmpl,
-		handoffUnavailable: handoffTmpl,
-		movieAnalysis:      movieTmpl,
-		seriesAnalysis:     seriesTmpl,
-		animeAnalysis:      animeTmpl,
-		animeResult:        animeResultTmpl,
-		applyResult:        applyResultTmpl,
-		historyList:        historyListTmpl,
-		historyDetail:      historyDetailTmpl,
-		historyConfirm:     historyConfirmTmpl,
-		postActionEdit:     postActionEditTmpl,
-		postActionResult:   postActionResultTmpl,
-	}, nil
+	return pages, nil
 }
 
 func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http.Handler, error) {
@@ -278,6 +248,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		applyProcessing:    deps.ApplyProcessing,
 		history:            deps.History,
 		postActions:        deps.PostActions,
+		orphansService:     deps.OrphansService,
 		analysisHandler:    deps.AnalysisHandler,
 		movieApplyHandler:  deps.MovieApplyHandler,
 		seriesApplyHandler: deps.SeriesApplyHandler,
@@ -314,6 +285,7 @@ func (h *appHandler) scenarioRoutes() []scenarioRoute {
 	analysisEnabled := h.hasAnalysisRoutes()
 	historyEnabled := h.history != nil
 	postActionsEnabled := h.postActions != nil
+	orphansEnabled := h.orphansService != nil
 
 	return []scenarioRoute{
 		{http.MethodGet, "/downloads", downloadsEnabled, false, h.handleDownloadsList},
@@ -350,6 +322,10 @@ func (h *appHandler) scenarioRoutes() []scenarioRoute {
 		{http.MethodPost, "/history/{type}/{id}/poster", postActionsEnabled, true, h.handlePostActionPosterPost},
 		{http.MethodPost, "/history/{type}/{id}/nfo", postActionsEnabled, true, h.handlePostActionNFOSavePost},
 		{http.MethodPost, "/history/{type}/{id}/nfo/delete", postActionsEnabled, true, h.handlePostActionNFODeletePost},
+
+		{http.MethodGet, "/orphans", orphansEnabled, false, h.handleOrphansList},
+		{http.MethodHead, "/orphans", orphansEnabled, false, h.handleOrphansList},
+		{http.MethodPost, "/orphans/scan", orphansEnabled, true, h.handleOrphansScan},
 	}
 }
 
@@ -436,16 +412,20 @@ func (h *appHandler) loadWelcomeCategoryPaths(r *http.Request) (map[string]strin
 }
 
 func (h *appHandler) handleOverview(w http.ResponseWriter, r *http.Request) {
-	showNav := !h.overviewOnly && (h.downloads != nil || h.history != nil)
+	showNav := !h.overviewOnly && (h.downloads != nil || h.history != nil || h.orphansService != nil)
 	paths, pathsOK := h.loadWelcomeCategoryPaths(r)
 	data := buildWelcomeViewDataWithPaths(h.prefix, &h.overview, showNav, paths, pathsOK, h.categoryPaths != nil)
 	data.ShowDownloadsNav = !h.overviewOnly && h.downloads != nil
 	data.ShowHistoryNav = !h.overviewOnly && h.history != nil
+	data.ShowOrphansNav = !h.overviewOnly && h.orphansService != nil
 	data.NavCols = 1
 	if data.ShowDownloadsNav {
 		data.NavCols++
 	}
 	if data.ShowHistoryNav {
+		data.NavCols++
+	}
+	if data.ShowOrphansNav {
 		data.NavCols++
 	}
 	h.renderTemplate(w, r, http.StatusOK, h.pages.welcome, data, "welcome")

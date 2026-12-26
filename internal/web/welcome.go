@@ -37,10 +37,12 @@ type welcomeViewData struct {
 	ShowNavigation            bool
 	ShowDownloadsNav          bool
 	ShowHistoryNav            bool
+	ShowOrphansNav            bool
 	NavCols                   int
 	OverviewURL               string
 	DownloadsURL              string
 	HistoryURL                string
+	OrphansURL                string
 	Version                   string
 	QBittorrentAddress        string
 	TLSIgnoreLabel            string
@@ -89,6 +91,7 @@ func buildWelcomeViewDataWithPaths(
 		OverviewURL:             prefix + "/",
 		DownloadsURL:            prefix + "/downloads",
 		HistoryURL:              prefix + "/history",
+		OrphansURL:              prefix + "/orphans",
 		Version:                 nonEmptyOr(info.Version, emptyValueLabel),
 		QBittorrentAddress:      nonEmptyOr(info.QBittorrentAddress, environment.UnavailableAddressText),
 		TLSIgnoreLabel:          "Нет",

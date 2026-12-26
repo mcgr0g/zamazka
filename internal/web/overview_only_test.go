@@ -184,6 +184,40 @@ func (p *panicPostActionsService) DeleteNFO(context.Context, *domain.PostActionN
 	return nil, nil
 }
 
+type panicOrphansService struct {
+	t *testing.T
+}
+
+func (p *panicOrphansService) Scan(context.Context) (domain.OrphanScanSummary, error) {
+	p.t.Helper()
+	p.t.Fatal("orphans.Scan must not be called in overview-only mode")
+	return domain.OrphanScanSummary{}, nil
+}
+
+func (p *panicOrphansService) ScanStatus() domain.OrphanScanStatus {
+	p.t.Helper()
+	p.t.Fatal("orphans.ScanStatus must not be called in overview-only mode")
+	return domain.OrphanScanStatus{}
+}
+
+func (p *panicOrphansService) ListOrphans(context.Context) ([]domain.OrphanItem, error) {
+	p.t.Helper()
+	p.t.Fatal("orphans.ListOrphans must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicOrphansService) Confirmation(context.Context, domain.HistoryKey) (domain.OrphanItem, error) {
+	p.t.Helper()
+	p.t.Fatal("orphans.Confirmation must not be called in overview-only mode")
+	return domain.OrphanItem{}, nil
+}
+
+func (p *panicOrphansService) Execute(context.Context, domain.OrphanCleanupCommand) (domain.OrphanCleanupOutcome, error) {
+	p.t.Helper()
+	p.t.Fatal("orphans.Execute must not be called in overview-only mode")
+	return domain.OrphanCleanupOutcome{}, nil
+}
+
 func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutCallingServices(t *testing.T) {
 	guard := &panicOnCallServices{t: t}
 	histGuard := &panicHistoryService{t: t}
@@ -349,6 +383,7 @@ func TestOverviewOnlyRouteParity(t *testing.T) {
 	guard := &panicOnCallServices{t: t}
 	histGuard := &panicHistoryService{t: t}
 	postGuard := &panicPostActionsService{t: t}
+	orphansGuard := &panicOrphansService{t: t}
 	info := sampleWelcomeInfo()
 
 	fullHandler, err := NewHandler("/zamazka", Dependencies{
@@ -361,6 +396,7 @@ func TestOverviewOnlyRouteParity(t *testing.T) {
 		ApplyProcessing:   guard,
 		History:           histGuard,
 		PostActions:       postGuard,
+		OrphansService:    orphansGuard,
 		AnalysisHandler:   func(http.ResponseWriter, *http.Request, domain.DownloadSelection) {},
 		AnimeRetryHandler: func(http.ResponseWriter, *http.Request, string) {},
 	})
