@@ -88,6 +88,7 @@ CREATE TABLE anime (
 );
 
 CREATE INDEX idx_anime_hash ON anime(torrent_hash);
+CREATE INDEX IF NOT EXISTS idx_anime_orphaned ON anime(orphaned) WHERE orphaned = 1;
 CREATE INDEX idx_anime_orphaned_path ON anime(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог для переиспользования старой стратегии
 CREATE INDEX idx_anime_history_completed ON anime(strategy, completed_at DESC, id DESC)
     WHERE applied = 1 AND processing_status = 'completed' AND completed_at IS NOT NULL

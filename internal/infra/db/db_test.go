@@ -336,6 +336,19 @@ func prepareDeleteJournalSQLite(t *testing.T, dir string) string {
 	return path
 }
 
+func TestNewInitializesAnimeOrphanedPartialIndex(t *testing.T) {
+	store, err := New(t.TempDir(), slog.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	var indexSQL string
+	err = store.QueryRowContext(t.Context(),
+		"SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'anime' AND name = 'idx_anime_orphaned'",
+	).Scan(&indexSQL)
+	require.NoError(t, err)
+	require.Contains(t, indexSQL, "WHERE orphaned = 1")
+}
+
 func TestNewInitializesAnimeRemuxEpisodesTable(t *testing.T) {
 	store, err := New(t.TempDir(), slog.Default())
 	require.NoError(t, err)
