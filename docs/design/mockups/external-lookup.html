@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Внешний поиск названия — мокап Web UI</title>
+<!--
+  Автономный интерактивный HTML-мокап Web UI для спецификации external-lookup.
+  Визуальная система переиспользует orphan-handling.html и post-actions.html:
+  @layer fallback (светлая/тёмная тема), .stack (max-width: 420px), .phone, .appbar,
+  .card, .card-warn, .card-err, .card-accent, .card-info, .badge, .mono-block,
+  .btn, .bottom-nav, .demo-bar (сразу под вкладками экранов, выше рамки телефона).
+  Переключатели экранов и состояний реализованы минимальным inline JS только для демонстрации;
+  в реальном Web UI это серверные ссылки и HTML-формы (ADR-002).
+-->
+<style>
+  @layer fallback {
+    :root {
+      color-scheme: light dark;
+      --background: #f8fafc;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --card: #ffffff;
+      --card-foreground: #0f172a;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #1e293b;
+      --border: #cbd5e1;
+      --ring: #64748b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --accent: #16a34a;
+      --accent-surface: #f0fdf4;
+      --accent-foreground: #14532d;
+      --warning: #d97706;
+      --warning-surface: #fffbeb;
+      --warning-foreground: #78350f;
+      --destructive: #dc2626;
+      --destructive-surface: #fef2f2;
+      --destructive-foreground: #7f1d1d;
+      --info: #2563eb;
+      --info-surface: #eff6ff;
+      --info-foreground: #1e3a8a;
+      --success: #16a34a;
+      --code-background: #f1f5f9;
+      --radius: 10px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0f172a;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --card: #1e293b;
+        --card-foreground: #f1f5f9;
+        --secondary: #0f172a;
+        --secondary-foreground: #e2e8f0;
+        --border: #334155;
+        --ring: #94a3b8;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --accent: #22c55e;
+        --accent-surface: #052e16;
+        --accent-foreground: #bbf7d0;
+        --warning: #f59e0b;
+        --warning-surface: #451a03;
+        --warning-foreground: #fde68a;
+        --destructive: #ef4444;
+        --destructive-surface: #450a0a;
+        --destructive-foreground: #fecaca;
+        --info: #60a5fa;
+        --info-surface: #172554;
+        --info-foreground: #bfdbfe;
+        --success: #22c55e;
+        --code-background: #0b1120;
+      }
+    }
+    body {
+      background: var(--background);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; font-family: var(--font-sans); color: var(--foreground); font-size: 14px; line-height: 1.45; }
+  .stack { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 420px; margin: 0 auto; padding: 12px; }
+
+  /* ===== верхняя переключалка экранов и состояний ===== */
+  .switcher { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; padding: 6px; background: var(--secondary); border: 1px solid var(--border); border-radius: var(--radius); }
+  .sb-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--secondary-foreground); font: inherit; font-size: 11px; font-weight: 600; padding: 8px 4px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sb-btn.active { background: var(--card); color: var(--card-foreground); border-color: var(--border); }
+
+  .demo-bar { border: 1px dashed var(--border); border-radius: var(--radius); padding: 8px 10px; display: none; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--muted-foreground); background: var(--card); }
+  .demo-bar.on { display: flex; }
+  .demo-bar > span { width: 100%; font-weight: 600; }
+
+  /* ===== общие компоненты ===== */
+  .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-warn { background: var(--warning-surface); color: var(--warning-foreground); border-color: var(--warning); }
+  .card-err { background: var(--destructive-surface); color: var(--destructive-foreground); border-color: var(--destructive); }
+  .card-accent { background: var(--accent-surface); color: var(--accent-foreground); border-color: var(--accent); }
+  .card-info { background: var(--info-surface); color: var(--info-foreground); border-color: var(--info); }
+
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .section-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); margin: 0; }
+  .hint { font-size: 12px; color: var(--muted-foreground); }
+  .card-warn .hint, .card-err .hint, .card-accent .hint, .card-info .hint { color: inherit; opacity: 0.92; }
+
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); white-space: nowrap; }
+  .badge-ok { border-color: var(--success); color: var(--success); background: var(--accent-surface); }
+  .badge-warn { border-color: var(--warning); color: var(--warning-foreground); background: var(--warning-surface); }
+  .badge-err { border-color: var(--destructive); color: var(--destructive-foreground); background: var(--destructive-surface); }
+  .badge-info { border-color: var(--info); color: var(--info-foreground); background: var(--info-surface); }
+
+  .mono-block { font-family: var(--font-mono); font-size: 11px; background: var(--code-background); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; color: var(--foreground); }
+  .divider { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+
+  /* ===== формы ===== */
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px; }
+  .label { font-size: 12px; font-weight: 600; color: var(--foreground); }
+  .input, .select { width: 100%; padding: 8px 10px; border-radius: calc(var(--radius) - 2px); border: 1px solid var(--border); background: var(--background); color: var(--foreground); font: inherit; font-size: 13px; }
+  .input-mono { font-family: var(--font-mono); font-size: 12px; }
+
+  /* ===== кнопки ===== */
+  .actions { display: flex; flex-direction: column; gap: 8px; }
+  .btn { appearance: none; width: 100%; padding: 10px 14px; border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: center; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); }
+  .btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .btn-outline { background: transparent; color: var(--primary); border-color: var(--primary); }
+  .btn-sm { width: auto; padding: 6px 12px; font-size: 12px; }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  .chip-btn { appearance: none; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); font: inherit; font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: calc(var(--radius) - 2px); cursor: pointer; }
+  .chip-btn.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+
+  /* ===== блок внешнего поиска внизу формы ===== */
+  .lookup-box { background: var(--secondary); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .lookup-title { font-size: 12px; font-weight: 700; color: var(--foreground); margin: 0; }
+
+  /* ===== полноширинные радиокарточки (без обрезки длинных названий) ===== */
+  .radio-list { display: flex; flex-direction: column; gap: 8px; }
+  .radio-card { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; align-items: start; padding: 12px; border: 1.5px solid var(--border); border-radius: var(--radius); background: var(--card); cursor: pointer; }
+  .radio-card:has(input:checked) { border-color: var(--primary); background: var(--info-surface); }
+  .radio-card input[type="radio"] { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--primary); }
+  .radio-body { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .radio-title { font-size: 13px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; word-break: break-word; color: var(--foreground); }
+  .radio-meta { font-size: 11px; line-height: 1.35; color: var(--muted-foreground); overflow-wrap: anywhere; }
+
+  /* ===== таблица настроек обзора ===== */
+  .kv-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .kv-row:last-child { border-bottom: 0; padding-bottom: 0; }
+  .kv-key { font-weight: 600; color: var(--foreground); }
+  .kv-val { color: var(--muted-foreground); overflow-wrap: anywhere; }
+  code { font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+
+  /* ===== оболочка приложения на телефоне ===== */
+  .phone { border: 1px solid var(--border); border-radius: calc(var(--radius) + 8px); overflow: hidden; display: flex; flex-direction: column; background: var(--background); }
+  .scr { display: none; flex-direction: column; }
+  .scr.on { display: flex; }
+  .pn { display: none; flex-direction: column; gap: 10px; }
+  .pn.on { display: flex; }
+
+  .appbar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--card); }
+  .appbar .back { appearance: none; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); font: inherit; font-size: 13px; border-radius: calc(var(--radius) - 2px); padding: 4px 9px; cursor: pointer; white-space: nowrap; }
+  .appbar .ttl { flex: 1; min-width: 0; }
+  .appbar .ttl b { display: block; font-size: 14px; }
+  .appbar .ttl span { display: block; font-size: 11px; color: var(--muted-foreground); overflow-wrap: break-word; }
+  .scr-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+
+  .bottom-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); background: var(--card); padding: 6px; gap: 4px; }
+  .bn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 11px; font-weight: 600; padding: 8px 4px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; }
+  .bn.active { background: var(--primary); color: var(--primary-foreground); }
+
+  .empty-state { text-align: center; padding: 18px 10px; }
+  .empty-state b { display: block; font-size: 14px; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <div class="switcher" role="tablist" aria-label="Экраны внешнего поиска">
+    <button class="sb-btn active" data-sw="scr:an">1 Анализ</button>
+    <button class="sb-btn" data-sw="scr:el">2 Выбор</button>
+    <button class="sb-btn" data-sw="scr:ed">3 Правка</button>
+    <button class="sb-btn" data-sw="scr:ov">4 Обзор</button>
+  </div>
+
+  <!-- Переключатели состояний расположены сразу под вкладками экранов (выше рамки экрана) -->
+  <div class="demo-bar on" data-g="demo" data-id="an">
+    <span>Состояние внешнего поиска в «Анализе аниме»:</span>
+    <button class="chip-btn active" data-sw="an:ready">Настроен (готово)</button>
+    <button class="chip-btn" data-sw="an:off">Выключен</button>
+    <button class="chip-btn" data-sw="an:misconfig">Недонастроен</button>
+  </div>
+
+  <div class="demo-bar" data-g="demo" data-id="el">
+    <span>Состояние вложенного экрана «Внешний поиск»:</span>
+    <button class="chip-btn active" data-sw="el:results">Варианты (длинное аниме)</button>
+    <button class="chip-btn" data-sw="el:empty">Пустая выдача</button>
+    <button class="chip-btn" data-sw="el:error">Ограничение / сбой</button>
+    <button class="chip-btn" data-sw="el:misconfig">Недонастроен / выключен</button>
+  </div>
+
+  <div class="demo-bar" data-g="demo" data-id="ed">
+    <span>Состояние внешнего поиска в «Правке названия»:</span>
+    <button class="chip-btn active" data-sw="ed:ready">Настроен</button>
+    <button class="chip-btn" data-sw="ed:off">Выключен</button>
+  </div>
+
+  <div class="demo-bar" data-g="demo" data-id="ov">
+    <span>Состояние блока внешнего поиска в «Обзоре»:</span>
+    <button class="chip-btn active" data-sw="ov:ready">Настроен (до проверки)</button>
+    <button class="chip-btn" data-sw="ov:ok">Проверено: Доступен</button>
+    <button class="chip-btn" data-sw="ov:fail">Проверено: Недоступен</button>
+    <button class="chip-btn" data-sw="ov:misconfig">Недонастроен</button>
+    <button class="chip-btn" data-sw="ov:off">Выключен</button>
+  </div>
+
+  <div class="phone">
+
+    <!-- ================= 1. АНАЛИЗ АНИМЕ (НИЖНИЙ БЛОК ЗАПУСКА) ================= -->
+    <section class="scr on" data-g="scr" data-id="an">
+      <div class="appbar">
+        <button class="back" type="button">‹ Назад</button>
+        <div class="ttl">
+          <b>Анализ аниме</b>
+        </div>
+      </div>
+
+      <div class="scr-body">
+        <div class="card">
+          <p class="section-title">Уточнение сведений и паттерна</p>
+
+          <div class="mono-block">
+            <span class="hint">Пример пути файла из раздачи:</span>
+            <span>[ReleaseGroup] Tsuihou Sareta Cheat Fuyomajutsushi - 01 [1080p].mkv</span>
+          </div>
+
+          <div class="field">
+            <label class="label" for="an-pattern">Временный паттерн имён файлов</label>
+            <input id="an-pattern" class="input input-mono" type="text" value="[%*] %t - %e %*" />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label class="label" for="an-title">Название аниме</label>
+              <input id="an-title" class="input" type="text" value="Tsuihou Sareta Cheat Fuyomajutsushi" />
+            </div>
+            <div class="field">
+              <label class="label" for="an-season">Сезон</label>
+              <input id="an-season" class="input" type="text" value="1" />
+            </div>
+          </div>
+
+          <button class="btn btn-primary" type="button">Пересчитать</button>
+
+          <hr class="divider" />
+
+          <!-- Состояние: настроен -->
+          <div class="pn on" data-g="an" data-id="ready">
+            <div class="lookup-box">
+              <div class="row-between">
+                <p class="lookup-title">Внешний поиск названия</p>
+                <span class="badge badge-info">Настроен</span>
+              </div>
+              <div class="field">
+                <label class="label" for="an-source" style="font-size: 11px;">Источник поискового запроса</label>
+                <select id="an-source" class="select" style="font-size: 12px;">
+                  <option selected>Из поля «Название»</option>
+                  <option>Из имён основных видеофайлов</option>
+                  <option>Из имени корневой папки</option>
+                </select>
+              </div>
+              <button class="btn btn-outline" type="button" data-sw="scr:el">Найти во внешнем поиске</button>
+              <span class="hint" style="font-size: 11px;">Не применяет изменения автоматически — откроется экран выбора. Все правки формы сохранятся.</span>
+            </div>
+          </div>
+
+          <!-- Состояние: выключен -->
+          <div class="pn" data-g="an" data-id="off">
+            <div class="lookup-box">
+              <div class="row-between">
+                <p class="lookup-title">Внешний поиск названия</p>
+                <span class="badge">Выключен</span>
+              </div>
+              <span class="hint" style="font-size: 11px;">Внешний поиск отключён в конфигурации. Проверить статус можно на экране «Обзор».</span>
+            </div>
+          </div>
+
+          <!-- Состояние: недонастроен -->
+          <div class="pn" data-g="an" data-id="misconfig">
+            <div class="lookup-box" style="border-color: var(--warning); background: var(--warning-surface);">
+              <div class="row-between">
+                <p class="lookup-title" style="color: var(--warning-foreground);">Внешний поиск названия</p>
+                <span class="badge badge-warn">Недонастроен</span>
+              </div>
+              <span class="hint" style="font-size: 11px; color: var(--warning-foreground);">Не указан адрес сервиса внешнего поиска. Локальный анализ и обогащение работают как обычно.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 2. ВНЕШНИЙ ПОИСК (ВЛОЖЕННЫЙ ЭКРАН ВЫБОРА) ================= -->
+    <section class="scr" data-g="scr" data-id="el">
+      <div class="appbar">
+        <button class="back" type="button" data-sw="scr:an">‹ Назад</button>
+        <div class="ttl">
+          <b>Внешний поиск</b>
+          <span>выбор названия · аниме</span>
+        </div>
+      </div>
+
+      <div class="scr-body">
+        <!-- Повтор поиска со сменой источника -->
+        <div class="card">
+          <div class="mono-block">
+            <span class="hint">Искали по (из поля «Название»):</span>
+            <span>Tsuihou Sareta Cheat Fuyomajutsushi аниме</span>
+          </div>
+          <div class="field">
+            <label class="label" for="el-source" style="font-size: 11px;">Сменить источник запроса</label>
+            <select id="el-source" class="select" style="font-size: 12px;">
+              <option selected>Из поля «Название»</option>
+              <option>Из имён основных видеофайлов</option>
+              <option>Из имени корневой папки</option>
+            </select>
+          </div>
+          <button class="btn" type="button">Искать снова</button>
+        </div>
+
+        <!-- Варианты с длинным названием аниме без обрезки -->
+        <div class="pn on" data-g="el" data-id="results">
+          <p class="section-title">Найденные варианты (3)</p>
+          <span class="hint" style="font-size: 11px;">Отметьте подходящий вариант и нажмите «Подставить выбранное» внизу.</span>
+
+          <div class="radio-list" role="radiogroup" aria-label="Варианты названия">
+            <label class="radio-card">
+              <input type="radio" name="picked_title" checked />
+              <div class="radio-body">
+                <span class="radio-title">Изгнанный читер-чародей наслаждается беззаботной второй жизнью: Я могу накладывать «очки усиления» не только на оружие, но и на что угодно, в любой момент отменяя эффект по собственной воле, а с теми, кто остался, всё нормально?</span>
+                <span class="radio-meta">shikimori.one · ТВ-сериал, 2026 — история об изгнанном маге поддержки Рэйне и очках усиления.</span>
+              </div>
+            </label>
+
+            <label class="radio-card">
+              <input type="radio" name="picked_title" />
+              <div class="radio-body">
+                <span class="radio-title">Tsuihou Sareta Cheat Fuyo Majutsushi wa Kimama na Second Life wo Ouka suru.</span>
+                <span class="radio-meta">myanimelist.net · Аниме, адаптация ранобэ. Оригинальное транслитерированное название.</span>
+              </div>
+            </label>
+
+            <label class="radio-card">
+              <input type="radio" name="picked_title" />
+              <div class="radio-body">
+                <span class="radio-title">The Exiled Heavy Knight Knows How to Game the System</span>
+                <span class="radio-meta">world-art.ru · Похожее название, проверьте соответствие релизу.</span>
+              </div>
+            </label>
+          </div>
+
+          <div class="card" style="padding: 12px;">
+            <div class="actions">
+              <button class="btn btn-primary" type="button" data-sw="scr:an">Подставить выбранное</button>
+              <button class="btn" type="button" data-sw="scr:an">Оставить прежнее</button>
+            </div>
+            <span class="hint" style="font-size: 11px;">Выбранный вариант подставится только в поле «Название» без немедленного переименования и записи в историю.</span>
+          </div>
+        </div>
+
+        <!-- Пустая выдача -->
+        <div class="pn" data-g="el" data-id="empty">
+          <div class="card empty-state" role="status">
+            <b>Подходящих вариантов не найдено</b>
+            <div class="hint">Попробуйте сменить источник запроса выше и нажать «Искать снова». Прежнее название и правки формы сохранены.</div>
+          </div>
+          <button class="btn" type="button" data-sw="scr:an">Вернуться без изменений</button>
+        </div>
+
+        <!-- Ограничение / bot challenge / сбой -->
+        <div class="pn" data-g="el" data-id="error">
+          <div class="card card-err" role="alert">
+            <b>Не удалось получить подсказку</b>
+            <div class="hint">Внешний сервис вернул проверку защиты от автоматических запросов (ограничение доступа). Попробуйте повторить позже или сменить движок в настройках.</div>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" type="button">Повторить</button>
+            <button class="btn" type="button" data-sw="scr:an">Вернуться без изменений</button>
+          </div>
+        </div>
+
+        <!-- Недонастроен / выключен -->
+        <div class="pn" data-g="el" data-id="misconfig">
+          <div class="card card-warn" role="status">
+            <b>Внешний поиск недонастроен</b>
+            <div class="hint">Не указан адрес сервиса внешнего поиска. Сетевой запрос не выполнялся; прежнее название и правки формы сохранены.</div>
+          </div>
+          <button class="btn" type="button" data-sw="scr:an">Вернуться без изменений</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 3. ПРАВКА НАЗВАНИЯ (POST-ACTIONS) ================= -->
+    <section class="scr" data-g="scr" data-id="ed">
+      <div class="appbar">
+        <button class="back" type="button">‹ Карточка</button>
+        <div class="ttl">
+          <b>Правка названия</b>
+          <span>Frieren · S01</span>
+        </div>
+      </div>
+
+      <div class="scr-body">
+        <div class="card">
+          <div class="mono-block">
+            <span class="hint">Исходные имена (не меняются):</span>
+            <span>[Subs] Sousou no Frieren - 01 [1080p].mkv</span>
+            <span>[Subs] Sousou no Frieren - 02 [1080p].mkv</span>
+          </div>
+
+          <div class="field">
+            <label class="label" for="ed-title">Название</label>
+            <input id="ed-title" class="input" type="text" value="Sousou no Frieren" />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label class="label" for="ed-pattern">Паттерн</label>
+              <input id="ed-pattern" class="input input-mono" type="text" value="[%*] %t - %e %*" />
+            </div>
+            <div class="field">
+              <label class="label" for="ed-season">Сезон</label>
+              <input id="ed-season" class="input" type="text" value="01" />
+            </div>
+          </div>
+
+          <button class="btn btn-primary" type="button">Пересчитать предпросмотр</button>
+
+          <hr class="divider" />
+
+          <div class="pn on" data-g="ed" data-id="ready">
+            <div class="lookup-box">
+              <div class="row-between">
+                <p class="lookup-title">Внешний поиск названия</p>
+                <span class="badge badge-info">Настроен</span>
+              </div>
+              <div class="field">
+                <label class="label" for="ed-source" style="font-size: 11px;">Источник поискового запроса</label>
+                <select id="ed-source" class="select" style="font-size: 12px;">
+                  <option selected>Из поля «Название»</option>
+                  <option>Из исходных имён видеофайлов истории</option>
+                  <option>Из имени корневой папки</option>
+                </select>
+              </div>
+              <button class="btn btn-outline" type="button" data-sw="scr:el">Найти во внешнем поиске</button>
+              <span class="hint" style="font-size: 11px;">Для источника «из имён файлов» используются неизменные исходные имена видеофайлов из истории.</span>
+            </div>
+          </div>
+
+          <div class="pn" data-g="ed" data-id="off">
+            <div class="lookup-box">
+              <div class="row-between">
+                <p class="lookup-title">Внешний поиск названия</p>
+                <span class="badge">Выключен</span>
+              </div>
+              <span class="hint" style="font-size: 11px;">Внешний поиск отключён в конфигурации.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 4. ОБЗОР (СТАТУС И ПРОВЕРКА ДОСТУПНОСТИ) ================= -->
+    <section class="scr" data-g="scr" data-id="ov">
+      <div class="appbar">
+        <div class="ttl">
+          <b>Обзор</b>
+          <span>состояние и настройки (только чтение)</span>
+        </div>
+      </div>
+
+      <div class="scr-body">
+        <div class="card">
+          <p class="section-title">Дополнительные настройки</p>
+
+          <div class="kv-row">
+            <span class="kv-key">Стратегия перезагрузки</span>
+            <span class="kv-val"><code>ручной выбор (manual)</code></span>
+          </div>
+
+          <div class="kv-row">
+            <span class="kv-key">Внешний поиск названия</span>
+
+            <!-- Настроен (до проверки) -->
+            <div class="pn on" data-g="ov" data-id="ready">
+              <div class="row-between">
+                <span class="badge badge-info">Настроен</span>
+                <button class="btn btn-outline btn-sm" type="button" data-sw="ov:ok">Проверить</button>
+              </div>
+              <div class="kv-val">Провайдер: <code>openserp</code></div>
+              <div class="kv-val">Адрес: <code>http://127.0.0.1:7000</code></div>
+              <div class="kv-val">Язык: <code>ru</code></div>
+              <span class="hint" style="font-size: 11px;">Автоматическая проверка при открытии «Обзора» не выполняется.</span>
+            </div>
+
+            <!-- Проверено: доступен -->
+            <div class="pn" data-g="ov" data-id="ok">
+              <div class="row-between">
+                <span class="badge badge-info">Настроен</span>
+                <button class="btn btn-outline btn-sm" type="button">Проверить</button>
+              </div>
+              <div class="kv-val">Провайдер: <code>openserp</code></div>
+              <div class="kv-val">Адрес: <code>http://127.0.0.1:7000</code></div>
+              <div class="kv-val">Язык: <code>ru</code></div>
+              <div class="card card-accent" style="padding: 10px; gap: 4px;" role="status">
+                <b style="font-size: 12px;">Доступен</b>
+                <span class="hint" style="font-size: 11px;">Сервис ответил без поисковых запросов. Готовые движки: google, duck.</span>
+              </div>
+            </div>
+
+            <!-- Проверено: недоступен -->
+            <div class="pn" data-g="ov" data-id="fail">
+              <div class="row-between">
+                <span class="badge badge-info">Настроен</span>
+                <button class="btn btn-outline btn-sm" type="button">Проверить</button>
+              </div>
+              <div class="kv-val">Провайдер: <code>openserp</code></div>
+              <div class="kv-val">Адрес: <code>http://127.0.0.1:7000</code></div>
+              <div class="kv-val">Язык: <code>ru</code></div>
+              <div class="card card-err" style="padding: 10px; gap: 4px;" role="alert">
+                <b style="font-size: 12px;">Недоступен</b>
+                <span class="hint" style="font-size: 11px;">Не удалось подключиться к сервису внешнего поиска. Локальная работа zamazka не затронута.</span>
+              </div>
+            </div>
+
+            <!-- Недонастроен -->
+            <div class="pn" data-g="ov" data-id="misconfig">
+              <div><span class="badge badge-warn">Недонастроен</span></div>
+              <div class="card card-warn" style="padding: 10px; gap: 4px;" role="status">
+                <b style="font-size: 12px;">Требуется завершить настройку</b>
+                <span class="hint" style="font-size: 11px;">Не указан адрес сервиса внешнего поиска (<code>external_lookup.endpoint</code> / <code>EXT_LOOKUP_ENDPOINT</code>). Запуск zamazka не заблокирован.</span>
+              </div>
+            </div>
+
+            <!-- Выключен -->
+            <div class="pn" data-g="ov" data-id="off">
+              <div><span class="badge">Выключен</span></div>
+              <span class="hint" style="font-size: 11px;">Включение и настройка выполняются через конфигурацию или переменные <code>EXT_LOOKUP_*</code>.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="bottom-nav" aria-label="Основная навигация">
+        <button class="bn active" type="button">Обзор</button>
+        <button class="bn" type="button">Загрузки</button>
+        <button class="bn" type="button">История</button>
+        <button class="bn" type="button">Потеряшки</button>
+      </nav>
+    </section>
+
+  </div>
+</div>
+
+<script>
+(function () {
+  function activate(group, id) {
+    document.querySelectorAll('[data-g="' + group + '"]').forEach(function (el) {
+      el.classList.toggle('on', el.getAttribute('data-id') === id);
+    });
+    if (group === 'scr') {
+      document.querySelectorAll('.switcher .sb-btn').forEach(function (btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-sw') === 'scr:' + id);
+      });
+      document.querySelectorAll('[data-g="demo"]').forEach(function (bar) {
+        bar.classList.toggle('on', bar.getAttribute('data-id') === id);
+      });
+    } else {
+      document.querySelectorAll('.demo-bar [data-sw^="' + group + ':"]').forEach(function (btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-sw') === group + ':' + id);
+      });
+    }
+  }
+
+  document.addEventListener('click', function (ev) {
+    var target = ev.target.closest('[data-sw]');
+    if (!target) return;
+    var parts = target.getAttribute('data-sw').split(':');
+    if (parts.length !== 2) return;
+    activate(parts[0], parts[1]);
+  });
+})();
+</script>
+</body>
+</html>
