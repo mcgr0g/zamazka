@@ -145,7 +145,7 @@ func TestSearchV2EnvelopePathFeaturesAdsAndBasePath(t *testing.T) {
 		_, _ = w.Write([]byte(`{
 			"serp_features": [
 				{"type": "people_also_ask", "title": "Ignored"},
-				{"type": "knowledge_panel", "title": "Дюна: Часть вторая", "description": "Научно-фантастический фильм 2024 года", "url": "https://www.imdb.com/title/tt15239678/"}
+				{"type": "knowledge_panel", "title": "Дюна: Часть вторая", "text": "Научно-фантастический фильм 2024 года", "description": "Запасное описание", "url": "https://www.imdb.com/title/tt15239678/"}
 			],
 			"results": [
 				{"rank": 1, "title": "Реклама", "type": "ad", "url": "https://ads.example.com"},

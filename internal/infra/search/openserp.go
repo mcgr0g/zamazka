@@ -102,6 +102,7 @@ type openSERPResult struct {
 type openSERPSERPFeature struct {
 	Type        string `json:"type"`
 	Title       string `json:"title"`
+	Text        string `json:"text"`
 	Description string `json:"description"`
 	Snippet     string `json:"snippet"`
 	Domain      string `json:"domain"`
@@ -474,7 +475,11 @@ func extractCandidates(features []openSERPSERPFeature, results []openSERPResult)
 		if src == "" {
 			src = strings.TrimSpace(f.Source)
 		}
-		ctxStr := buildContext(src, f.Snippet, f.Description)
+		ctxText := f.Text
+		if strings.TrimSpace(ctxText) == "" {
+			ctxText = f.Snippet
+		}
+		ctxStr := buildContext(src, ctxText, f.Description)
 		if appendCandidate(&candidates, seen, f.Title, ctxStr) {
 			return candidates
 		}

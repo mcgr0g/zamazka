@@ -19,7 +19,7 @@
 ## Решение
 
 1. **Контракт прикладного слоя:** объявить в `internal/usecase/externallookup` минимальный потребительский интерфейс `Provider`, принимающий `*domain.ExternalLookupProviderRequest` (очищенный запрос, тип контента, необязательный язык) и возвращающий `*domain.ExternalLookupProviderResult` (упорядоченный список вариантов с полным названием и необязательным кратким контекстом), а также операцию безопасной проверки доступности `CheckHealth`. Ошибки классифицируются через типизированные sentinel-ошибки домена (`ErrExternalLookupDisabled`, `ErrExternalLookupMisconfigured`, `ErrExternalLookupUnavailable`, `ErrExternalLookupTimeout`, `ErrExternalLookupBotChallenge`, `ErrExternalLookupBadResponse`).
-2. **Первая реализация провайдера — OpenSERP (`internal/infra/search`):** выбрать локальный/LAN-шлюз **OpenSERP** (`karust/openserp`, OpenAPI 3.0.3 / v2.2.0 `docs/openapi.yaml`) без платных провайдеров и без `EXT_LOOKUP_API_KEY`.
+2. **Первая реализация провайдера — OpenSERP (`internal/infra/search`):** выбрать локальный/LAN-шлюз **OpenSERP** (`karust/openserp`, проверенный релиз **`v0.8.20`**, схема OpenAPI `3.0.3` / версия API `2.2.0` из `docs/openapi.yaml`; порт по умолчанию в CLI — `7070`, в примере `docs/openapi.yaml` — `7000`) без платных провайдеров и без `EXT_LOOKUP_API_KEY`.
 3. **Маршрутизация по `external_lookup.provider`:**
    - `"openserp"` (эквивалентно `"openserp:mega"`) → мультипоиск `GET /mega/search`;
    - `"openserp:<engine>"`, где `<engine>` ∈ `{google, yandex, baidu, bing, duck, ecosia}` → поиск по конкретному движку `GET /{engine}/search`.
@@ -27,7 +27,7 @@
 4. **Проверка доступности на «Обзоре»:** выполнять `GET /health` из OpenAPI `docs/openapi.yaml` (`HealthStatus`: `status` ∈ `healthy | degraded | unhealthy`, массив `engines[]` с `name`, `initialized`, `status` ∈ `ready | not_initialized | circuit_open`) без отправки поисковых запросов во внешние поисковые системы. Для совместимости с ранними версиями OpenSERP допускается упрощённый ответ `200` без массива `engines`.
 5. **Формат запроса и разбор ответа:**
    - `GET {endpoint}{path}?text=...&limit=10` (плюс `&lang=...`, если задан `external_lookup.language`).
-   - Декодер принимает как конверт OpenSERP v2 (`SearchEnvelope` / `MegaSearchEnvelope`: `results[]` и `serp_features[]`, включая `knowledge_panel`), так и плоский массив OpenSERP v1 (`[{rank, title, description, url, ad}]`).
+   - Декодер принимает как конверт OpenSERP v2 (`SearchEnvelope` / `MegaSearchEnvelope`: `results[]` и `serp_features[]`, включая `knowledge_panel` с основным полем `text` и запасными `snippet`/`description`), так и плоский массив OpenSERP v1 (`[{rank, title, description, url, ad}]`).
    - Рекламные блоки (`type == "ad"`, `ad == true` или `is_ad == true`) отбрасываются; выполняется дедупликация по нормализованному названию и ограничение до **8** вариантов.
    - Поле `Title` сохраняется целиком без обрезки; краткий `Context` формируется из домена/источника и сниппета с лимитом **180** рун.
 6. **Классификация ошибок по `ErrorResponse` OpenSERP:**
