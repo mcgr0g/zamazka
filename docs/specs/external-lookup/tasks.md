@@ -36,14 +36,14 @@
   - _Depends: 1.1_
   - _Requirements: 4.5, 5.1_
 
-- [ ] 3. Прикладной сервис внешнего поиска и адаптеры точки запуска
-- [ ] 3.1 (P) Реализовать прикладной сервис внешнего поиска
+- [x] 3. Прикладной сервис внешнего поиска и адаптеры точки запуска
+- [x] 3.1 (P) Реализовать прикладной сервис внешнего поиска
   - Создать `internal/usecase/externallookup/interface.go` (минимальные потребительские интерфейсы `Provider`, `TorrentLookupReader`, `PostActionLookupReader` без импорта `internal/infra/*`) и `service.go` (`ConfigState`, `CheckHealth` без сетевого вызова при `disabled`/`misconfigured`, `LookupForAnalysis` с проверкой наличия торрента и поддержкой незавершённых загрузок до обращения к провайдеру, `LookupForPostAction` с проверкой незаблокированности записи и сборкой запроса строго по неизменным исходным именам видеофайлов из истории, включая `remux`, с возвратом фактически использованного запроса).
   - Покрыть `internal/usecase/externallookup/service_test.go` все сценарии, блокировки, изоляцию ошибок и работу под `-race`.
   - _Boundary: External Lookup Service (internal/usecase/externallookup)_
   - _Depends: 1.1, 2.2_
   - _Requirements: 1.1, 1.2, 1.3, 1.5, 1.7, 1.8, 1.9, 1.10, 2.1, 2.3, 2.4, 2.5, 2.6, 4.2, 5.2_
-- [ ] 3.2 (P) Реализовать адаптеры чтения qBittorrent и пост-действий и обновить сборку снимка обзора
+- [x] 3.2 (P) Реализовать адаптеры чтения qBittorrent и пост-действий и обновить сборку снимка обзора
   - Создать `cmd/zamazka/external_lookup_adapter.go`: read-only `qbExternalLookupAdapter` (`GetDownload` + `GetFiles`, включая незавершённые загрузки) с классификацией ошибок в `ErrAnalysisDownloadNotFound` / `ErrAnalysisQBittorrentUnavailable` / `ErrAnalysisQBittorrentRejected` и `postActionLookupAdapter` поверх `postactions.Service.LoadEditForm`.
   - Обновить `cmd/zamazka/welcome_info.go` для передачи `ExternalLookupStatus`, `ExternalLookupMisconfigReason`, `ExternalLookupLanguage` без раскрытия `api_key`.
   - Покрыть unit-тестами `cmd/zamazka/external_lookup_adapter_test.go` и `cmd/zamazka/welcome_info_test.go`.
