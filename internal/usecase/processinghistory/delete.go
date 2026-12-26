@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"strings"
 
 	"zamazka/internal/domain"
 )
@@ -164,7 +162,7 @@ func (s *Service) executeDeleteAll(
 ) (domain.HistoryOutcome, error) {
 	outcome := domain.HistoryOutcome{Key: command.Key, Action: command.Action}
 
-	scopes, err := buildCleanupScopes(agg)
+	scopes, err := domain.BuildHistoryCleanupScopes(agg)
 	if err != nil {
 		outcome.AddStep(domain.HistoryStep{
 			Kind:    domain.HistoryStepFileCleanup,
@@ -290,7 +288,7 @@ func (s *Service) executeDeleteRemuxOnly(
 ) (domain.HistoryOutcome, error) {
 	outcome := domain.HistoryOutcome{Key: command.Key, Action: command.Action}
 
-	scope, err := buildRemuxScope(agg)
+	scope, err := domain.BuildRemuxCleanupScope(agg)
 	if err != nil {
 		outcome.AddStep(domain.HistoryStep{
 			Kind:    domain.HistoryStepFileCleanup,
@@ -474,164 +472,4 @@ func (s *Service) cleanupSingle(
 		return wrapped
 	}
 	return nil
-}
-
-// buildCleanupScopes группирует зарегистрированные внешние файлы по подтверждённым
-// корням из факта. Артефакт, не покрытый областью факта, блокирует операцию:
-// владение объектом не доказано.
-func buildCleanupScopes(agg *domain.CompletedEnrichment) ([]domain.HistoryScope, error) {
-	scopes := make([]domain.HistoryScope, 0, len(agg.Fact.Scopes))
-	for i := range agg.Fact.Scopes {
-		factScope := &agg.Fact.Scopes[i]
-		if factScope.Root == "" {
-			return nil, fmt.Errorf("%w: fact scope with empty root", domain.ErrHistoryScopeConflict)
-		}
-		scope := domain.HistoryScope{
-			Root:        factScope.Root,
-			MediaRoot:   factScope.MediaRoot,
-			PrivateDirs: factScope.PrivateDirs,
-			SharedPaths: factScope.SharedPaths,
-		}
-		scopes = append(scopes, scope)
-	}
-
-	var uncovered []string
-	for i := range agg.Artifacts {
-		artifact := &agg.Artifacts[i]
-		if artifact.FilePath == "" {
-			continue
-		}
-		idx, ok := scopeForPath(scopes, artifact.FilePath)
-		if !ok {
-			uncovered = append(uncovered, artifact.FilePath)
-			continue
-		}
-		scope := &scopes[idx]
-		scope.Paths = append(scope.Paths, domain.HistoryPath{
-			Path:     artifact.FilePath,
-			Kind:     artifact.Kind,
-			Identity: artifact.Identity,
-		})
-	}
-	if len(uncovered) > 0 {
-		return nil, fmt.Errorf("%w: artifacts outside confirmed scopes: %s",
-			domain.ErrHistoryScopeConflict, strings.Join(uncovered, ", "))
-	}
-	return scopes, nil
-}
-
-// buildRemuxScope строит область очистки только результатов переупаковки:
-// выборка включает remux-артефакты, а также созданные пост-действиями poster_file
-// и nfo_file внутри подтверждённого корня медиатеки. Поддерживаются области с
-// Root != MediaRoot; сохраняются частные каталоги внутри MediaRoot и общие пути,
-// не смешивая пути из Root.
-func buildRemuxScope(agg *domain.CompletedEnrichment) (*domain.HistoryScope, error) {
-	mediaRoot := ""
-	for i := range agg.Fact.Scopes {
-		if scope := &agg.Fact.Scopes[i]; scope.MediaRoot != "" {
-			mediaRoot = scope.MediaRoot
-			break
-		}
-	}
-	if mediaRoot == "" {
-		return nil, fmt.Errorf("%w: fact has no confirmed media root", domain.ErrHistoryScopeConflict)
-	}
-
-	scope := domain.HistoryScope{Root: mediaRoot, MediaRoot: mediaRoot}
-	scope.PrivateDirs, scope.SharedPaths = collectMediaRootDirs(agg.Fact.Scopes, mediaRoot)
-
-	var uncovered []string
-	for i := range agg.Artifacts {
-		artifact := &agg.Artifacts[i]
-		isRemux := domain.IsRemuxArtifact(artifact.Kind)
-		isPostArtifact := artifact.Kind == domain.ArtifactPosterFile || artifact.Kind == domain.ArtifactNFOFile
-		if !isRemux && !isPostArtifact {
-			continue
-		}
-		if !withinRoot(mediaRoot, artifact.FilePath) {
-			if isRemux {
-				uncovered = append(uncovered, artifact.FilePath)
-			}
-			continue
-		}
-		scope.Paths = append(scope.Paths, domain.HistoryPath{
-			Path:     artifact.FilePath,
-			Kind:     artifact.Kind,
-			Identity: artifact.Identity,
-		})
-	}
-	if len(scope.Paths) == 0 && len(uncovered) == 0 {
-		return nil, fmt.Errorf("%w: no remux artifacts for %s", domain.ErrHistoryScopeConflict, agg.Summary.Key)
-	}
-	if len(uncovered) > 0 {
-		return nil, fmt.Errorf("%w: remux artifacts outside confirmed media root: %s",
-			domain.ErrHistoryScopeConflict, strings.Join(uncovered, ", "))
-	}
-	return &scope, nil
-}
-
-// collectMediaRootDirs собирает уникальные частные каталоги строго внутри mediaRoot
-// и общие пути внутри (или равные) mediaRoot из matching-областей факта.
-func collectMediaRootDirs(scopes []domain.HistoryScope, mediaRoot string) (privateDirs, sharedPaths []string) {
-	cleanMediaRoot := filepath.Clean(mediaRoot)
-	seenPrivate := make(map[string]struct{})
-	seenShared := make(map[string]struct{})
-	for i := range scopes {
-		fs := &scopes[i]
-		if fs.MediaRoot == "" || filepath.Clean(fs.MediaRoot) != cleanMediaRoot {
-			continue
-		}
-		privateDirs = appendFilteredUnique(privateDirs, seenPrivate, fs.PrivateDirs, func(p string) bool {
-			return withinRoot(mediaRoot, p)
-		})
-		sharedPaths = appendFilteredUnique(sharedPaths, seenShared, fs.SharedPaths, func(p string) bool {
-			return withinRoot(mediaRoot, p) || filepath.Clean(p) == cleanMediaRoot
-		})
-	}
-	return privateDirs, sharedPaths
-}
-
-func appendFilteredUnique(dst []string, seen map[string]struct{}, items []string, keep func(string) bool) []string {
-	for _, item := range items {
-		if !keep(item) {
-			continue
-		}
-		clean := filepath.Clean(item)
-		if _, ok := seen[clean]; ok {
-			continue
-		}
-		seen[clean] = struct{}{}
-		dst = append(dst, item)
-	}
-	return dst
-}
-
-// scopeForPath находит область, чей подтверждённый корень содержит путь.
-func scopeForPath(scopes []domain.HistoryScope, path string) (int, bool) {
-	best := -1
-	bestLen := 0
-	for i := range scopes {
-		if withinRoot(scopes[i].Root, path) {
-			if l := len(scopes[i].Root); l > bestLen {
-				best = i
-				bestLen = l
-			}
-		}
-	}
-	return best, best >= 0
-}
-
-// withinRoot сообщает, что путь находится строго внутри корня без выхода за его границы.
-func withinRoot(root, path string) bool {
-	if root == "" || path == "" {
-		return false
-	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	if rel == "." || rel == ".." || filepath.IsAbs(rel) {
-		return false
-	}
-	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

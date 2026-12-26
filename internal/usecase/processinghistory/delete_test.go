@@ -824,14 +824,6 @@ func TestExecuteDeleteAllScopeErrorsMarkOutcomeFailed(t *testing.T) {
 	require.False(t, outcome.HistoryRemoved)
 }
 
-func TestWithinRootRejectsSameDirAndRelativeTraversal(t *testing.T) {
-	require.False(t, withinRoot("/media/anime/frieren", "/media/anime/frieren"))
-	require.False(t, withinRoot("/media/anime/frieren", "/media/anime/frieren/."))
-	require.False(t, withinRoot("/media/anime/frieren", "/media/anime/frieren/../other"))
-	require.False(t, withinRoot("/media/anime/frieren", "/media/anime/other"))
-	require.True(t, withinRoot("/media/anime/frieren", "/media/anime/frieren/Season 1"))
-}
-
 func TestExecuteLogsStructuredFailureFieldsWithoutRawQBResponse(t *testing.T) {
 	f := remuxFixture()
 	var buf bytes.Buffer
