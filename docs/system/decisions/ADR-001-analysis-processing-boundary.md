@@ -21,7 +21,7 @@
 ## Примечания по реализации
 
 - Утверждённые проектные решения по формату `InputSnapshot`, расчёту отпечатка, контрольной сумме плана `PlanDigest` (в таблицах `kino`, `serial`, `anime`), переносу подтверждённых планов через серверные формы Web UI (`apply_result.html` и `anime_result.html`) и делегированию сложных аниме в `animeprocessing` зафиксированы в `docs/specs/apply-processing/design.md` и `docs/system/data-model.md`.
-- Устаревший пакет `internal/usecase/processor` не используется в `cmd/zamazka` и сохранён временно вне рабочего контура.
+- Устаревший пакет `internal/usecase/processor` удалён из репозитория.
 
 ## Последствия
 

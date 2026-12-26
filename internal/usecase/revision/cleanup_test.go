@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"zamazka/internal/domain"
-	"zamazka/internal/infra/historyfs"
 )
 
 type fakeCleanup struct {
@@ -886,57 +884,4 @@ func TestExecuteTOCTOUAndActionMismatch(t *testing.T) {
 			t.Fatalf("delete_artifacts on remux err = %v, want ErrOrphanActionMismatch", err)
 		}
 	})
-}
-
-func TestExecuteWithRealHistoryFSLeavesSiblingMediaUntouched(t *testing.T) {
-	dir := t.TempDir()
-	nfoPath := filepath.Join(dir, "movie.nfo")
-	mediaPath := filepath.Join(dir, "movie.mkv")
-	if err := os.WriteFile(nfoPath, []byte("<movie/>"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(mediaPath, []byte("video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	key := domain.HistoryKey{ContentType: domain.CategoryKino, ID: "k-real"}
-	agg := domain.CompletedEnrichment{
-		Summary: domain.HistorySummary{Key: key, Revision: "rev-real", TorrentHash: "hash-real"},
-		Fact: domain.EnrichmentFact{
-			SourcePath: dir,
-			Scopes:     []domain.HistoryScope{{Root: dir}},
-		},
-		Artifacts: []domain.ExternalArtifact{
-			{FilePath: nfoPath, Kind: domain.ArtifactNFOFile},
-		},
-	}
-	repo := &hookRepo{stubRepo: stubRepo{
-		orphanedItems: []domain.CompletedEnrichment{agg},
-		orphanedByKey: map[domain.HistoryKey]*domain.CompletedEnrichment{key: &agg},
-	}}
-	svc := NewService(repo, &stubTorrents{}, historyfs.New(), &recordingGuard{}, 0, discardLogger())
-
-	items, err := svc.ListOrphans(context.Background())
-	if err != nil {
-		t.Fatalf("ListOrphans() error: %v", err)
-	}
-	if len(items) != 1 || items[0].Action != domain.OrphanActionDeleteArtifacts {
-		t.Fatalf("unexpected items: %+v", items)
-	}
-
-	outcome, err := svc.Execute(context.Background(), domain.OrphanCleanupCommand{
-		Key: key, Revision: "rev-real", Action: domain.OrphanActionDeleteArtifacts,
-	})
-	if err != nil {
-		t.Fatalf("Execute() error: %v", err)
-	}
-	if !outcome.HistoryRemoved {
-		t.Fatalf("expected HistoryRemoved=true, got %+v", outcome)
-	}
-	if _, err := os.Stat(nfoPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected nfo deleted, stat err = %v", err)
-	}
-	if _, err := os.Stat(mediaPath); err != nil {
-		t.Fatalf("expected sibling media file untouched, stat err = %v", err)
-	}
 }

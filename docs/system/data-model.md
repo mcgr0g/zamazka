@@ -8,7 +8,7 @@
 
 ## Абстракция таблиц
 
-Физическое разделение истории на таблицы `serial`, `kino`, `anime`, `anime_remux_episodes` и `external_files` инкапсулируется в инфраструктурном пакете `internal/infra/db`. Прикладной слой (`internal/usecase`) работает с доменными сущностями (`domain.Serial`, `domain.Kino`, `domain.Anime`, `domain.AnimeRemuxCheckpoint`, `domain.ExternalArtifact`) через потребительский интерфейс репозитория (например, `processor.MediaRepository`, `animeanalysis.RemuxHistoryReader`), не зная деталей SQL-схемы и имён таблиц. Это предотвращает циклические зависимости и позволяет менять раскладку хранения без переписывания сценариев.
+Физическое разделение истории на таблицы `serial`, `kino`, `anime`, `anime_remux_episodes` и `external_files` инкапсулируется в инфраструктурном пакете `internal/infra/db`. Прикладной слой (`internal/usecase`) работает с доменными сущностями (`domain.Serial`, `domain.Kino`, `domain.Anime`, `domain.AnimeRemuxCheckpoint`, `domain.ExternalArtifact`) через потребительский интерфейс репозитория (например, `processinghistory.Repository`, `animeanalysis.RemuxHistoryReader`), не зная деталей SQL-схемы и имён таблиц. Это предотвращает циклические зависимости и позволяет менять раскладку хранения без переписывания сценариев.
 
 ## Таблицы и индексы
 
@@ -57,5 +57,4 @@
 - **Граница анализа и применения (`InputSnapshot`)**: поля `plan_json` и `plan_digest` добавлены в таблицы `kino`, `serial` и `anime` (см. [ADR-001](decisions/ADR-001-analysis-processing-boundary.md)), что обеспечивает хранение сериализованного снимка входа и контрольной суммы плана во всех категориях для [apply-processing](../specs/apply-processing/requirements.md).
 - **Исходные имена и размеры файлов**: для повторного переименования по новому паттерну в [post-actions](../specs/post-actions/requirements.md), выгрузки подробного отчёта в [processing-history](../specs/processing-history/requirements.md) и проверки сходства состава файлов в [redownload](../specs/redownload/requirements.md) требуется хранить неизменные исходные имена (и размеры) отдельно от текущих итоговых имён.
 - **Выравнивание полей и индексов**:
-  - индексы `idx_*_orphaned_path` и текущие запросы `Find*ByPath` фильтруют `WHERE orphaned = 0`, тогда как [redownload](../specs/redownload/requirements.md) требует сопоставлять перезагрузки также с записями в статусе `orphaned = 1`;
-  - в унаследованном коде `processor` при сохранении записи в `SavePath` по ошибке попадает хеш торрента (устраняется в новых прикладных конвейерах, начиная с `animeprocessing`).
+  - индексы `idx_*_orphaned_path` и текущие запросы `Find*ByPath` фильтруют `WHERE orphaned = 0`, тогда как [redownload](../specs/redownload/requirements.md) требует сопоставлять перезагрузки также с записями в статусе `orphaned = 1`.

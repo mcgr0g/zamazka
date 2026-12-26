@@ -12,8 +12,7 @@ import (
 	"zamazka/internal/domain"
 )
 
-// Наш репозиторий пассивно удовлетворяет интерфейсу processor.MediaRepository
-// благодаря механизму утиной типизации.
+// Repository реализует потребительские интерфейсы хранилища прикладного слоя.
 type Repository struct {
 	store  *Store
 	logger *slog.Logger

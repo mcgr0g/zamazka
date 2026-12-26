@@ -6,7 +6,7 @@ linters:
   enable:
     - bodyclose
     # - copyloopvar
-    # - depguard
+    - depguard
     # - dogsled
     # - dupl
     - errcheck #
@@ -38,6 +38,74 @@ linters:
     - whitespace
 
   settings:
+    depguard:
+      rules:
+        domain-layer:
+          list-mode: lax
+          files:
+            - "**/internal/domain/*.go"
+            - "**/internal/domain/**/*.go"
+          deny:
+            - pkg: "zamazka/internal/infra"
+              desc: "domain must not import infra"
+            - pkg: "zamazka/internal/usecase"
+              desc: "domain must not import usecase"
+            - pkg: "zamazka/internal/web"
+              desc: "domain must not import web"
+            - pkg: "zamazka/internal/mediaparse"
+              desc: "domain must not import mediaparse"
+            - pkg: "zamazka/internal/logger"
+              desc: "domain must not import logger"
+        mediaparse-layer:
+          list-mode: lax
+          files:
+            - "**/internal/mediaparse/*.go"
+            - "**/internal/mediaparse/**/*.go"
+          deny:
+            - pkg: "zamazka/internal/infra"
+              desc: "mediaparse must not import infra"
+            - pkg: "zamazka/internal/usecase"
+              desc: "mediaparse must not import usecase"
+            - pkg: "zamazka/internal/web"
+              desc: "mediaparse must not import web"
+            - pkg: "zamazka/internal/logger"
+              desc: "mediaparse must not import logger"
+        usecase-layer:
+          list-mode: lax
+          files:
+            - "**/internal/usecase/*.go"
+            - "**/internal/usecase/**/*.go"
+          deny:
+            - pkg: "zamazka/internal/infra"
+              desc: "usecase must not import infra"
+            - pkg: "zamazka/internal/web"
+              desc: "usecase must not import web"
+            - pkg: "zamazka/internal/logger"
+              desc: "usecase must not import logger"
+        web-layer:
+          list-mode: lax
+          files:
+            - "**/internal/web/*.go"
+            - "**/internal/web/**/*.go"
+          deny:
+            - pkg: "zamazka/internal/infra"
+              desc: "web must not import infra"
+            - pkg: "zamazka/internal/mediaparse"
+              desc: "web must not import mediaparse"
+            - pkg: "zamazka/internal/logger"
+              desc: "web must not import logger"
+        infra-layer:
+          list-mode: lax
+          files:
+            - "**/internal/infra/*.go"
+            - "**/internal/infra/**/*.go"
+          deny:
+            - pkg: "zamazka/internal/usecase"
+              desc: "infra must not import usecase"
+            - pkg: "zamazka/internal/web"
+              desc: "infra must not import web"
+            - pkg: "zamazka/internal/mediaparse"
+              desc: "infra must not import mediaparse"
     goconst:
       min-len: 2
       min-occurrences: 3

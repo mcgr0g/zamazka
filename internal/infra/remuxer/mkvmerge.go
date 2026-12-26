@@ -41,7 +41,6 @@ type PlanEpisodeOutput struct {
 }
 
 // MKVMergeRunner управляет системными вызовами утилиты mkvmerge.
-// Пассивно удовлетворяет интерфейсу processor.RemuxRunner.
 type MKVMergeRunner struct {
 	logger *slog.Logger
 }

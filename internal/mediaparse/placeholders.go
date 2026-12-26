@@ -79,3 +79,10 @@ func ExtractMetadata(input, mask string) (metadata map[string]string, compiledPa
 
 	return metadata, compiledPattern, true
 }
+
+func coalesce(primary, fallback string) string {
+	if primary != "" {
+		return primary
+	}
+	return fallback
+}
