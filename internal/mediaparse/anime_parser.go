@@ -160,11 +160,56 @@ type AnimeParseOutcome struct {
 
 // AnimeParser выполняет классификацию аниме-раздачи, разбор по стратегиям и форматирование имён Jellyfin.
 type AnimeParser struct {
-	strategies  []ParseStrategy
-	classifier  mediaClassifier
-	extras      AnimeExtrasRules
+	strategies    []ParseStrategy
+	classifier    mediaClassifier
+	extras        AnimeExtrasRules
+	extrasMatcher animeExtrasMatcher
+}
+
+type animeExtrasMatcher struct {
 	extraDirSet map[string]struct{}
 	markerRegex []*regexp.Regexp
+}
+
+func newAnimeExtrasMatcher(rules AnimeExtrasRules) (animeExtrasMatcher, AnimeExtrasRules) {
+	normExtras := normalizeExtrasRules(rules)
+	extraDirSet := make(map[string]struct{}, len(normExtras.Directories))
+	for _, dir := range normExtras.Directories {
+		extraDirSet[dir] = struct{}{}
+	}
+	return animeExtrasMatcher{
+		extraDirSet: extraDirSet,
+		markerRegex: compileMarkerRegexes(normExtras.Markers),
+	}, normExtras
+}
+
+func (m *animeExtrasMatcher) isExtraDirSegment(seg string) bool {
+	if len(m.extraDirSet) == 0 {
+		return false
+	}
+	cleaned := strings.ToLower(strings.TrimSpace(stripOuterBrackets(seg)))
+	_, ok := m.extraDirSet[cleaned]
+	return ok
+}
+
+func (m *animeExtrasMatcher) isExplicitBonus(rawPath, commonRoot string) bool {
+	if len(m.extraDirSet) > 0 {
+		for _, dir := range splitRelativeDirs(rawPath, commonRoot) {
+			if _, ok := m.extraDirSet[strings.ToLower(strings.TrimSpace(dir))]; ok {
+				return true
+			}
+		}
+	}
+
+	if len(m.markerRegex) > 0 {
+		baseNoExt := baseNameWithoutExt(rawPath)
+		for _, re := range m.markerRegex {
+			if re.MatchString(baseNoExt) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // DefaultAnimeExtrasRules возвращает встроенный набор каталогов и маркеров бонусов аниме.
@@ -183,19 +228,13 @@ func DefaultAnimeExtrasRules() AnimeExtrasRules {
 
 // NewAnimeParser создаёт парсер сложного аниме на основе чистых стратегий, расширений и правил бонусов.
 func NewAnimeParser(strategies []ParseStrategy, ext MediaExtensions, extras AnimeExtrasRules) *AnimeParser {
-	normExtras := normalizeExtrasRules(extras)
-	extraDirSet := make(map[string]struct{}, len(normExtras.Directories))
-	for _, dir := range normExtras.Directories {
-		extraDirSet[dir] = struct{}{}
-	}
-	markerRegex := compileMarkerRegexes(normExtras.Markers)
+	extrasMatcher, normExtras := newAnimeExtrasMatcher(extras)
 
 	return &AnimeParser{
-		strategies:  copyStrategies(strategies),
-		classifier:  newMediaClassifier(ext),
-		extras:      normExtras,
-		extraDirSet: extraDirSet,
-		markerRegex: markerRegex,
+		strategies:    copyStrategies(strategies),
+		classifier:    newMediaClassifier(ext),
+		extras:        normExtras,
+		extrasMatcher: extrasMatcher,
 	}
 }
 
@@ -395,12 +434,7 @@ func FormatAnimeTrackTargetName(title, season, episode, lang, group, ext string)
 }
 
 func (p *AnimeParser) isExtraDirSegment(seg string) bool {
-	if len(p.extraDirSet) == 0 {
-		return false
-	}
-	cleaned := strings.ToLower(strings.TrimSpace(stripOuterBrackets(seg)))
-	_, ok := p.extraDirSet[cleaned]
-	return ok
+	return p.extrasMatcher.isExtraDirSegment(seg)
 }
 
 // DetectAnimeCommonRoot возвращает общий корневой каталог раздачи по классифицированным путям.
@@ -440,23 +474,7 @@ func (*AnimeParser) hasExtension(set map[string]struct{}, ext string) bool {
 }
 
 func (p *AnimeParser) isExplicitBonus(rawPath, commonRoot string) bool {
-	if len(p.extraDirSet) > 0 {
-		for _, dir := range splitRelativeDirs(rawPath, commonRoot) {
-			if _, ok := p.extraDirSet[strings.ToLower(strings.TrimSpace(dir))]; ok {
-				return true
-			}
-		}
-	}
-
-	if len(p.markerRegex) > 0 {
-		baseNoExt := baseNameWithoutExt(rawPath)
-		for _, re := range p.markerRegex {
-			if re.MatchString(baseNoExt) {
-				return true
-			}
-		}
-	}
-	return false
+	return p.extrasMatcher.isExplicitBonus(rawPath, commonRoot)
 }
 
 func isPosterCandidate(rawPath, ext string) bool {
