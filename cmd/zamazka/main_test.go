@@ -216,25 +216,7 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			var logins, categoryRequests, unexpectedRequests atomic.Int32
 			qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost && r.URL.Path == testQBLoginPath {
-					logins.Add(1)
-					if tc.authenticated {
-						http.SetCookie(w, &http.Cookie{Name: "welcome-sid", Value: "secret-sid", Path: "/"})
-						_, _ = io.WriteString(w, "Ok.")
-						return
-					}
-					w.WriteHeader(http.StatusForbidden)
-					return
-				}
-				if tc.authenticated && r.Method == http.MethodGet && r.URL.Path == "/api/v2/torrents/categories" {
-					categoryRequests.Add(1)
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = io.WriteString(w, `{}`)
-					return
-				}
-				unexpectedRequests.Add(1)
-				t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.Path)
-				w.WriteHeader(http.StatusNotFound)
+				handleWelcomeQBRequest(t, w, r, tc.authenticated, &logins, &categoryRequests, &unexpectedRequests)
 			}))
 			qbClosed := false
 			defer func() {
@@ -303,16 +285,7 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 				require.Equal(t, http.StatusOK, histStatus)
 				require.Contains(t, histBody, "История")
 			} else {
-				// Отказ стартового входа фиксирует режим «Только Обзор»: прямые маршруты возвращают 503 без вызовов qBittorrent.
-				for _, path := range []string{"/downloads", "/history", "/history/serial/1/edit"} {
-					unavailStatus, _, unavailBody := fetchHTTPText(t, baseURL+path)
-					require.Equal(t, http.StatusServiceUnavailable, unavailStatus, "GET %s", path)
-					require.Contains(t, unavailBody, "Только Обзор", "GET %s", path)
-					require.Contains(t, unavailBody, "Вернуться к обзору", "GET %s", path)
-				}
-				postStatus, postBody := postHTTPForm(t, baseURL+"/analysis/apply", url.Values{"dry_run": {"1"}})
-				require.Equal(t, http.StatusServiceUnavailable, postStatus)
-				require.Contains(t, postBody, "Только Обзор")
+				assertOverviewOnlyRoutesBlocked(t, baseURL)
 			}
 			if tc.authenticated {
 				require.Equal(t, int32(2), categoryRequests.Load())
@@ -610,8 +583,13 @@ func TestRunServesSeriesAnalysisFromConfigAndQBittorrent(t *testing.T) {
 			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok", Path: "/"})
 			_, _ = io.WriteString(w, "Ok.")
 		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath:
-			require.Equal(t, "sonarr", r.URL.Query().Get("category"))
+			cat := r.URL.Query().Get("category")
 			w.Header().Set("Content-Type", "application/json")
+			if cat == "" {
+				_, _ = io.WriteString(w, `[]`)
+				return
+			}
+			require.Equal(t, "sonarr", cat)
 			_, _ = io.WriteString(w, `[{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","size":2048,"progress":1,"state":"uploading"}]`)
 		case r.Method == http.MethodGet && r.URL.Path == testTorrentsFilesPath:
 			require.Equal(t, "serieshash1", r.URL.Query().Get("hash"))
@@ -1824,4 +1802,268 @@ func TestRunMainExitCodeOneOnConfigAndDBErrors(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, string(logs), "failed to initialize database")
 	})
+}
+
+func handleWelcomeQBRequest(
+	t *testing.T,
+	w http.ResponseWriter,
+	r *http.Request,
+	authenticated bool,
+	logins, categoryRequests, unexpectedRequests *atomic.Int32,
+) {
+	t.Helper()
+	if r.Method == http.MethodPost && r.URL.Path == testQBLoginPath {
+		logins.Add(1)
+		if authenticated {
+			http.SetCookie(w, &http.Cookie{Name: "welcome-sid", Value: "secret-sid", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if authenticated && r.Method == http.MethodGet && r.URL.Path == testTorrentsCategoriesPath {
+		categoryRequests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
+		return
+	}
+	if authenticated && r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath && r.URL.Query().Get("category") == "" {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[]`)
+		return
+	}
+	unexpectedRequests.Add(1)
+	t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.Path)
+	w.WriteHeader(http.StatusNotFound)
+}
+
+func assertOverviewOnlyRoutesBlocked(t *testing.T, baseURL string) {
+	t.Helper()
+	// Отказ стартового входа фиксирует режим «Только Обзор»: прямые маршруты возвращают 503 без вызовов qBittorrent.
+	for _, path := range []string{"/downloads", "/history", "/history/serial/1/edit", "/orphans"} {
+		unavailStatus, _, unavailBody := fetchHTTPText(t, baseURL+path)
+		require.Equal(t, http.StatusServiceUnavailable, unavailStatus, "GET %s", path)
+		require.Contains(t, unavailBody, "Только Обзор", "GET %s", path)
+		require.Contains(t, unavailBody, "Вернуться к обзору", "GET %s", path)
+	}
+	for _, action := range []struct {
+		path string
+		form url.Values
+	}{
+		{path: "/analysis/apply", form: url.Values{"dry_run": {"1"}}},
+		{path: "/orphans/scan", form: url.Values{}},
+	} {
+		postStatus, postBody := postHTTPForm(t, baseURL+action.path, action.form)
+		require.Equal(t, http.StatusServiceUnavailable, postStatus, "POST %s", action.path)
+		require.Contains(t, postBody, "Только Обзор", "POST %s", action.path)
+	}
+}
+
+func TestRunOrphanScannerWiringAndShutdown(t *testing.T) {
+	t.Run("overview-only mode does not start background scanner and returns 503 for orphans", runOrphanOverviewOnlyTest)
+	t.Run("connected mode with positive interval runs background scan, wires web UI, and stops on cancel", runOrphanConnectedScanTest)
+	t.Run("connected mode with zero interval disables background scan while keeping web UI wired", runOrphanDisabledIntervalTest)
+	t.Run("waits for in-flight background scan to finish before returning", runOrphanShutdownWaitTest)
+}
+
+func newOrphanScanQBServer(t *testing.T, scanRequests *atomic.Int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == testQBLoginPath:
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath && r.URL.Query().Get("category") == "":
+			scanRequests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func runOrphanOverviewOnlyTest(t *testing.T) {
+	var scanRequests atomic.Int32
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == testQBLoginPath {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == testTorrentsInfoPath {
+			scanRequests.Add(1)
+		}
+		t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer qbServer.Close()
+
+	fixture := newCLIConfigFixture(t, qbServer.URL, false)
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d/zamazka", port)
+
+	status, _, body := fetchHTTPText(t, baseURL+"/orphans")
+	require.Equal(t, http.StatusServiceUnavailable, status)
+	require.Contains(t, body, "Только Обзор")
+
+	cancel()
+	require.NoError(t, waitFinished())
+	require.Zero(t, scanRequests.Load())
+
+	logs, err := os.ReadFile(fixture.log)
+	require.NoError(t, err)
+	require.NotContains(t, string(logs), "orphan scanner started")
+}
+
+func runOrphanConnectedScanTest(t *testing.T) {
+	var scanRequests atomic.Int32
+	qbServer := newOrphanScanQBServer(t, &scanRequests)
+
+	fixture := newCLIConfigFixture(t, qbServer.URL, false)
+	seedCompletedSerialForOrphanTest(t, fixture.history, "orphan-serial-1", "deadhash1", "Missing Show")
+
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d/zamazka", port)
+
+	require.Eventually(t, func() bool {
+		return scanRequests.Load() >= 1 && readSerialOrphanedFromSQLite(t, fixture.history, "deadhash1")
+	}, testReadyTimeout, 10*time.Millisecond)
+
+	status, _, body := fetchHTTPText(t, baseURL+"/orphans")
+	require.Equal(t, http.StatusOK, status)
+	require.Contains(t, body, "Missing Show")
+
+	cancel()
+	require.NoError(t, waitFinished())
+
+	logs, err := os.ReadFile(fixture.log)
+	require.NoError(t, err)
+	assertCLIContains(t, string(logs), "orphan scanner started", "orphan scan completed", "orphan scanner stopped")
+}
+
+func runOrphanDisabledIntervalTest(t *testing.T) {
+	var scanRequests atomic.Int32
+	qbServer := newOrphanScanQBServer(t, &scanRequests)
+
+	fixture := newCLIConfigFixture(t, qbServer.URL, false)
+	disabled := strings.Replace(string(fixture.contents), "orphan_scan_min = 10", "orphan_scan_min = 0", 1)
+	require.NotEqual(t, string(fixture.contents), disabled)
+	require.NoError(t, os.WriteFile(fixture.path, []byte(disabled), 0o600))
+
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d/zamazka", port)
+
+	status, _, body := fetchHTTPText(t, baseURL+"/orphans")
+	require.Equal(t, http.StatusOK, status)
+	require.Contains(t, body, "Потеряшки")
+	require.Zero(t, scanRequests.Load())
+
+	cancel()
+	require.NoError(t, waitFinished())
+
+	logs, err := os.ReadFile(fixture.log)
+	require.NoError(t, err)
+	require.NotContains(t, string(logs), "orphan scanner started")
+	require.NotContains(t, string(logs), "orphan scanner stopped")
+}
+
+func runOrphanShutdownWaitTest(t *testing.T) {
+	scanStarted := make(chan struct{})
+	releaseScan := make(chan struct{})
+	t.Cleanup(func() { close(releaseScan) })
+	var startOnce sync.Once
+
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == testQBLoginPath:
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath && r.URL.Query().Get("category") == "":
+			startOnce.Do(func() { close(scanStarted) })
+			select {
+			case <-releaseScan:
+			case <-r.Context().Done():
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer qbServer.Close()
+
+	fixture := newCLIConfigFixture(t, qbServer.URL, false)
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	select {
+	case <-scanStarted:
+	case <-time.After(testReadyTimeout):
+		t.Fatal("background orphan scan did not start")
+	}
+
+	cancel()
+	require.NoError(t, waitFinished())
+
+	// Wait must complete before run() returns and closes the logger and database.
+	logs, err := os.ReadFile(fixture.log)
+	require.NoError(t, err)
+	assertCLIContains(t, string(logs), "orphan scanner started", "orphan scan aborted", "orphan scanner stopped")
+}
+
+func seedCompletedSerialForOrphanTest(t *testing.T, historyDir, id, hash, title string) {
+	t.Helper()
+	seedStore, err := db.New(historyDir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, err)
+	defer func() { _ = seedStore.Close() }()
+	repo := db.NewRepository(seedStore, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	now := time.Now().UTC().Truncate(time.Second)
+	saveDir := t.TempDir()
+	row := &domain.Serial{
+		ID:          id,
+		TorrentHash: hash,
+		Title:       title,
+		Mode:        "auto",
+		SavePath:    saveDir,
+	}
+	fact := &domain.EnrichmentFact{
+		CompletedAt: now,
+		Category:    "series",
+		SourcePath:  saveDir,
+		TargetPath:  saveDir,
+		Summary: domain.HistorySummaryData{
+			Title:    title,
+			Subtitle: "S01",
+			BasePath: saveDir,
+		},
+	}
+	_, err = repo.SaveCompletedSerial(t.Context(), row, fact)
+	require.NoError(t, err)
+}
+
+func readSerialOrphanedFromSQLite(t *testing.T, historyDir, hash string) bool {
+	t.Helper()
+	uri := url.URL{Scheme: "file", Path: filepath.Join(historyDir, "zamazka.db"), RawQuery: "mode=ro&_pragma=busy_timeout(2000)"}
+	conn, err := sql.Open("sqlite", uri.String())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	var orphaned bool
+	require.NoError(t, conn.QueryRowContext(t.Context(), `SELECT orphaned FROM serial WHERE torrent_hash = ?`, hash).Scan(&orphaned))
+	return orphaned
 }

@@ -118,6 +118,11 @@ func TestRunConnectsOnceAfterHistoryIsReadableAndWritable(t *testing.T) {
 	historyCheck := make(chan error, 1)
 	history := filepath.Join(t.TempDir(), "history")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath && r.URL.Query().Get("category") == "" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != testQBLoginPath {
 			t.Errorf("startup must not fetch downloads: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

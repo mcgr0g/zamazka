@@ -30,13 +30,17 @@ import (
 	"zamazka/internal/usecase/movieanalysis"
 	"zamazka/internal/usecase/postactions"
 	"zamazka/internal/usecase/processinghistory"
+	"zamazka/internal/usecase/revision"
 	"zamazka/internal/usecase/seriesanalysis"
 	"zamazka/internal/web"
 )
 
 var appVersion string = "dev"
 
-const animeProcessingShutdownTimeout = 5 * time.Second
+const (
+	animeProcessingShutdownTimeout = 5 * time.Second
+	orphanScannerShutdownTimeout   = 5 * time.Second
+)
 
 // startupConnection is retained for the startup overview without another login.
 type startupConnection struct {
@@ -310,6 +314,18 @@ func runConnected(
 		return fmt.Errorf("failed to initialize post-actions service: %w", err)
 	}
 
+	orphanRevisionSvc := revision.NewService(
+		repo,
+		newQBOrphanRevisionAdapter(qbClient),
+		historyCleaner,
+		guard,
+		cfg.Data.OrphanScanMin,
+		logger.New("revision"),
+	)
+	// Wait runs before store.Close() (LIFO defer order) so an in-flight orphan scan finishes before DB closes.
+	defer waitOrphanScanner(orphanRevisionSvc, appLogger)
+	orphanRevisionSvc.StartBackground(ctx)
+
 	return startWebUI(ctx, cfg.Web, web.Dependencies{
 		Overview:        *info,
 		CategoryPaths:   newQBCategoryPathsAdapter(qbClient),
@@ -321,6 +337,7 @@ func runConnected(
 		ApplyProcessing: applyProcessingSvc,
 		History:         historySvc,
 		PostActions:     postActionsSvc,
+		OrphansService:  orphanRevisionSvc,
 		Logger:          logger.New("web"),
 	}, appLogger)
 }
@@ -355,6 +372,14 @@ func startWebUI(ctx context.Context, cfg config.WebConfig, deps web.Dependencies
 }
 
 func waitAnimeProcessing(svc interface{ Wait() }, timeout time.Duration, appLogger *slog.Logger) {
+	waitWithTimeout(svc, timeout, "timed out waiting for background anime processing tasks to stop", appLogger)
+}
+
+func waitOrphanScanner(svc interface{ Wait() }, appLogger *slog.Logger) {
+	waitWithTimeout(svc, orphanScannerShutdownTimeout, "timed out waiting for background orphan scanner to stop", appLogger)
+}
+
+func waitWithTimeout(svc interface{ Wait() }, timeout time.Duration, timeoutMsg string, appLogger *slog.Logger) {
 	if svc == nil {
 		return
 	}
@@ -368,7 +393,7 @@ func waitAnimeProcessing(svc interface{ Wait() }, timeout time.Duration, appLogg
 	select {
 	case <-done:
 	case <-timer.C:
-		appLogger.Warn("timed out waiting for background anime processing tasks to stop", "timeout", timeout)
+		appLogger.Warn(timeoutMsg, "timeout", timeout)
 	}
 }
 
