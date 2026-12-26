@@ -280,8 +280,27 @@ func TestLoadRedownloadStrategies(t *testing.T) {
 	}
 }
 
-func TestLoadExternalLookupOptionalAndValidatedWhenEnabled(t *testing.T) {
+func clearExtLookupEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"EXT_LOOKUP_ENABLED",
+		"EXT_LOOKUP_PROVIDER",
+		"EXT_LOOKUP_ENDPOINT",
+		"EXT_LOOKUP_TIMEOUT",
+		"EXT_LOOKUP_LANGUAGE",
+		"EXT_LOOKUP_API_KEY",
+	} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestLoadExternalLookupOptionalAndSoftDegradation(t *testing.T) {
 	sourceEnvironment(t)
+	clearExtLookupEnv(t)
+
 	t.Run("section_absent", func(t *testing.T) {
 		dir, absent := t.TempDir(), t.TempDir()
 		writeSource(t, dir, validationConfig)
@@ -289,83 +308,112 @@ func TestLoadExternalLookupOptionalAndValidatedWhenEnabled(t *testing.T) {
 		if err != nil || cfg == nil {
 			t.Fatalf("config without [external_lookup] must load: %v", err)
 		}
-		if cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Endpoint != "" || cfg.ExternalLookup.Timeout != 0 {
-			t.Fatalf("unexpected external_lookup values: %#v", cfg.ExternalLookup)
-		}
+		assertExternalLookupState(t, &cfg.ExternalLookup, &ExternalLookupConfig{
+			Status: domain.ExternalLookupDisabled,
+		})
 	})
 
-	t.Run("disabled_without_endpoint_or_timeout", func(t *testing.T) {
+	t.Run("disabled_ignores_invalid_semantics", func(t *testing.T) {
 		dir, absent := t.TempDir(), t.TempDir()
-		writeSource(t, dir, validationConfig+"\n[external_lookup]\nenabled = false\n")
+		writeSource(t, dir, validationConfig+`
+[external_lookup]
+enabled = false
+provider = "unknown"
+endpoint = "ftp://bad"
+timeout = "private-bad-duration-7391"
+api_key = "private-api-key-7391"
+`)
 		cfg, err := load(dir, absent, absent)
 		if err != nil || cfg == nil {
-			t.Fatalf("disabled external_lookup must not require endpoint or timeout: %v", err)
+			t.Fatalf("disabled external_lookup must ignore semantic validity: %v", err)
 		}
-		if cfg.ExternalLookup.Enabled {
-			t.Fatal("external_lookup must remain disabled")
-		}
+		assertExternalLookupState(t, &cfg.ExternalLookup, &ExternalLookupConfig{
+			Provider: "unknown",
+			Endpoint: "ftp://bad",
+			APIKey:   "private-api-key-7391",
+			Status:   domain.ExternalLookupDisabled,
+		})
 	})
 
-	t.Run("disabled_with_invalid_timeout_is_ignored", func(t *testing.T) {
-		dir, absent := t.TempDir(), t.TempDir()
-		writeSource(t, dir, validationConfig+"\n[external_lookup]\nenabled = false\ntimeout = \"private-bad-duration-7391\"\napi_key = \"private-api-key-7391\"\n")
-		cfg, err := load(dir, absent, absent)
-		if err != nil || cfg == nil {
-			t.Fatalf("disabled external_lookup must not validate or fail on timeout: %v", err)
-		}
-		if cfg.ExternalLookup.Enabled {
-			t.Fatal("external_lookup must remain disabled")
-		}
-	})
+	t.Run("enabled_valid_normalizes_and_allows_loopback_and_lan", assertExternalLookupEnabledValid)
+	t.Run("enabled_valid_providers_and_endpoints", assertExternalLookupProvidersAndEndpoints)
+	assertExternalLookupMisconfiguredCases(t)
+}
 
-	t.Run("enabled_valid", func(t *testing.T) {
-		assertExternalLookupEnabledValid(t)
-	})
+func assertExternalLookupState(t *testing.T, got, want *ExternalLookupConfig) {
+	t.Helper()
+	if *got != *want {
+		t.Fatalf("external_lookup = %#v, want %#v", *got, *want)
+	}
+}
 
+func assertExternalLookupProvidersAndEndpoints(t *testing.T) {
+	t.Helper()
+	for _, provider := range []string{
+		"openserp", "openserp:mega", "openserp:google", "openserp:yandex",
+		"openserp:baidu", "openserp:bing", "openserp:duck", "openserp:ecosia",
+	} {
+		for _, endpoint := range []string{
+			"http://127.0.0.1:7000",
+			"http://localhost:7000",
+			"http://[::1]:7000",
+			"http://192.168.1.20:7000",
+			"https://10.0.0.5:8443/search",
+		} {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, fmt.Sprintf("%s\n[external_lookup]\nenabled = true\nprovider = %q\nendpoint = %q\ntimeout = \"5s\"\n", validationConfig, provider, endpoint))
+			cfg, err := load(dir, absent, absent)
+			if err != nil || cfg == nil {
+				t.Fatalf("provider=%q endpoint=%q must load cleanly: %v", provider, endpoint, err)
+			}
+			assertExternalLookupState(t, &cfg.ExternalLookup, &ExternalLookupConfig{
+				Enabled:  true,
+				Provider: provider,
+				Endpoint: endpoint,
+				Timeout:  5 * time.Second,
+				Status:   domain.ExternalLookupReady,
+			})
+		}
+	}
+}
+
+func assertExternalLookupMisconfiguredCases(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
-		name    string
-		section string
-		stage   LoadStage
-		key     string
+		name       string
+		section    string
+		wantReason domain.ExternalLookupMisconfigReason
 	}{
-		{
-			name:    "enabled_missing_endpoint",
-			section: "\n[external_lookup]\nenabled = true\ntimeout = \"5s\"\napi_key = \"private-api-key-7391\"\n",
-			stage:   StageValidate,
-			key:     "external_lookup.endpoint",
-		},
-		{
-			name:    "enabled_missing_timeout",
-			section: "\n[external_lookup]\nenabled = true\nendpoint = \"http://127.0.0.1:7000\"\napi_key = \"private-api-key-7391\"\n",
-			stage:   StageValidate,
-			key:     "external_lookup.timeout",
-		},
-		{
-			name:    "enabled_zero_timeout",
-			section: "\n[external_lookup]\nenabled = true\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"0s\"\napi_key = \"private-api-key-7391\"\n",
-			stage:   StageValidate,
-			key:     "external_lookup.timeout",
-		},
-		{
-			name:    "enabled_negative_timeout",
-			section: "\n[external_lookup]\nenabled = true\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"-1s\"\napi_key = \"private-api-key-7391\"\n",
-			stage:   StageValidate,
-			key:     "external_lookup.timeout",
-		},
-		{
-			name:    "enabled_invalid_timeout_format",
-			section: "\n[external_lookup]\nenabled = true\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"private-bad-duration-7391\"\napi_key = \"private-api-key-7391\"\n",
-			stage:   StageDecode,
-			key:     "external_lookup.timeout",
-		},
+		{"missing_provider_absent", "\n[external_lookup]\nenabled = true\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigMissingProvider},
+		{"missing_provider_whitespace", "\n[external_lookup]\nenabled = true\nprovider = \"   \"\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigMissingProvider},
+		{"unknown_provider_bare", "\n[external_lookup]\nenabled = true\nprovider = \"tmdb\"\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigUnknownProvider},
+		{"unknown_provider_empty_engine", "\n[external_lookup]\nenabled = true\nprovider = \"openserp:\"\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigUnknownProvider},
+		{"unknown_provider_unsupported_engine", "\n[external_lookup]\nenabled = true\nprovider = \"openserp:yahoo\"\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigUnknownProvider},
+		{"missing_endpoint_absent", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigMissingEndpoint},
+		{"missing_endpoint_whitespace", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"   \"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigMissingEndpoint},
+		{"invalid_endpoint_ftp", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"ftp://127.0.0.1:7000\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigInvalidEndpoint},
+		{"invalid_endpoint_empty_host", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://:7000\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigInvalidEndpoint},
+		{"invalid_endpoint_userinfo", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://user:secret@127.0.0.1:7000\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigInvalidEndpoint},
+		{"invalid_endpoint_fragment", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://127.0.0.1:7000#frag\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigInvalidEndpoint},
+		{"invalid_endpoint_control_char", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://127.0.0.1:7000/a\\u0000b\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigInvalidEndpoint},
+		{"invalid_endpoint_newline", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://127.0.0.1:7000/a\\nb\"\ntimeout = \"5s\"\n", domain.ExternalLookupMisconfigInvalidEndpoint},
+		{"missing_timeout_absent", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://127.0.0.1:7000\"\napi_key = \"private-api-key-7391\"\n", domain.ExternalLookupMisconfigMissingTimeout},
+		{"missing_timeout_empty", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"\"\n", domain.ExternalLookupMisconfigMissingTimeout},
+		{"invalid_timeout_zero", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"0s\"\n", domain.ExternalLookupMisconfigInvalidTimeout},
+		{"invalid_timeout_negative", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"-1s\"\n", domain.ExternalLookupMisconfigInvalidTimeout},
+		{"invalid_timeout_format", "\n[external_lookup]\nenabled = true\nprovider = \"openserp\"\nendpoint = \"http://127.0.0.1:7000\"\ntimeout = \"private-bad-duration-7391\"\n", domain.ExternalLookupMisconfigInvalidTimeout},
+		{"check_order_provider_before_endpoint_and_timeout", "\n[external_lookup]\nenabled = true\n", domain.ExternalLookupMisconfigMissingProvider},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, absent := t.TempDir(), t.TempDir()
 			writeSource(t, dir, validationConfig+tc.section)
 			cfg, err := load(dir, absent, absent)
-			_ = requireValidationLoadError(t, cfg, err, LoadError{
-				Stage: tc.stage, Source: filepath.Join(dir, "config.toml"), Key: tc.key,
-			}, "private-api-key-7391", "private-bad-duration-7391")
+			if err != nil || cfg == nil {
+				t.Fatalf("misconfigured external_lookup must degrade softly, got err=%v", err)
+			}
+			if cfg.ExternalLookup.Status != domain.ExternalLookupMisconfigured || cfg.ExternalLookup.MisconfigReason != tc.wantReason || cfg.ExternalLookup.Timeout != 0 {
+				t.Fatalf("got status=%q reason=%q timeout=%v, want misconfigured/%q/0", cfg.ExternalLookup.Status, cfg.ExternalLookup.MisconfigReason, cfg.ExternalLookup.Timeout, tc.wantReason)
+			}
 		})
 	}
 }
@@ -376,17 +424,190 @@ func assertExternalLookupEnabledValid(t *testing.T) {
 	writeSource(t, dir, validationConfig+`
 [external_lookup]
 enabled = true
-provider = "openserp"
-endpoint = "http://127.0.0.1:7000"
+provider = "  OpenSERP:Yandex  "
+endpoint = "  http://192.168.1.20:7000  "
 timeout = "5s"
+language = "  ru  "
 api_key = "private-api-key-7391"
 `)
 	cfg, err := load(dir, absent, absent)
 	if err != nil || cfg == nil {
 		t.Fatalf("valid enabled external_lookup must load: %v", err)
 	}
-	if !cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Provider != "openserp" || cfg.ExternalLookup.Endpoint != "http://127.0.0.1:7000" || cfg.ExternalLookup.Timeout != 5*time.Second || cfg.ExternalLookup.APIKey != "private-api-key-7391" {
-		t.Fatalf("unexpected external_lookup settings: %#v", cfg.ExternalLookup)
+	assertExternalLookupState(t, &cfg.ExternalLookup, &ExternalLookupConfig{
+		Enabled:  true,
+		Provider: "openserp:yandex",
+		Endpoint: "http://192.168.1.20:7000",
+		Timeout:  5 * time.Second,
+		Language: "ru",
+		APIKey:   "private-api-key-7391",
+		Status:   domain.ExternalLookupReady,
+	})
+}
+
+func TestLoadExternalLookupEnvOverrides(t *testing.T) {
+	sourceEnvironment(t)
+	clearExtLookupEnv(t)
+
+	t.Run("all_five_override_toml_and_api_key_ignored", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig+`
+[external_lookup]
+enabled = false
+provider = "openserp"
+endpoint = "http://127.0.0.1:1111"
+timeout = "2s"
+language = "en"
+api_key = "toml-api-key-7391"
+`)
+		t.Setenv("EXT_LOOKUP_ENABLED", "true")
+		t.Setenv("EXT_LOOKUP_PROVIDER", "OpenSERP:Mega")
+		t.Setenv("EXT_LOOKUP_ENDPOINT", "http://192.168.1.50:7000")
+		t.Setenv("EXT_LOOKUP_TIMEOUT", "12s")
+		t.Setenv("EXT_LOOKUP_LANGUAGE", "ru")
+		t.Setenv("EXT_LOOKUP_API_KEY", "env-api-key-should-be-ignored")
+
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil {
+			t.Fatalf("env overrides must load cleanly: %v", err)
+		}
+		//nolint:gosec // G101: тестовое значение фикстуры для проверки игнорирования EXT_LOOKUP_API_KEY
+		assertExternalLookupState(t, &cfg.ExternalLookup, &ExternalLookupConfig{
+			Enabled:  true,
+			Provider: "openserp:mega",
+			Endpoint: "http://192.168.1.50:7000",
+			Timeout:  12 * time.Second,
+			Language: "ru",
+			APIKey:   "toml-api-key-7391",
+			Status:   domain.ExternalLookupReady,
+		})
+	})
+
+	t.Run("empty_env_values_preserve_toml", func(t *testing.T) {
+		clearExtLookupEnv(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig+`
+[external_lookup]
+enabled = true
+provider = "openserp:google"
+endpoint = "http://127.0.0.1:7000"
+timeout = "7s"
+language = "ja"
+`)
+		t.Setenv("EXT_LOOKUP_ENABLED", "")
+		t.Setenv("EXT_LOOKUP_PROVIDER", "")
+		t.Setenv("EXT_LOOKUP_ENDPOINT", "")
+		t.Setenv("EXT_LOOKUP_TIMEOUT", "")
+		t.Setenv("EXT_LOOKUP_LANGUAGE", "")
+		t.Setenv("EXT_LOOKUP_API_KEY", "env-api-key-should-be-ignored")
+
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil {
+			t.Fatalf("empty env overrides must preserve TOML values: %v", err)
+		}
+		assertExternalLookupState(t, &cfg.ExternalLookup, &ExternalLookupConfig{
+			Enabled:  true,
+			Provider: "openserp:google",
+			Endpoint: "http://127.0.0.1:7000",
+			Timeout:  7 * time.Second,
+			Language: "ja",
+			Status:   domain.ExternalLookupReady,
+		})
+	})
+
+	t.Run("env_can_disable_enabled_toml", func(t *testing.T) {
+		clearExtLookupEnv(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig+"\n[external_lookup]\nenabled = true\nprovider = \"bad\"\n")
+		t.Setenv("EXT_LOOKUP_ENABLED", "false")
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil {
+			t.Fatalf("EXT_LOOKUP_ENABLED=false must load cleanly: %v", err)
+		}
+		assertExternalLookupState(t, &cfg.ExternalLookup, &ExternalLookupConfig{
+			Provider: "bad",
+			Status:   domain.ExternalLookupDisabled,
+		})
+	})
+}
+
+func TestLoadExternalLookupFatalErrors(t *testing.T) {
+	sourceEnvironment(t)
+	clearExtLookupEnv(t)
+
+	t.Run("invalid_toml_syntax", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig+"\n[external_lookup\napi_key = \"private-api-key-7391\"\n")
+		cfg, err := load(dir, absent, absent)
+		_ = requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageParse, Source: filepath.Join(dir, "config.toml"),
+		}, "private-api-key-7391")
+	})
+
+	for _, value := range []string{"private-bad-bool-7391", "2"} {
+		t.Run("invalid_env_enabled/"+value, func(t *testing.T) {
+			clearExtLookupEnv(t)
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationConfig+"\n[external_lookup]\napi_key = \"private-api-key-7391\"\n")
+			t.Setenv("EXT_LOOKUP_ENABLED", value)
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageDecode, Source: "EXT_LOOKUP_ENABLED", Key: "external_lookup.enabled",
+			}, value, "private-api-key-7391")
+			if !errors.Is(got, strconv.ErrSyntax) {
+				t.Fatalf("expected strconv.ErrSyntax, got %v", got.Err)
+			}
+			if !strings.Contains(got.Error(), "expected a boolean") {
+				t.Fatalf("expected boolean diagnostic, got %q", got.Error())
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		section string
+		key     string
+	}{
+		{
+			name:    "non_bool_enabled_string",
+			section: "\n[external_lookup]\nenabled = \"true\"\napi_key = \"private-api-key-7391\"\n",
+			key:     "external_lookup.enabled",
+		},
+		{
+			name:    "non_string_provider",
+			section: "\n[external_lookup]\nenabled = true\nprovider = 123\napi_key = \"private-api-key-7391\"\n",
+			key:     "external_lookup.provider",
+		},
+		{
+			name:    "non_string_endpoint",
+			section: "\n[external_lookup]\nenabled = true\nendpoint = [\"http://127.0.0.1:7000\"]\napi_key = \"private-api-key-7391\"\n",
+			key:     "external_lookup.endpoint",
+		},
+		{
+			name:    "non_string_language",
+			section: "\n[external_lookup]\nenabled = true\nlanguage = true\napi_key = \"private-api-key-7391\"\n",
+			key:     "external_lookup.language",
+		},
+		{
+			name:    "non_string_timeout_enabled",
+			section: "\n[external_lookup]\nenabled = true\ntimeout = 5\napi_key = \"private-api-key-7391\"\n",
+			key:     "external_lookup.timeout",
+		},
+		{
+			name:    "non_string_timeout_disabled",
+			section: "\n[external_lookup]\nenabled = false\ntimeout = [\"5s\"]\napi_key = \"private-api-key-7391\"\n",
+			key:     "external_lookup.timeout",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearExtLookupEnv(t)
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationConfig+tc.section)
+			cfg, err := load(dir, absent, absent)
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: tc.key,
+			}, "private-api-key-7391")
+		})
 	}
 }
 
@@ -409,6 +630,9 @@ func TestLoadEmbeddedDefaultsAndExampleRedaction(t *testing.T) {
 	if !strings.Contains(text, `api_key = ''`) && !strings.Contains(text, `api_key = ""`) {
 		t.Fatalf("example config must keep api_key empty:\n%s", text)
 	}
+	if !strings.Contains(text, `language = ''`) && !strings.Contains(text, `language = ""`) {
+		t.Fatalf("example config must include empty language default:\n%s", text)
+	}
 }
 
 func assertEmbeddedDefaults(t *testing.T, cfg *Config) {
@@ -425,7 +649,12 @@ func assertEmbeddedDefaults(t *testing.T, cfg *Config) {
 	if cfg.Redownload.Strategy != domain.RedownloadManual {
 		t.Fatalf("embedded redownload strategy = %q, want %q", cfg.Redownload.Strategy, domain.RedownloadManual)
 	}
-	if cfg.ExternalLookup.Enabled || cfg.ExternalLookup.Timeout != 5*time.Second || cfg.ExternalLookup.APIKey != "" {
+	if cfg.ExternalLookup.Enabled ||
+		cfg.ExternalLookup.Timeout != 5*time.Second ||
+		cfg.ExternalLookup.Language != "" ||
+		cfg.ExternalLookup.APIKey != "" ||
+		cfg.ExternalLookup.Status != domain.ExternalLookupDisabled ||
+		cfg.ExternalLookup.MisconfigReason != domain.ExternalLookupMisconfigNone {
 		t.Fatalf("embedded external_lookup values do not match defaults: %#v", cfg.ExternalLookup)
 	}
 }

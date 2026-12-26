@@ -94,7 +94,7 @@ func (e *LoadError) decodeReason() string {
 		return "integer out of range"
 	case e.Source == webPortEnv:
 		return "expected an integer"
-	case e.Source == qbitSSLIgnoreEnv:
+	case e.Source == qbitSSLIgnoreEnv || e.Source == extLookupEnabledEnv:
 		return "expected a boolean"
 	case e.Key == "qbittorrent.timeout" || e.Key == "qbittorrent.retry_delay" || e.Key == "external_lookup.timeout":
 		return "expected a duration string such as 30s"

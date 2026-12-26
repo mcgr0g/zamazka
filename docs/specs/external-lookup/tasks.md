@@ -7,8 +7,8 @@
   - _Boundary: Domain (internal/domain)_
   - _Requirements: 1.1, 2.1, 2.2, 2.4, 4.3, 4.4, 5.1, 5.2_
 
-- [ ] 2. Конфигурация, построитель запроса, адаптер OpenSERP и модель обзора
-- [ ] 2.1 (P) Обновить конфигурацию: поле `language`, пять переменных `EXT_LOOKUP_*`, мягкая деградация и синхронизация документации
+- [x] 2. Конфигурация, построитель запроса, адаптер OpenSERP и модель обзора
+- [x] 2.1 (P) Обновить конфигурацию: поле `language`, пять переменных `EXT_LOOKUP_*`, мягкая деградация и синхронизация документации
   - Добавить `language = ""` в секцию `[external_lookup]` встроенного `internal/infra/config/config.toml` (без раздувания комментариями) и поля `Language`, `Status`, `MisconfigReason` в `ExternalLookupConfig` (`internal/infra/config/config.go`, `load_error.go`), сохранив существующие поля для совместимости сборки смежных пакетов.
   - Поддержать ровно пять переопределений окружения (`EXT_LOOKUP_ENABLED`, `EXT_LOOKUP_PROVIDER`, `EXT_LOOKUP_ENDPOINT`, `EXT_LOOKUP_TIMEOUT`, `EXT_LOOKUP_LANGUAGE`); не добавлять `EXT_LOOKUP_API_KEY` и не изменять `mise.toml`.
   - Сохранить фатальность синтаксических ошибок TOML, неверных типов полей и не-bool `EXT_LOOKUP_ENABLED`, а неполную или семантически непригодную настройку включённого `[external_lookup]` (все 6 кодов `MisconfigReason`) переводить в `Status = misconfigured` без остановки запуска.
@@ -16,13 +16,13 @@
   - _Boundary: Config (internal/infra/config, config docs)_
   - _Depends: 1.1_
   - _Requirements: 2.1, 4.1, 4.2, 4.3, 4.4, 4.5_
-- [ ] 2.2 (P) Реализовать фильтрацию основных видеофайлов и чистую сборку поискового запроса
+- [x] 2.2 (P) Реализовать фильтрацию основных видеофайлов и чистую сборку поискового запроса
   - Создать `internal/mediaparse/lookup_query.go` с `FilterPrimaryVideoPaths` поверх `newMediaClassifier` и `AnimeExtrasRules` (исключая немедийные файлы, шрифты, постеры, `extra`, `.nfo`, `.ignore` и внешние аудио/субтитровые дорожки) и `BuildExternalLookupQuery` для трёх источников (`title`, `files` — 1 файл / 2+ упорядоченное пересечение токенов / при `n >= 3` и пустом строгом пересечении фоллбэк на `>= ceil(n/2)`, `folder` с фоллбэком на `detectCommonRootFolder`) без дублирования стратегий парсера.
   - Покрыть `internal/mediaparse/lookup_query_test.go` все три источника, фильтрацию служебных и бонусных файлов, однофайловые и многофайловые кейсы.
   - _Boundary: Mediaparse (internal/mediaparse)_
   - _Depends: 1.1_
   - _Requirements: 1.2, 1.3, 1.5, 1.7, 1.8_
-- [ ] 2.3 (P) Реализовать адаптер OpenSERP v2/v1 и проверку доступности `/health`
+- [x] 2.3 (P) Реализовать адаптер OpenSERP v2/v1 и проверку доступности `/health`
   - Создать `internal/infra/search/openserp.go` с `ParseProviderSpec` (`openserp`, `openserp:mega`, `openserp:{google,yandex,baidu,bing,duck,ecosia}`), `ValidateEndpointURL` (строго `http`/`https`, без `userinfo` и `#fragment`, `loopback`/LAN по умолчанию без отдельного флага) и `OpenSERPClient` с собственным `http.Transport` (стандартная проверка TLS без наследования `qbittorrent.ssl_ignore`).
   - Реализовать `Search`: подсказка типа контента (`фильм`/`сериал`/`аниме` для `ru` или пустого языка; `movie`/`series`/`anime` для `en`, если слово ещё отсутствует в запросе), `&lang=`, `limit=10`, лимит тела `2 MiB`, декодирование конверта v2 (`SearchEnvelope`/`MegaSearchEnvelope` + `knowledge_panel` из `serp_features`) и плоского массива v1, отсев рекламы, дедупликация до 8 вариантов, сохранение `Title` без обрезки и `Context` до 180 рун, маппинг `ErrorResponse` и HTTP-кодов в доменные sentinel-ошибки без утечки сырого тела.
   - Реализовать `CheckHealth` через `GET /health` (`healthy`/`degraded`/`unhealthy`, `engines[]`, совместимость с `200` без `engines`).
@@ -30,7 +30,7 @@
   - _Boundary: Search Adapter (internal/infra/search)_
   - _Depends: 1.1_
   - _Requirements: 1.1, 2.2, 2.3, 2.4, 2.5, 4.2, 4.4, 4.5, 5.2_
-- [ ] 2.4 (P) Расширить модель снимка состояния `environment.Info`
+- [x] 2.4 (P) Расширить модель снимка состояния `environment.Info`
   - Добавить поля `ExternalLookupStatus`, `ExternalLookupMisconfigReason`, `ExternalLookupLanguage` в `internal/usecase/environment/info.go` (сохраняя прежние поля для совместимости сборки до волны 4) и покрыть изменения тестами в `internal/usecase/environment/info_test.go`.
   - _Boundary: Environment Snapshot (internal/usecase/environment)_
   - _Depends: 1.1_

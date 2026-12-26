@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"zamazka/internal/domain"
 
@@ -22,14 +23,19 @@ import (
 var defaultConfigFile []byte // Встраиваем дефолтный конфиг репозитория
 
 const (
-	minWebPort       = 1
-	maxWebPort       = 65535
-	dataDirEnv       = "DATA_DIR"
-	webPortEnv       = "WEB_PORT"
-	qbitAddressEnv   = "QBIT_ADDRESS"
-	qbitSSLIgnoreEnv = "QBIT_SSL_IGNORE"
-	qbitUsernameEnv  = "QBIT_USERNAME"
-	qbitPasswordEnv  = "QBIT_PASSWORD"
+	minWebPort           = 1
+	maxWebPort           = 65535
+	dataDirEnv           = "DATA_DIR"
+	webPortEnv           = "WEB_PORT"
+	qbitAddressEnv       = "QBIT_ADDRESS"
+	qbitSSLIgnoreEnv     = "QBIT_SSL_IGNORE"
+	qbitUsernameEnv      = "QBIT_USERNAME"
+	qbitPasswordEnv      = "QBIT_PASSWORD"
+	extLookupEnabledEnv  = "EXT_LOOKUP_ENABLED"
+	extLookupProviderEnv = "EXT_LOOKUP_PROVIDER"
+	extLookupEndpointEnv = "EXT_LOOKUP_ENDPOINT"
+	extLookupTimeoutEnv  = "EXT_LOOKUP_TIMEOUT"
+	extLookupLanguageEnv = "EXT_LOOKUP_LANGUAGE"
 )
 
 type Config struct {
@@ -63,11 +69,14 @@ type RedownloadConfig struct {
 }
 
 type ExternalLookupConfig struct {
-	Enabled  bool   `mapstructure:"enabled"`
-	Provider string `mapstructure:"provider"`
-	Endpoint string `mapstructure:"endpoint"`
-	Timeout  time.Duration
-	APIKey   string `mapstructure:"api_key"`
+	Enabled         bool   `mapstructure:"enabled"`
+	Provider        string `mapstructure:"provider"`
+	Endpoint        string `mapstructure:"endpoint"`
+	Timeout         time.Duration
+	Language        string `mapstructure:"language"`
+	APIKey          string `mapstructure:"api_key"`
+	Status          domain.ExternalLookupStatusKind
+	MisconfigReason domain.ExternalLookupMisconfigReason
 }
 
 type DataConfig struct {
@@ -183,12 +192,11 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		return nil, err
 	}
 	cfg.Redownload.Strategy = domain.RedownloadStrategy(redownloadStrategy)
-	lookupTimeout, hasLookupTimeout, err := decodeExternalLookupTimeout(v, source, cfg.ExternalLookup.Enabled)
+	rawLookupTimeout, err := decodeString(v, keySource(source, envSources, "external_lookup.timeout"), "external_lookup.timeout")
 	if err != nil {
 		return nil, err
 	}
-	cfg.ExternalLookup.Timeout = lookupTimeout
-	if err := cfg.validate(source, envSources, hasLookupTimeout); err != nil {
+	if err := cfg.validate(source, envSources, rawLookupTimeout); err != nil {
 		return nil, err
 	}
 
@@ -311,6 +319,10 @@ func applyEnvironment(v *viper.Viper) (map[string]string, error) {
 		{qbitAddressEnv, "qbittorrent.address"},
 		{qbitUsernameEnv, "qbittorrent.username"},
 		{qbitPasswordEnv, "qbittorrent.password"},
+		{extLookupProviderEnv, "external_lookup.provider"},
+		{extLookupEndpointEnv, "external_lookup.endpoint"},
+		{extLookupTimeoutEnv, "external_lookup.timeout"},
+		{extLookupLanguageEnv, "external_lookup.language"},
 	} {
 		if value := os.Getenv(override.name); value != "" {
 			v.Set(override.key, value)
@@ -332,6 +344,14 @@ func applyEnvironment(v *viper.Viper) (map[string]string, error) {
 		}
 		v.Set("qbittorrent.ssl_ignore", sslIgnore)
 		sources["qbittorrent.ssl_ignore"] = qbitSSLIgnoreEnv
+	}
+	if value := os.Getenv(extLookupEnabledEnv); value != "" {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, &LoadError{Stage: StageDecode, Source: extLookupEnabledEnv, Key: "external_lookup.enabled", Err: err}
+		}
+		v.Set("external_lookup.enabled", enabled)
+		sources["external_lookup.enabled"] = extLookupEnabledEnv
 	}
 	return sources, nil
 }
@@ -362,33 +382,7 @@ func decodeDuration(v *viper.Viper, source, key string) (time.Duration, error) {
 	return duration, nil
 }
 
-func decodeExternalLookupTimeout(v *viper.Viper, source string, enabled bool) (time.Duration, bool, error) {
-	duration, ok, err := decodeOptionalDuration(v, source, "external_lookup.timeout")
-	if err != nil {
-		if enabled {
-			return 0, false, err
-		}
-		return 0, false, nil
-	}
-	return duration, ok, nil
-}
-
-func decodeOptionalDuration(v *viper.Viper, source, key string) (time.Duration, bool, error) {
-	text, err := decodeString(v, source, key)
-	if err != nil {
-		return 0, false, err
-	}
-	if text == "" {
-		return 0, false, nil
-	}
-	duration, err := time.ParseDuration(text)
-	if err != nil {
-		return 0, false, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: err}
-	}
-	return duration, true, nil
-}
-
-func (c *Config) validate(source string, envSources map[string]string, hasLookupTimeout bool) error {
+func (c *Config) validate(source string, envSources map[string]string, rawLookupTimeout string) error {
 	for _, field := range [...]struct {
 		key     string
 		missing bool
@@ -443,7 +437,8 @@ func (c *Config) validate(source string, envSources map[string]string, hasLookup
 	if _, err := domain.NormalizeWebBasePath(c.Web.BasePath); err != nil {
 		return &LoadError{Stage: StageValidate, Source: source, Key: "web.base_path", Err: errWebBasePath}
 	}
-	return c.validateExternalLookup(source, hasLookupTimeout)
+	c.evaluateExternalLookup(rawLookupTimeout)
+	return nil
 }
 
 func (c *Config) validateQBittorrent(source string, envSources map[string]string) error {
@@ -464,20 +459,86 @@ func (c *Config) validateQBittorrent(source string, envSources map[string]string
 	return validateCategories(source, &c.QBittorrent)
 }
 
-func (c *Config) validateExternalLookup(source string, hasLookupTimeout bool) error {
+func (c *Config) evaluateExternalLookup(rawTimeout string) {
 	if !c.ExternalLookup.Enabled {
-		return nil
+		if duration, err := time.ParseDuration(rawTimeout); err == nil {
+			c.ExternalLookup.Timeout = duration
+		}
+		c.ExternalLookup.Status = domain.ExternalLookupDisabled
+		c.ExternalLookup.MisconfigReason = domain.ExternalLookupMisconfigNone
+		return
 	}
-	if strings.TrimSpace(c.ExternalLookup.Endpoint) == "" {
-		return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.endpoint", Err: errRequiredValue}
+	provider := strings.ToLower(strings.TrimSpace(c.ExternalLookup.Provider))
+	if provider == "" {
+		c.setExternalLookupMisconfigured(domain.ExternalLookupMisconfigMissingProvider)
+		return
 	}
-	if !hasLookupTimeout {
-		return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.timeout", Err: errRequiredValue}
+	if !isValidExternalLookupProvider(provider) {
+		c.setExternalLookupMisconfigured(domain.ExternalLookupMisconfigUnknownProvider)
+		return
 	}
-	if c.ExternalLookup.Timeout <= 0 {
-		return &LoadError{Stage: StageValidate, Source: source, Key: "external_lookup.timeout", Err: errPositiveDuration}
+	endpoint := strings.TrimSpace(c.ExternalLookup.Endpoint)
+	if endpoint == "" {
+		c.setExternalLookupMisconfigured(domain.ExternalLookupMisconfigMissingEndpoint)
+		return
 	}
-	return nil
+	if !isValidExternalLookupEndpoint(endpoint) {
+		c.setExternalLookupMisconfigured(domain.ExternalLookupMisconfigInvalidEndpoint)
+		return
+	}
+	if rawTimeout == "" {
+		c.setExternalLookupMisconfigured(domain.ExternalLookupMisconfigMissingTimeout)
+		return
+	}
+	duration, err := time.ParseDuration(rawTimeout)
+	if err != nil || duration <= 0 {
+		c.setExternalLookupMisconfigured(domain.ExternalLookupMisconfigInvalidTimeout)
+		return
+	}
+	c.ExternalLookup.Provider = provider
+	c.ExternalLookup.Endpoint = endpoint
+	c.ExternalLookup.Language = strings.TrimSpace(c.ExternalLookup.Language)
+	c.ExternalLookup.Timeout = duration
+	c.ExternalLookup.Status = domain.ExternalLookupReady
+	c.ExternalLookup.MisconfigReason = domain.ExternalLookupMisconfigNone
+}
+
+func (c *Config) setExternalLookupMisconfigured(reason domain.ExternalLookupMisconfigReason) {
+	c.ExternalLookup.Timeout = 0
+	c.ExternalLookup.Status = domain.ExternalLookupMisconfigured
+	c.ExternalLookup.MisconfigReason = reason
+}
+
+func isValidExternalLookupProvider(provider string) bool {
+	switch provider {
+	case "openserp",
+		"openserp:mega",
+		"openserp:google",
+		"openserp:yandex",
+		"openserp:baidu",
+		"openserp:bing",
+		"openserp:duck",
+		"openserp:ecosia":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidExternalLookupEndpoint(raw string) bool {
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return (parsed.Scheme == "http" || parsed.Scheme == "https") &&
+		parsed.Hostname() != "" &&
+		parsed.User == nil &&
+		parsed.Fragment == ""
 }
 
 func validateQBittorrentAddress(raw string) error {

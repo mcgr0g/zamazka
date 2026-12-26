@@ -216,14 +216,7 @@ func TestWriteExamplePreservesCommentsAndRedactsCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("example output must parse with decodeTOML: %v", err)
 	}
-	if parsed.GetString("qbittorrent.username") != examplePlaceholder ||
-		parsed.GetString("qbittorrent.password") != examplePlaceholder ||
-		parsed.GetString("external_lookup.api_key") != "" {
-		t.Fatalf("parsed example credentials mismatch: user=%q pass=%q key=%q",
-			parsed.GetString("qbittorrent.username"),
-			parsed.GetString("qbittorrent.password"),
-			parsed.GetString("external_lookup.api_key"))
-	}
+	assertExampleCredentialsAndLanguage(t, example, parsed.GetString("qbittorrent.username"), parsed.GetString("qbittorrent.password"), parsed.GetString("external_lookup.api_key"), parsed.GetString("external_lookup.language"))
 
 	dir, absent := t.TempDir(), t.TempDir()
 	writeSource(t, dir, example)
@@ -231,8 +224,16 @@ func TestWriteExamplePreservesCommentsAndRedactsCredentials(t *testing.T) {
 	if err != nil || cfg == nil {
 		t.Fatalf("example output must load cleanly: %v", err)
 	}
-	if cfg.QBittorrent.Username != examplePlaceholder || cfg.QBittorrent.Password != examplePlaceholder || cfg.ExternalLookup.APIKey != "" {
-		t.Fatalf("loaded example credentials mismatch: user=%q pass=%q key=%q", cfg.QBittorrent.Username, cfg.QBittorrent.Password, cfg.ExternalLookup.APIKey)
+	assertExampleCredentialsAndLanguage(t, example, cfg.QBittorrent.Username, cfg.QBittorrent.Password, cfg.ExternalLookup.APIKey, cfg.ExternalLookup.Language)
+}
+
+func assertExampleCredentialsAndLanguage(t *testing.T, example, user, pass, key, lang string) {
+	t.Helper()
+	if !strings.Contains(example, `language = ""`) && !strings.Contains(example, `language = ''`) {
+		t.Fatalf("example output must include language default:\n%s", example)
+	}
+	if user != examplePlaceholder || pass != examplePlaceholder || key != "" || lang != "" {
+		t.Fatalf("example credentials/language mismatch: user=%q pass=%q key=%q lang=%q", user, pass, key, lang)
 	}
 }
 

@@ -37,6 +37,7 @@ enabled = false
 provider = ""
 endpoint = ""
 timeout = "5s"
+language = ""
 api_key = ""
 
 [name_parser]
