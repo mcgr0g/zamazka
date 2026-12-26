@@ -1,6 +1,6 @@
 # План реализации: post-actions
 
-- [ ] 1. Основа: доменные контракты и хранилище истории в SQLite
+- [x] 1. Основа: доменные контракты и хранилище истории в SQLite
 - [x] 1.1 Определить доменные контракты действий после обогащения и расширить `domain.Anime`
   - Создать `internal/domain/post_actions.go` с доменными типами контекста карточки (`PostActionCardState`), формы и предпросмотра правки (`PostActionEditView`, `PostActionRenameRequest`, `PostActionPlannedRename`), исходов операций (`PostActionRenameOutcome`, `PostActionStep`, `PostActionPosterOutcome`, `PostActionNFOOutcome`), структур `PostActionPosterRequest`, `PostActionNFORequest`, `EpisodeNFO`, `DownloadedPoster`, `PostActionFileMove`, `PostActionMovedFile`, `PostActionDirCleanupResult`, `PostActionTorrentView`, `PostActionRecord`, `PostActionDBUpdate` и sentinel-ошибок сценариев (многопольные структуры передавать в контрактах по указателю `*T` по правилам `development.md`).
   - Добавить поле `PosterURL string` в `domain.Anime` (`internal/domain/entity.go`) и опциональное поле `MovieVersion string` в `domain.EnrichmentFact` (`internal/domain/processing_history.go`).
@@ -8,7 +8,7 @@
   - _Boundary: Domain Contracts_
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.3, 3.4, 3.5, 4.1, 4.2, 4.3, 4.4, 5.1, 5.2, 5.3, 5.4, 5.5_
 
-- [ ] 1.2 Обновить стартовую схему SQLite, репозиторий пост-действий и модель данных
+- [x] 1.2 Обновить стартовую схему SQLite, репозиторий пост-действий и модель данных
   - В `internal/infra/db/migrations/001_init.up.sql` добавить колонку `poster_url TEXT NOT NULL DEFAULT ''` в таблицу `anime` и синхронизировать `docs/system/data-model.md`.
   - В `internal/infra/db/repository.go` и `internal/infra/db/processing_history.go` поддержать чтение и запись `anime.poster_url`.
   - Создать `internal/infra/db/post_actions.go`: реализовать `GetCompletedForPostActions` (чтение завершённого агрегата с `CustomPattern`, `PosterURL`, `Year`/`Season`, `PlanJSON`, `SavePath`, `TargetPath`, `Mode`), `UpdateCompletedPostActions` (транзакционная сверка и смена `history_revision`, обновление метаданных, сводки, факта, дельты `external_files` и контрольных точек `anime_remux_episodes` для `remux` без перезаписи `plan_json` и `plan_digest`) и `ListForeignExternalPaths`.

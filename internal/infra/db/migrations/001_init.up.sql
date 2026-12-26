@@ -75,6 +75,7 @@ CREATE TABLE anime (
     voice_groups_json TEXT NOT NULL DEFAULT '[]',
     subtitle_groups_json TEXT NOT NULL DEFAULT '[]',
     custom_pattern TEXT NOT NULL DEFAULT '',
+    poster_url TEXT NOT NULL DEFAULT '',
     plan_json TEXT NOT NULL DEFAULT '',
     plan_digest TEXT NOT NULL DEFAULT '',
     completed_at DATETIME NULL,

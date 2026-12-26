@@ -220,16 +220,16 @@ type rowScanner interface {
 
 const animeSelectColumns = `id, torrent_hash, title, season, detected_base, detected_parts,
 	strategy, mode, processing_status, processing_error, applied, orphaned, save_path,
-	target_path, voice_groups_json, subtitle_groups_json, custom_pattern, plan_json, plan_digest, created_at, updated_at`
+	target_path, voice_groups_json, subtitle_groups_json, custom_pattern, poster_url, plan_json, plan_digest, created_at, updated_at`
 
 func scanAnimeRow(row rowScanner) (*domain.Anime, error) {
 	var a domain.Anime
-	var detectedBase, partsJSON, targetPath, voiceJSON, subtitleJSON, customPattern, planJSON, planDigest sql.NullString
+	var detectedBase, partsJSON, targetPath, voiceJSON, subtitleJSON, customPattern, posterURL, planJSON, planDigest sql.NullString
 
 	if err := row.Scan(
 		&a.ID, &a.TorrentHash, &a.Title, &a.Season, &detectedBase, &partsJSON,
 		&a.Strategy, &a.Mode, &a.ProcessingStatus, &a.ProcessingError, &a.Applied, &a.Orphaned, &a.SavePath,
-		&targetPath, &voiceJSON, &subtitleJSON, &customPattern, &planJSON, &planDigest, &a.CreatedAt, &a.UpdatedAt,
+		&targetPath, &voiceJSON, &subtitleJSON, &customPattern, &posterURL, &planJSON, &planDigest, &a.CreatedAt, &a.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -237,6 +237,7 @@ func scanAnimeRow(row rowScanner) (*domain.Anime, error) {
 	a.DetectedBase = detectedBase.String
 	a.TargetPath = targetPath.String
 	a.CustomPattern = customPattern.String
+	a.PosterURL = posterURL.String
 	a.PlanJSON = planJSON.String
 	a.PlanDigest = planDigest.String
 
@@ -314,8 +315,8 @@ func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
 	query := `INSERT INTO anime (
 		id, torrent_hash, title, season, detected_base, detected_parts,
 		strategy, mode, processing_status, processing_error, applied, orphaned, save_path,
-		target_path, voice_groups_json, subtitle_groups_json, custom_pattern, plan_json, plan_digest, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		target_path, voice_groups_json, subtitle_groups_json, custom_pattern, poster_url, plan_json, plan_digest, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 	ON CONFLICT(torrent_hash) DO UPDATE SET
 		title = excluded.title,
 		season = excluded.season,
@@ -332,6 +333,7 @@ func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
 		voice_groups_json = excluded.voice_groups_json,
 		subtitle_groups_json = excluded.subtitle_groups_json,
 		custom_pattern = excluded.custom_pattern,
+		poster_url = excluded.poster_url,
 		plan_json = excluded.plan_json,
 		plan_digest = excluded.plan_digest,
 		updated_at = CURRENT_TIMESTAMP`
@@ -339,7 +341,7 @@ func (r *Repository) SaveAnime(ctx context.Context, a *domain.Anime) error {
 	_, err = r.store.ExecContext(ctx, query,
 		a.ID, a.TorrentHash, a.Title, a.Season, a.DetectedBase, partsJSON,
 		a.Strategy, a.Mode, a.ProcessingStatus, a.ProcessingError, a.Applied, a.Orphaned, a.SavePath,
-		a.TargetPath, voiceJSON, subtitleJSON, a.CustomPattern, a.PlanJSON, a.PlanDigest,
+		a.TargetPath, voiceJSON, subtitleJSON, a.CustomPattern, a.PosterURL, a.PlanJSON, a.PlanDigest,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert anime: %w", err)
@@ -368,6 +370,21 @@ func (r *Repository) UpdateAnimeProcessingStatus(ctx context.Context, hash, stat
 	return nil
 }
 
+const upsertRemuxEpisodeQuery = `INSERT INTO anime_remux_episodes (
+	torrent_hash, episode_number, target_name, target_file_path, video_path,
+	audio_paths_json, subtitle_paths_json, font_paths_json, build_fingerprint, file_size, completed_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+ON CONFLICT(torrent_hash, episode_number) DO UPDATE SET
+	target_name = excluded.target_name,
+	target_file_path = excluded.target_file_path,
+	video_path = excluded.video_path,
+	audio_paths_json = excluded.audio_paths_json,
+	subtitle_paths_json = excluded.subtitle_paths_json,
+	font_paths_json = excluded.font_paths_json,
+	build_fingerprint = excluded.build_fingerprint,
+	file_size = excluded.file_size,
+	completed_at = CURRENT_TIMESTAMP`
+
 // UpsertRemuxEpisode сохраняет или обновляет контрольную точку завершённого эпизода переупаковки.
 //
 //nolint:gocritic // hugeParam: контракт HistoryStore принимает запись эпизода по значению
@@ -385,22 +402,7 @@ func (r *Repository) UpsertRemuxEpisode(ctx context.Context, hash string, rec do
 		return err
 	}
 
-	query := `INSERT INTO anime_remux_episodes (
-		torrent_hash, episode_number, target_name, target_file_path, video_path,
-		audio_paths_json, subtitle_paths_json, font_paths_json, build_fingerprint, file_size, completed_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-	ON CONFLICT(torrent_hash, episode_number) DO UPDATE SET
-		target_name = excluded.target_name,
-		target_file_path = excluded.target_file_path,
-		video_path = excluded.video_path,
-		audio_paths_json = excluded.audio_paths_json,
-		subtitle_paths_json = excluded.subtitle_paths_json,
-		font_paths_json = excluded.font_paths_json,
-		build_fingerprint = excluded.build_fingerprint,
-		file_size = excluded.file_size,
-		completed_at = CURRENT_TIMESTAMP`
-
-	if _, err := r.store.ExecContext(ctx, query,
+	if _, err := r.store.ExecContext(ctx, upsertRemuxEpisodeQuery,
 		hash, rec.EpisodeNumber, rec.TargetName, rec.TargetFilePath, rec.VideoPath,
 		audioJSON, subtitleJSON, fontJSON, rec.BuildFingerprint, rec.FileSize,
 	); err != nil {

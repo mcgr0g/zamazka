@@ -536,10 +536,10 @@ func (r *Repository) SaveCompletedSerial(
 const animeCompletedUpsertQuery = `INSERT INTO anime (
 	id, torrent_hash, title, season, detected_base, detected_parts,
 	strategy, mode, processing_status, processing_error, applied, orphaned, save_path,
-	target_path, voice_groups_json, subtitle_groups_json, custom_pattern, plan_json, plan_digest,
+	target_path, voice_groups_json, subtitle_groups_json, custom_pattern, poster_url, plan_json, plan_digest,
 	completed_at, history_revision, history_summary_json, history_result_json,
 	remux_finalization_json, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, CURRENT_TIMESTAMP)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, CURRENT_TIMESTAMP)
 ON CONFLICT(torrent_hash) DO UPDATE SET
 	title = excluded.title,
 	season = excluded.season,
@@ -556,6 +556,7 @@ ON CONFLICT(torrent_hash) DO UPDATE SET
 	voice_groups_json = excluded.voice_groups_json,
 	subtitle_groups_json = excluded.subtitle_groups_json,
 	custom_pattern = excluded.custom_pattern,
+	poster_url = excluded.poster_url,
 	plan_json = excluded.plan_json,
 	plan_digest = excluded.plan_digest,
 	completed_at = excluded.completed_at,
@@ -605,7 +606,7 @@ func (r *Repository) SaveCompletedFlatRename(
 	if _, execErr := tx.ExecContext(ctx, animeCompletedUpsertQuery,
 		row.ID, row.TorrentHash, row.Title, row.Season, row.DetectedBase, partsJSON,
 		row.Strategy, row.Mode, row.ProcessingError, row.Orphaned, row.SavePath,
-		row.TargetPath, voiceJSON, subtitleJSON, row.CustomPattern, row.PlanJSON, row.PlanDigest,
+		row.TargetPath, voiceJSON, subtitleJSON, row.CustomPattern, row.PosterURL, row.PlanJSON, row.PlanDigest,
 		normalized.CompletedAt, string(normalized.Revision), summaryJSON, factJSON,
 	); execErr != nil {
 		return domain.HistoryKey{}, fmt.Errorf("failed to publish flat-rename history: %w", execErr)
