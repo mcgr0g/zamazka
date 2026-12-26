@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -297,5 +298,42 @@ api_key = "secret-api-key-123" # lookup key
 		if !strings.Contains(text, want) {
 			t.Fatalf("renderExample missing %q in:\n%s", want, text)
 		}
+	}
+}
+
+func TestLoadValidatesOrphanScanMin(t *testing.T) {
+	sourceEnvironment(t)
+	for _, tc := range []struct {
+		name    string
+		value   int
+		wantErr bool
+	}{
+		{"zero_disables_schedule", 0, false},
+		{"positive_interval", 10, false},
+		{"negative_rejected", -1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("CONFIG_DIR", dir)
+			fixture := strings.Replace(string(defaultConfigFile), "orphan_scan_min = 10", fmt.Sprintf("orphan_scan_min = %d", tc.value), 1)
+			writeSource(t, dir, fixture)
+
+			cfg, err := Load()
+			if tc.wantErr {
+				got := requireValidationLoadError(t, cfg, err, LoadError{
+					Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "data.orphan_scan_min",
+				})
+				if !errors.Is(got, errNonNegativeMinutes) {
+					t.Fatalf("expected errNonNegativeMinutes, got %v", got.Err)
+				}
+				return
+			}
+			if err != nil || cfg == nil {
+				t.Fatalf("expected valid config for orphan_scan_min=%d, got err=%v", tc.value, err)
+			}
+			if cfg.Data.OrphanScanMin != tc.value {
+				t.Fatalf("cfg.Data.OrphanScanMin = %d, want %d", cfg.Data.OrphanScanMin, tc.value)
+			}
+		})
 	}
 }

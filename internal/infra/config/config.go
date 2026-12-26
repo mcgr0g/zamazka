@@ -409,6 +409,9 @@ func (c *Config) validate(source string, envSources map[string]string, hasLookup
 			return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, field.key), Key: field.key, Err: errRequiredValue}
 		}
 	}
+	if c.Data.OrphanScanMin < 0 {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "data.orphan_scan_min", Err: errNonNegativeMinutes}
+	}
 	if err := c.validateQBittorrent(source, envSources); err != nil {
 		return err
 	}

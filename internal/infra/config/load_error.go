@@ -33,6 +33,7 @@ var (
 	errRedownloadStrategy       = errors.New("expected manual or auto")
 	errPositiveDuration         = errors.New("expected a positive duration")
 	errNonNegativeDuration      = errors.New("expected a non-negative duration")
+	errNonNegativeMinutes       = errors.New("expected a non-negative number of minutes")
 	errWebPortRange             = errors.New("expected a port between 1 and 65535")
 	errWebBasePath              = errors.New("expected empty, '/', or a safe ASCII path starting with '/'")
 )
@@ -126,6 +127,8 @@ func (e *LoadError) validateReason() string {
 		return errPositiveDuration.Error()
 	case errors.Is(e.Err, errNonNegativeDuration):
 		return errNonNegativeDuration.Error()
+	case errors.Is(e.Err, errNonNegativeMinutes):
+		return errNonNegativeMinutes.Error()
 	case errors.Is(e.Err, errWebPortRange):
 		return errWebPortRange.Error()
 	case errors.Is(e.Err, errWebBasePath):
