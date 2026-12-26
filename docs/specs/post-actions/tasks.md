@@ -17,8 +17,8 @@
   - _Depends: 1.1_
   - _Requirements: 2.2, 3.3, 3.4, 4.4, 5.3, 5.4_
 
-- [ ] 2. Независимые адаптеры, согласование очистки remux и прикладной сервис
-- [ ] 2.1 (P) Реализовать SSRF-безопасный загрузчик постеров `internal/infra/posterfetch`
+- [x] 2. Независимые адаптеры, согласование очистки remux и прикладной сервис
+- [x] 2.1 (P) Реализовать SSRF-безопасный загрузчик постеров `internal/infra/posterfetch`
   - Создать `internal/infra/posterfetch/fetcher.go`: валидация URL (строго `http`/`https`, непустой хост, запрет `UserInfo` и управляющих символов), отдельный `http.Client` со стандартной проверкой TLS (без `qbittorrent.ssl_ignore`), таймаут `15s`, до `5` редиректов с повторной валидацией на каждом шаге и собственный `DialContext`, блокирующий не-глобальные IP (loopback, private, link-local, multicast, unspecified, CGNAT `100.64.0.0/10`) прямо на этапе подключения; предусмотреть явную тестовую опцию разрешения loopback только для тестов.
   - Ограничить чтение тела ответа `10 MiB` и проверять фактическое содержимое изображения (`JPEG` через `image/jpeg.DecodeConfig`, `PNG` через `image/png.DecodeConfig`, `WebP` через `http.DetectContentType` и проверку заголовка `RIFF....WEBP` + `VP8`/`VP8L`/`VP8X`), без конвертации формата.
   - Наблюдаемый результат: тесты `internal/infra/posterfetch/fetcher_test.go` покрывают невалидные схемы/`UserInfo`, блокировку loopback/private/редиректа на loopback, лимит редиректов, лимит размера, корректные `JPEG`/`PNG`/`WebP` и отклонение HTML/битых файлов; `mise run task-check ./internal/infra/posterfetch` проходит без ошибок.
@@ -26,14 +26,14 @@
   - _Depends: 1.1_
   - _Requirements: 4.1, 4.2_
 
-- [ ] 2.2 (P) Реализовать локальные файловые операции `internal/infra/postfs`
+- [x] 2.2 (P) Реализовать локальные файловые операции `internal/infra/postfs`
   - Создать `internal/infra/postfs/fs.go` поверх `os.Root` и `internal/infra/historyfs` (без переходов по символическим ссылкам и без `RemoveAll`): `CheckFilesExist`, `PathExists`, `WriteFileAtomic` (временный файл + `Sync` + `Rename` + `Capture`), `WriteEpisodeNFO` (сериализация UTF-8 XML `<episodedetails>` с `<title>`, `<showtitle>`, `<season>`, `<episode>` через `encoding/xml`), `RemoveFile` (различение `alreadyAbsent` и реальной ошибки ФС), `RenameFiles` (проверка коллизий до мутаций, создание подкаталогов внутри корня, двухфазное разрешение циклов, фиксация `FileIdentity`) и `RemoveEmptyDirs` (удаление снизу вверх только пустых каталогов без затрагивания корня).
   - Наблюдаемый результат: тесты `internal/infra/postfs/fs_test.go` на временной ФС подтверждают корректный XML с экранированием спецсимволов, атомарную запись и `FileIdentity`, защиту от `..` и символических ссылок, циклы переименования и уборку только пустых каталогов; `mise run task-check ./internal/infra/postfs` проходит без ошибок.
   - _Boundary: PostFS Adapter_
   - _Depends: 1.1_
   - _Requirements: 1.3, 1.4, 3.2, 3.4, 4.3, 5.3, 5.4, 5.5_
 
-- [ ] 2.3 (P) Согласовать очистку `DeleteRemuxOnly` и реализовать адаптер qBittorrent для пост-действий
+- [x] 2.3 (P) Согласовать очистку `DeleteRemuxOnly` и реализовать адаптер qBittorrent для пост-действий
   - В `internal/usecase/processinghistory/delete.go` обновить `buildRemuxScope`, чтобы при удалении только результатов переупаковки включались все `external_files` записи внутри подтверждённого `media_root` (включая созданные пост-действиями `poster_file` и `nfo_file`); добавить модульный тест в `internal/usecase/processinghistory/`.
   - Создать `cmd/zamazka/post_actions_adapter.go`: реализовать `InspectWithFiles` и `RenameFile` над `qbittorrent/types.Client` с единым классификатором ошибок (различение `ErrPostActionQBUnavailable`, `ErrPostActionQBOutcomeUnknown`, `ErrPostActionQBRejected` без раскрытия сырых ответов клиента) и табличными тестами в `cmd/zamazka/post_actions_adapter_test.go`.
   - Наблюдаемый результат: `mise run task-check ./internal/usecase/processinghistory ./cmd/zamazka` проходит без ошибок.
@@ -41,7 +41,7 @@
   - _Depends: 1.1_
   - _Requirements: 1.1, 1.2, 3.1, 4.4, 5.3_
 
-- [ ] 2.4 (P) Реализовать прикладной сервис пост-действий `internal/usecase/postactions`
+- [x] 2.4 (P) Реализовать прикладной сервис пост-действий `internal/usecase/postactions`
   - Создать `internal/usecase/postactions/` (`interface.go`, `service.go`, `rename.go`, `poster.go`, `nfo.go`) с минимальными потребительскими интерфейсами, координацией через `MutationGuard` и проверкой `HistoryRevision` под блокировкой.
   - Реализовать проверку доступности (`InspectCardState`), загрузку формы и предпросмотр переименования (`LoadEditForm`, `PreviewRename`) по неизменным исходным именам через `mediaparse` для `kino` (с годом/версией), `serial`, `anime` `flat_rename` (включая синхронные дорожки) и `anime` `remux` (включая смену каталога `<mediaRoot>/<Title>/Season XX/`).
   - Реализовать `ApplyRename` (режим `DryRun` с логированием blueprint; реальное переименование в qBittorrent без смены категории или на диске в `mediaRoot` с уборкой пустых старых каталогов; разрешение цепочек и циклов; переименование `<VideoStem>-poster.<ext>` для однофайловых раздач; автопересоздание существующего `nfo-файла`; частичные сбои и отказ БД после внешних изменений).
