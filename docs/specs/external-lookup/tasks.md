@@ -85,7 +85,7 @@
 
 ## Implementation Notes
 
-- Локально установлен `openserp version 0.8.20` (порт CLI по умолчанию `7070`, в примере `docs/openapi.yaml` — `7000`); схема `docs/openapi.yaml` (OpenAPI `3.0.3` / API `2.2.0`) зафиксирована в `ADR-003` и `docs/operations/configuration.md`. В `internal/infra/search/openserp.go` добавлено чтение основного поля `text` у `SerpFeature` (`knowledge_panel`) с фоллбэком на `snippet`/`description`.
+- Проверен актуальный релиз GitHub `karust/openserp` `v0.8.22` (ветка `main` идентична `v0.8.22`, схема `docs/openapi.yaml` OpenAPI `3.0.3` / API `2.2.0` без изменений; в `config.yaml` и Docker по умолчанию используется порт `7000`, в CLI-флаге `openserp serve -p` — `7070`), зафиксирован в `ADR-003` и `docs/operations/configuration.md`. В `internal/infra/search/openserp.go` добавлено чтение основного поля `text` у `SerpFeature` (`knowledge_panel`) с фоллбэком на `snippet`/`description`.
 - Регулярные тесты и браузерный smoke работают автономно на `httptest.Server`; заметка об опциональной живой отладке через локальный `openserp` и `karust/openserp` внесена в `docs/steering/testing.md`.
 - В `internal/mediaparse/anime_parser.go` извлечён общий `animeExtrasMatcher`, переиспользуемый в `FilterPrimaryVideoPaths` без дублирования правил бонусов `extra`.
 - В `cmd/zamazka/main.go` список ENV-подсказок `startupConfigError` дополнен пятью переменными `EXT_LOOKUP_*`.

@@ -171,13 +171,13 @@ language = ""
 api_key = ""
 ```
 
-Пример настройки для локального OpenSERP (проверенная версия релиза — `v0.8.20`, схема OpenAPI `3.0.3` / API `2.2.0` из `docs/openapi.yaml`; порт CLI по умолчанию — `7070`, в примере `docs/openapi.yaml` — `7000`):
+Пример настройки для локального OpenSERP (проверенный релиз — `v0.8.22`, схема OpenAPI `3.0.3` / API `2.2.0` из `docs/openapi.yaml`; в `config.yaml` и Docker по умолчанию используется порт `7000`, в CLI-флаге `openserp serve -p` — `7070`):
 
 ```toml
 [external_lookup]
 enabled = true
 provider = "openserp:mega"
-endpoint = "http://127.0.0.1:7070"
+endpoint = "http://127.0.0.1:7000"
 timeout = "5s"
 language = "ru"
 ```

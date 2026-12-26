@@ -33,7 +33,7 @@
 | `internal/infra/postfs` | безопасные локальные файловые операции пост-действий поверх `os.Root` и `historyfs.Cleaner`: атомарная запись, UTF-8 XML `<episodedetails>`, удаление, переименование с двухфазным разрешением циклов и уборка пустых каталогов |
 | `internal/infra/qbittorrent` | фабрика и адаптер `v3` (WebUI API qBittorrent 5, пути `/api/v2/...`, категории и теги), общие типы и ошибки в `types/` |
 | `internal/infra/remuxer` | read-only проверка наличия и целостности готовых MKV (`MKVChecker`), перекодировка субтитров в UTF-8, проверка свободного места и inode (`DiskChecker`) и запуск внешней утилиты `mkvmerge` (`MKVMergeRunner`) для переупаковки аниме в целевой каталог |
-| `internal/infra/search` | адаптер внешнего поиска OpenSERP (`karust/openserp` `v0.8.20`, OpenAPI `3.0.3` / API `2.2.0`): `Search` (v2/v1, `SerpFeature.text`, лимит `2 MiB`, отсев рекламы, классификация `ErrorResponse`) и `CheckHealth` (`GET /health`), `loopback`/LAN по умолчанию без наследования `qbittorrent.ssl_ignore` |
+| `internal/infra/search` | адаптер внешнего поиска OpenSERP (`karust/openserp` `v0.8.22`, OpenAPI `3.0.3` / API `2.2.0`): `Search` (v2/v1, `SerpFeature.text`, лимит `2 MiB`, отсев рекламы, классификация `ErrorResponse`) и `CheckHealth` (`GET /health`), `loopback`/LAN по умолчанию без наследования `qbittorrent.ssl_ignore` |
 | `internal/web` | серверный Web UI (`NewHandler`, режим `OverviewOnly`, `CategoryPathsReader`, 4-пунктовое нижнее меню «Обзор» / «Загрузки» / «История» / «Потеряшки», «Обзор» с тремя статусами и кнопкой «Проверить» `POST /external-lookup/check`, списки загрузок, удаление, анализ фильма, сериала и аниме со снимками, нижние блоки запуска и отдельный экран выбора внешнего поиска `external_lookup.html`, `POST /analysis/lookup`, `POST /analysis/apply` с `DryRun` и экранами результата, `POST /anime/retry`, `/history` с карточкой и встроенными формами постера/`nfo-файла`, `/history/{type}/{id}/{edit,edit/lookup,edit/apply,poster,nfo,nfo/delete}`, `/orphans` с ручной проверкой, подтверждением и исходом очистки, заголовки безопасности/CSP и `ETag` для CSS) на `html/template` и встроенном CSS по [ADR-002](decisions/ADR-002-server-rendered-web-ui.md) |
 
 ### Целевые расширения по спецификациям
@@ -48,7 +48,7 @@
 - **qBittorrent**: источник списков загрузок, их файлов и путей категорий, а также HTTP-API переименования, смены категории, тегирования и удаления. Контракт адаптера: [contracts/qbittorrent.md](contracts/qbittorrent.md).
 - **SQLite**: встроенная локальная БД истории `zamazka.db` в каталоге данных. Схема и правила хранения: [data-model.md](data-model.md).
 - **mkvmerge (MKVToolNix)**: внешняя CLI-утилита в `PATH`, вызываемая из `internal/infra/remuxer` для сборки готовых файлов `remux` без перекодирования.
-- **Провайдер внешнего поиска** (необязательный): шлюз OpenSERP (`karust/openserp` `v0.8.20`, OpenAPI `3.0.3` / API `2.2.0`), запускаемый строго по явному действию пользователя; выбор зафиксирован в принятом [ADR-003](decisions/ADR-003-external-lookup-provider.md).
+- **Провайдер внешнего поиска** (необязательный): шлюз OpenSERP (`karust/openserp` `v0.8.22`, OpenAPI `3.0.3` / API `2.2.0`), запускаемый строго по явному действию пользователя; выбор зафиксирован в принятом [ADR-003](decisions/ADR-003-external-lookup-provider.md).
 
 ## Сквозные системные инварианты
 

@@ -19,7 +19,7 @@
 ## Решение
 
 1. **Контракт прикладного слоя:** объявить в `internal/usecase/externallookup` минимальный потребительский интерфейс `Provider`, принимающий `*domain.ExternalLookupProviderRequest` (очищенный запрос, тип контента, необязательный язык) и возвращающий `*domain.ExternalLookupProviderResult` (упорядоченный список вариантов с полным названием и необязательным кратким контекстом), а также операцию безопасной проверки доступности `CheckHealth`. Ошибки классифицируются через типизированные sentinel-ошибки домена (`ErrExternalLookupDisabled`, `ErrExternalLookupMisconfigured`, `ErrExternalLookupUnavailable`, `ErrExternalLookupTimeout`, `ErrExternalLookupBotChallenge`, `ErrExternalLookupBadResponse`).
-2. **Первая реализация провайдера — OpenSERP (`internal/infra/search`):** выбрать локальный/LAN-шлюз **OpenSERP** (`karust/openserp`, проверенный релиз **`v0.8.20`**, схема OpenAPI `3.0.3` / версия API `2.2.0` из `docs/openapi.yaml`; порт по умолчанию в CLI — `7070`, в примере `docs/openapi.yaml` — `7000`) без платных провайдеров и без `EXT_LOOKUP_API_KEY`.
+2. **Первая реализация провайдера — OpenSERP (`internal/infra/search`):** выбрать локальный/LAN-шлюз **OpenSERP** (`karust/openserp`, проверенный релиз **`v0.8.22`**, схема OpenAPI `3.0.3` / версия API `2.2.0` из `docs/openapi.yaml`; в `config.yaml` и Docker по умолчанию используется порт `7000`, в CLI-флаге `openserp serve -p` — `7070`) без платных провайдеров и без `EXT_LOOKUP_API_KEY`.
 3. **Маршрутизация по `external_lookup.provider`:**
    - `"openserp"` (эквивалентно `"openserp:mega"`) → мультипоиск `GET /mega/search`;
    - `"openserp:<engine>"`, где `<engine>` ∈ `{google, yandex, baidu, bing, duck, ecosia}` → поиск по конкретному движку `GET /{engine}/search`.
