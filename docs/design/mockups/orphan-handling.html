@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Потеряшки — мокап Web UI</title>
+<!--
+  Автономный интерактивный HTML-мокап Web UI для спецификации orphan-handling.
+  Визуальная система переиспользует app-flow-series.html и post-actions.html:
+  @layer fallback (светлая/тёмная тема), .stack (max-width: 420px), .phone, .appbar,
+  .card, .card-warn, .card-err, .card-accent, .card-info, .badge, .mono-block,
+  .btn, .bottom-nav, .demo-bar.
+  Переключатели экранов и состояний реализованы минимальным inline JS только для демонстрации;
+  в реальном Web UI это серверные ссылки и HTML-формы (ADR-002).
+  Слой @layer fallback задаёт тему для прямого открытия файла в браузере.
+-->
+<style>
+  @layer fallback {
+    :root {
+      color-scheme: light dark;
+      --background: #f8fafc;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --card: #ffffff;
+      --card-foreground: #0f172a;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #1e293b;
+      --border: #cbd5e1;
+      --ring: #64748b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --accent: #16a34a;
+      --accent-surface: #f0fdf4;
+      --accent-foreground: #14532d;
+      --warning: #d97706;
+      --warning-surface: #fffbeb;
+      --warning-foreground: #78350f;
+      --destructive: #dc2626;
+      --destructive-surface: #fef2f2;
+      --destructive-foreground: #7f1d1d;
+      --info: #2563eb;
+      --info-surface: #eff6ff;
+      --info-foreground: #1e3a8a;
+      --success: #16a34a;
+      --code-background: #f1f5f9;
+      --radius: 10px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0f172a;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --card: #1e293b;
+        --card-foreground: #f1f5f9;
+        --secondary: #0f172a;
+        --secondary-foreground: #e2e8f0;
+        --border: #334155;
+        --ring: #94a3b8;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --accent: #22c55e;
+        --accent-surface: #052e16;
+        --accent-foreground: #bbf7d0;
+        --warning: #f59e0b;
+        --warning-surface: #451a03;
+        --warning-foreground: #fde68a;
+        --destructive: #ef4444;
+        --destructive-surface: #450a0a;
+        --destructive-foreground: #fecaca;
+        --info: #60a5fa;
+        --info-surface: #172554;
+        --info-foreground: #bfdbfe;
+        --success: #22c55e;
+        --code-background: #0b1120;
+      }
+    }
+    body {
+      background: var(--background);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; font-family: var(--font-sans); color: var(--foreground); font-size: 14px; line-height: 1.45; }
+  .stack { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 420px; margin: 0 auto; padding: 12px; }
+
+  /* ===== верхняя переключалка экранов и состояний ===== */
+  .switcher { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 6px; background: var(--secondary); border: 1px solid var(--border); border-radius: var(--radius); }
+  .sb-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--secondary-foreground); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 6px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sb-btn.active { background: var(--card); color: var(--card-foreground); border-color: var(--border); }
+
+  .demo-bar { border: 1px dashed var(--border); border-radius: var(--radius); padding: 8px 10px; display: none; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--muted-foreground); background: var(--card); }
+  .demo-bar.on { display: flex; }
+  .demo-bar > span { width: 100%; font-weight: 600; }
+
+  /* ===== общие компоненты ===== */
+  .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-warn { background: var(--warning-surface); color: var(--warning-foreground); border-color: var(--warning); }
+  .card-err { background: var(--destructive-surface); color: var(--destructive-foreground); border-color: var(--destructive); }
+  .card-accent { background: var(--accent-surface); color: var(--accent-foreground); border-color: var(--accent); }
+  .card-info { background: var(--info-surface); color: var(--info-foreground); border-color: var(--info); }
+
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .torrent-title { font-weight: 700; font-size: 14px; overflow-wrap: break-word; word-break: normal; }
+  .section-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); margin: 0; }
+
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); white-space: nowrap; }
+  .badge-ok { border-color: var(--success); color: var(--success); background: var(--accent-surface); }
+  .badge-warn { border-color: var(--warning); color: var(--warning-foreground); background: var(--warning-surface); }
+  .badge-err { border-color: var(--destructive); color: var(--destructive-foreground); background: var(--destructive-surface); }
+  .badge-info { border-color: var(--info); color: var(--info-foreground); background: var(--info-surface); }
+
+  .mono-block { font-family: var(--font-mono); font-size: 12px; background: var(--code-background); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: break-word; word-break: normal; color: var(--foreground); }
+  .mono-block .hint { font-family: var(--font-sans); color: var(--muted-foreground); opacity: 1; }
+
+  .hint { font-size: 12px; color: var(--muted-foreground); }
+  .card-warn .hint, .card-err .hint, .card-accent .hint, .card-info .hint { color: inherit; opacity: 0.92; }
+
+  .file-list, ul.plain { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  .file-list code, ul.plain code { font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+
+  .step-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .step-row:last-child { border-bottom: 0; padding-bottom: 0; }
+  .step-target { font-family: var(--font-mono); font-size: 11px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+
+  .actions { display: flex; flex-direction: column; gap: 8px; }
+  .btn { appearance: none; width: 100%; padding: 10px 14px; border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: center; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); }
+  .btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .btn-danger { background: var(--destructive); color: #ffffff; border-color: var(--destructive); }
+  .btn-danger-outline { border-color: var(--destructive); color: var(--destructive); background: var(--destructive-surface); }
+  .btn-warn { background: var(--warning-surface); color: var(--warning-foreground); border-color: var(--warning); }
+  .btn-sm { width: auto; padding: 6px 12px; font-size: 12px; }
+  .card > .btn-sm { align-self: flex-start; }
+
+  .chip-btn { appearance: none; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); font: inherit; font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: calc(var(--radius) - 2px); cursor: pointer; }
+  .chip-btn.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+
+  /* ===== оболочка приложения на телефоне ===== */
+  .phone { border: 1px solid var(--border); border-radius: calc(var(--radius) + 8px); overflow: hidden; display: flex; flex-direction: column; background: var(--background); }
+  .scr { display: none; flex-direction: column; }
+  .scr.on { display: flex; }
+  .pn { display: none; flex-direction: column; gap: 12px; }
+  .pn.on { display: flex; }
+
+  .appbar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--card); }
+  .appbar .back { appearance: none; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); font: inherit; font-size: 13px; border-radius: calc(var(--radius) - 2px); padding: 4px 9px; cursor: pointer; white-space: nowrap; }
+  .appbar .ttl { flex: 1; min-width: 0; }
+  .appbar .ttl b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .appbar .ttl span { display: block; font-size: 11px; color: var(--muted-foreground); overflow-wrap: break-word; }
+  .scr-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* ===== нижнее меню корневых экранов (4 пункта без счётчиков) ===== */
+  .bottom-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); background: var(--card); padding: 6px; gap: 4px; }
+  .bn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 11px; font-weight: 600; padding: 8px 4px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; }
+  .bn.active { background: var(--primary); color: var(--primary-foreground); }
+
+  .empty-state { text-align: center; padding: 24px 12px; }
+  .empty-state b { display: block; font-size: 15px; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <div class="switcher" role="tablist" aria-label="Экраны работы с потеряшками">
+    <button class="sb-btn active" data-sw="scr:or">1 Потеряшки</button>
+    <button class="sb-btn" data-sw="scr:rm">2 Подтверждение</button>
+    <button class="sb-btn" data-sw="scr:rs">3 Исход</button>
+  </div>
+
+  <!-- Переключатели состояний вынесены прямо под вкладками экранов, чтобы изменения сразу были видны -->
+  <div class="demo-bar on" data-g="demo" data-id="or">
+    <span>Состояние экрана «Потеряшки»:</span>
+    <button class="chip-btn active" data-sw="or:default">Список (4)</button>
+    <button class="chip-btn" data-sw="or:empty">Пустой список</button>
+    <button class="chip-btn" data-sw="or:scan_ok">После ручной проверки</button>
+    <button class="chip-btn" data-sw="or:scan_err">Ошибка qBittorrent</button>
+    <button class="chip-btn" data-sw="or:bg_off">Расписание выкл. (0 мин)</button>
+  </div>
+
+  <div class="demo-bar" data-g="demo" data-id="rm">
+    <span>Вариант экрана «Подтверждение»:</span>
+    <button class="chip-btn active" data-sw="rm:artifacts">Остатки и история</button>
+    <button class="chip-btn" data-sw="rm:remux">Переупаковка и история</button>
+    <button class="chip-btn" data-sw="rm:history">Только из истории</button>
+  </div>
+
+  <div class="demo-bar" data-g="demo" data-id="rs">
+    <span>Вариант экрана «Исход»:</span>
+    <button class="chip-btn active" data-sw="rs:ok">Успех</button>
+    <button class="chip-btn" data-sw="rs:absent">Часть файлов уже удалена</button>
+    <button class="chip-btn" data-sw="rs:err">Ошибка ФС (история сохранена)</button>
+  </div>
+
+  <div class="phone">
+
+    <!-- ================= 1. ПОТЕРЯШКИ (КОРНЕВОЙ ЭКРАН) ================= -->
+    <section class="scr on" data-g="scr" data-id="or">
+      <div class="appbar">
+        <div class="ttl">
+          <b>Потеряшки</b>
+          <span>есть в истории, отсутствуют в qBittorrent</span>
+        </div>
+      </div>
+
+      <div class="scr-body">
+        <!-- Панель проверки: расписание и ручной запуск -->
+        <div class="card">
+          <div class="row-between">
+            <span class="torrent-title" style="font-size: 13px;">Проверка загрузок</span>
+            <span class="badge badge-ok" id="scan-mode-badge">По расписанию: каждые 10 мин</span>
+          </div>
+          <div class="row-between">
+            <span class="hint" id="scan-schedule-text">Проверено 4 мин назад</span>
+            <button class="btn btn-primary btn-sm" data-sw="or:scan_ok">Проверить сейчас</button>
+          </div>
+          <div class="hint" id="scan-note-text">Автоматически ничего не удаляется: потеряшки остаются в списке, пока вы не очистите их вручную.</div>
+        </div>
+
+        <!-- Баннер: проверка по расписанию отключена -->
+        <div class="pn" data-g="or-banner" data-id="bg_off">
+          <div class="card card-warn" role="status">
+            <b>Проверка по расписанию отключена</b>
+            <div class="hint">В конфигурации задан интервал <code>orphan_scan_min = 0</code>. Список потеряшек обновляется только по кнопке «Проверить сейчас».</div>
+          </div>
+        </div>
+
+        <!-- Баннер результата ручной проверки (успех) -->
+        <div class="pn" data-g="or-banner" data-id="scan_ok">
+          <div class="card card-accent" role="status">
+            <b>Проверка завершена</b>
+            <div class="hint">Проверено завершённых записей: 14. Новых потеряшек: 1. Автоматически восстановлено: 1 (загрузка снова найдена в qBittorrent).</div>
+          </div>
+        </div>
+
+        <!-- Баннер ошибки ручной проверки (qBittorrent недоступен) -->
+        <div class="pn" data-g="or-banner" data-id="scan_err">
+          <div class="card card-err" role="alert">
+            <b>Не удалось проверить загрузки в qBittorrent</b>
+            <div class="hint">Причина: нет связи с qBittorrent (таймаут запроса). Состояние истории не изменено — ни одна запись не помечена как потеряшка.</div>
+          </div>
+        </div>
+
+        <!-- Состояние: есть потеряшки -->
+        <div class="pn on" data-g="or-list" data-id="filled">
+
+          <!-- 1) Сериал с остатками приложения -->
+          <article class="card">
+            <div class="row-between">
+              <span class="torrent-title">Dark · S01</span>
+              <span class="badge">Сериал</span>
+            </div>
+            <div class="hint">Остаточные файлы приложения на диске (2):</div>
+            <ul class="file-list">
+              <li><code>tvshow.nfo</code> <span class="hint">(nfo-файл)</span></li>
+              <li><code>poster.jpg</code> <span class="hint">(постер)</span></li>
+            </ul>
+            <div class="mono-block">
+              <span class="hint">Каталог загрузки:</span>
+              <span>/media/series/Dark/Season 01</span>
+            </div>
+            <button class="btn btn-danger-outline btn-sm" data-sw="scr:rm rm:artifacts">Удалить остатки и историю…</button>
+          </article>
+
+          <!-- 2) Аниме-переупаковка с готовым контентом на диске -->
+          <article class="card card-info">
+            <div class="row-between">
+              <span class="torrent-title">Mushishi · S01</span>
+              <span class="badge badge-info">Переупаковка · контент на диске</span>
+            </div>
+            <div class="hint">Аниме (переупаковка). В целевом каталоге медиатеки сохранены готовые файлы: 26 MKV, постер, материалы extra (3), nfo-файл.</div>
+            <div class="mono-block">
+              <span class="hint">Базовый каталог переупаковки:</span>
+              <span>/media/anime/Mushishi/Season 01</span>
+            </div>
+            <button class="btn btn-danger-outline btn-sm" data-sw="scr:rm rm:remux">Удалить переупаковку и историю…</button>
+          </article>
+
+          <!-- 3) Аниме flat-rename с .ignore -->
+          <article class="card">
+            <div class="row-between">
+              <span class="torrent-title">Bocchi the Rock! · S01</span>
+              <span class="badge">Аниме · flat-rename</span>
+            </div>
+            <div class="hint">Остаточные файлы приложения на диске (2):</div>
+            <ul class="file-list">
+              <li><code>Rus Sound/StudioBand/.ignore</code> <span class="hint">(.ignore)</span></li>
+              <li><code>Rus Sub/Crunchyroll/.ignore</code> <span class="hint">(.ignore)</span></li>
+            </ul>
+            <div class="mono-block">
+              <span class="hint">Каталог загрузки:</span>
+              <span>/media/anime/Bocchi the Rock!/Season 01</span>
+            </div>
+            <button class="btn btn-danger-outline btn-sm" data-sw="scr:rm rm:artifacts">Удалить остатки и историю…</button>
+          </article>
+
+          <!-- 4) Зависшая запись без файлов на диске -->
+          <article class="card">
+            <div class="row-between">
+              <span class="torrent-title">Old Movie (1999)</span>
+              <span class="badge">Фильм</span>
+            </div>
+            <div class="hint">Файлов приложения на диске нет — осталась только зависшая запись в истории.</div>
+            <button class="btn btn-sm" data-sw="scr:rm rm:history">Удалить из истории…</button>
+          </article>
+
+        </div>
+
+        <!-- Состояние: пустой список -->
+        <div class="pn" data-g="or-list" data-id="empty">
+          <div class="card empty-state">
+            <b>Потеряшек нет</b>
+            <div class="hint">Все завершённые обогащения подтверждены в qBittorrent либо уже очищены.</div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="bottom-nav" aria-label="Основная навигация">
+        <button class="bn" type="button">Обзор</button>
+        <button class="bn" type="button">Загрузки</button>
+        <button class="bn" type="button">История</button>
+        <button class="bn active" type="button" aria-current="page">Потеряшки</button>
+      </nav>
+    </section>
+
+    <!-- ================= 2. ПОДТВЕРЖДЕНИЕ (ВЛОЖЕННЫЙ ЭКРАН) ================= -->
+    <!-- Одно действие — одна страница подтверждения без лишнего чекбокса (как в app-flow-series.html) -->
+    <section class="scr" data-g="scr" data-id="rm">
+      <div class="appbar">
+        <button class="back" data-sw="scr:or">‹ Назад</button>
+        <div class="ttl">
+          <b id="rm-heading">Удалить остатки и историю</b>
+          <span>Подтверждение действия</span>
+        </div>
+      </div>
+
+      <div class="scr-body">
+        <!-- Вариант A: Удалить остатки и историю -->
+        <div class="pn on" data-g="rm" data-id="artifacts">
+          <div class="card card-err">
+            <div class="row-between">
+              <span class="torrent-title">Удалить остатки «Dark · S01» и историю?</span>
+              <span class="badge">Сериал</span>
+            </div>
+            <ul class="plain">
+              <li><code>/media/series/Dark/Season 01/tvshow.nfo</code> — с диска</li>
+              <li><code>/media/series/Dark/Season 01/poster.jpg</code> — с диска</li>
+              <li>Опустевший каталог загрузки — с диска (оставшиеся медиафайлы и посторонние каталоги не затрагиваются)</li>
+              <li>Запись — из локальной истории</li>
+            </ul>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-danger" data-sw="scr:rs rs:ok">Удалить остатки и историю</button>
+            <button class="btn" data-sw="scr:or">Отмена</button>
+          </div>
+        </div>
+
+        <!-- Вариант B: Удалить переупаковку и историю -->
+        <div class="pn" data-g="rm" data-id="remux">
+          <div class="card card-err">
+            <div class="row-between">
+              <span class="torrent-title">Удалить переупаковку «Mushishi · S01» и историю?</span>
+              <span class="badge badge-info">Переупаковка · контент на диске</span>
+            </div>
+            <div class="mono-block">
+              <span class="hint">Базовый каталог переупаковки:</span>
+              <span>/media/anime/Mushishi/Season 01</span>
+            </div>
+            <ul class="plain">
+              <li>26 готовых MKV-эпизодов (<code>Mushishi S01E01.mkv</code> … <code>S01E26.mkv</code>) — из медиатеки</li>
+              <li>Постер (<code>poster.jpg</code>), материалы <code>extra</code> (3 файла) и <code>tvshow.nfo</code> — из медиатеки</li>
+              <li>Опустевший каталог релиза — из медиатеки (другие релизы и соседние каталоги не затрагиваются)</li>
+              <li>Запись — из локальной истории</li>
+            </ul>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-danger" data-sw="scr:rs rs:ok">Удалить переупаковку и историю</button>
+            <button class="btn" data-sw="scr:or">Отмена</button>
+          </div>
+        </div>
+
+        <!-- Вариант C: Удалить из истории -->
+        <div class="pn" data-g="rm" data-id="history">
+          <div class="card card-accent">
+            <div class="row-between">
+              <span class="torrent-title">Удалить «Old Movie (1999)» из истории?</span>
+              <span class="badge">Фильм</span>
+            </div>
+            <ul class="plain">
+              <li>Файлов приложения на диске нет — файловая система не затрагивается</li>
+              <li>Убирается только зависшая запись из локальной истории</li>
+            </ul>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-primary" data-sw="scr:rs rs:ok">Удалить из истории</button>
+            <button class="btn" data-sw="scr:or">Отмена</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 3. ИСХОД ОЧИСТКИ (ВЛОЖЕННЫЙ ЭКРАН) ================= -->
+    <section class="scr" data-g="scr" data-id="rs">
+      <div class="appbar">
+        <button class="back" data-sw="scr:or">‹ Назад</button>
+        <div class="ttl">
+          <b>Результат очистки</b>
+          <span>Потеряшка</span>
+        </div>
+      </div>
+
+      <div class="scr-body">
+        <!-- Исход 1: Успех -->
+        <div class="pn on" data-g="rs" data-id="ok">
+          <div class="card card-accent" role="status">
+            <b>Очистка завершена</b>
+            <div class="hint">Остаточные файлы приложения удалены. Запись удалена из истории.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Выполненные шаги</p>
+            <div class="step-row">
+              <div>
+                <div><b>Удаление файла</b></div>
+                <div class="step-target">/media/series/Dark/Season 01/tvshow.nfo</div>
+              </div>
+              <span class="badge badge-ok">Выполнено</span>
+            </div>
+            <div class="step-row">
+              <div>
+                <div><b>Удаление файла</b></div>
+                <div class="step-target">/media/series/Dark/Season 01/poster.jpg</div>
+              </div>
+              <span class="badge badge-ok">Выполнено</span>
+            </div>
+            <div class="step-row">
+              <div>
+                <div><b>Удаление записи истории</b></div>
+                <div class="step-target">serial:dark-s01</div>
+              </div>
+              <span class="badge badge-ok">Выполнено</span>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-primary" data-sw="scr:or">К списку потеряшек</button>
+          </div>
+        </div>
+
+        <!-- Исход 2: Часть файлов уже отсутствовала на диске -->
+        <div class="pn" data-g="rs" data-id="absent">
+          <div class="card card-accent" role="status">
+            <b>Очистка завершена с предупреждением</b>
+            <div class="hint">Доступные файлы приложения удалены, запись удалена из истории.</div>
+          </div>
+
+          <div class="card card-warn" role="status">
+            <b>Предупреждения</b>
+            <div class="hint">Часть ожидаемых файлов уже отсутствовала на диске к моменту очистки.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Выполненные и проверенные шаги</p>
+            <div class="step-row">
+              <div>
+                <div><b>Удаление файла</b></div>
+                <div class="step-target">/media/series/Dark/Season 01/tvshow.nfo</div>
+              </div>
+              <span class="badge badge-warn">Уже отсутствовал</span>
+            </div>
+            <div class="step-row">
+              <div>
+                <div><b>Удаление файла</b></div>
+                <div class="step-target">/media/series/Dark/Season 01/poster.jpg</div>
+              </div>
+              <span class="badge badge-ok">Выполнено</span>
+            </div>
+            <div class="step-row">
+              <div>
+                <div><b>Удаление записи истории</b></div>
+                <div class="step-target">serial:dark-s01</div>
+              </div>
+              <span class="badge badge-ok">Выполнено</span>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-primary" data-sw="scr:or">К списку потеряшек</button>
+          </div>
+        </div>
+
+        <!-- Исход 3: Ошибка файловой системы — запись в истории сохранена -->
+        <div class="pn" data-g="rs" data-id="err">
+          <div class="card card-err" role="alert">
+            <b>Не удалось завершить очистку</b>
+            <div class="hint">Ошибка файловой системы (permission denied). <strong>Состояние:</strong> запись в истории сохранена.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Проблемные пути</p>
+            <ul class="file-list">
+              <li><code>/media/anime/Mushishi/Season 01/Mushishi S01E02.mkv</code></li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Выполненные и проверенные шаги</p>
+            <div class="step-row">
+              <div>
+                <div><b>Удаление файла</b></div>
+                <div class="step-target">/media/anime/Mushishi/Season 01/Mushishi S01E01.mkv</div>
+              </div>
+              <span class="badge badge-ok">Выполнено</span>
+            </div>
+            <div class="step-row">
+              <div>
+                <div><b>Удаление файла</b></div>
+                <div class="step-target">/media/anime/Mushishi/Season 01/Mushishi S01E02.mkv</div>
+              </div>
+              <span class="badge badge-err">Ошибка</span>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-warn" data-sw="scr:rm rm:remux">Открыть подтверждение повторно</button>
+            <button class="btn" data-sw="scr:or">К списку потеряшек</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<script>
+(function () {
+  var rmTitles = {
+    artifacts: 'Удалить остатки и историю',
+    remux: 'Удалить переупаковку и историю',
+    history: 'Удалить из истории'
+  };
+
+  function setGroup(group, id) {
+    document.querySelectorAll('[data-g="' + group + '"]').forEach(function (el) {
+      el.classList.toggle('on', el.dataset.id === id);
+    });
+  }
+
+  function applyToken(tok) {
+    var parts = tok.split(':');
+    var g = parts[0], id = parts[1];
+
+    if (g === 'scr') {
+      setGroup('scr', id);
+      setGroup('demo', id);
+      document.querySelectorAll('.switcher .sb-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.sw === 'scr:' + id);
+      });
+    } else if (g === 'or') {
+      var badge = document.getElementById('scan-mode-badge');
+      var sched = document.getElementById('scan-schedule-text');
+      setGroup('or-banner', '');
+      setGroup('or-list', id === 'empty' ? 'empty' : 'filled');
+      if (id === 'scan_ok') setGroup('or-banner', 'scan_ok');
+      if (id === 'scan_err') setGroup('or-banner', 'scan_err');
+      if (id === 'bg_off') {
+        setGroup('or-banner', 'bg_off');
+        badge.textContent = 'Расписание отключено · 0 мин';
+        badge.className = 'badge badge-warn';
+        sched.textContent = 'Проверка по расписанию не запускается';
+      } else {
+        badge.textContent = 'По расписанию: каждые 10 мин';
+        badge.className = 'badge badge-ok';
+        sched.textContent = 'Проверено 4 мин назад';
+      }
+      document.querySelectorAll('[data-g="demo"][data-id="or"] .chip-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.sw === 'or:' + id);
+      });
+    } else if (g === 'rm') {
+      setGroup('rm', id);
+      var h = document.getElementById('rm-heading');
+      if (h && rmTitles[id]) h.textContent = rmTitles[id];
+      document.querySelectorAll('[data-g="demo"][data-id="rm"] .chip-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.sw === 'rm:' + id);
+      });
+    } else if (g === 'rs') {
+      setGroup('rs', id);
+      document.querySelectorAll('[data-g="demo"][data-id="rs"] .chip-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.sw === 'rs:' + id);
+      });
+    }
+  }
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-sw]');
+    if (!btn) return;
+    btn.dataset.sw.split(/\s+/).forEach(applyToken);
+  });
+})();
+</script>
+</body>
+</html>
