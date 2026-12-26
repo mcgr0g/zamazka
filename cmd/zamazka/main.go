@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"zamazka/internal/domain"
 	"zamazka/internal/infra/config"
 	"zamazka/internal/infra/db"
 	"zamazka/internal/infra/historyfs"
@@ -20,6 +22,7 @@ import (
 	"zamazka/internal/infra/qbittorrent"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/infra/remuxer"
+	"zamazka/internal/infra/search"
 	"zamazka/internal/logger"
 	"zamazka/internal/mediaparse"
 	"zamazka/internal/usecase/animeanalysis"
@@ -27,6 +30,7 @@ import (
 	"zamazka/internal/usecase/applyprocessing"
 	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/environment"
+	"zamazka/internal/usecase/externallookup"
 	"zamazka/internal/usecase/movieanalysis"
 	"zamazka/internal/usecase/postactions"
 	"zamazka/internal/usecase/processinghistory"
@@ -182,9 +186,10 @@ func run(ctx context.Context) error {
 		// При неудачном стартовом входе включается режим «Только Обзор»:
 		// фоновые задачи, восстановление финализации и остальные сценарии не запускаются.
 		return startWebUI(ctx, cfg.Web, web.Dependencies{
-			Overview:     info,
-			OverviewOnly: true,
-			Logger:       logger.New("web"),
+			Overview:       info,
+			OverviewOnly:   true,
+			ExternalLookup: buildExternalLookupService(cfg, nil, nil, appLogger),
+			Logger:         logger.New("web"),
 		}, appLogger)
 	}
 
@@ -326,6 +331,8 @@ func runConnected(
 	defer waitOrphanScanner(orphanRevisionSvc, appLogger)
 	orphanRevisionSvc.StartBackground(ctx)
 
+	externalLookupSvc := buildExternalLookupService(cfg, qbClient, postActionsSvc, appLogger)
+
 	return startWebUI(ctx, cfg.Web, web.Dependencies{
 		Overview:        *info,
 		CategoryPaths:   newQBCategoryPathsAdapter(qbClient),
@@ -338,6 +345,7 @@ func runConnected(
 		History:         historySvc,
 		PostActions:     postActionsSvc,
 		OrphansService:  orphanRevisionSvc,
+		ExternalLookup:  externalLookupSvc,
 		Logger:          logger.New("web"),
 	}, appLogger)
 }
@@ -431,18 +439,93 @@ func newSeriesParserFromConfig(cfg *config.Config) *mediaparse.SeriesParser {
 	)
 }
 
-func newAnimeParserFromConfig(cfg *config.Config) *mediaparse.AnimeParser {
-	extras := mediaparse.DefaultAnimeExtrasRules()
+func animeExtrasFromConfig(cfg *config.Config) mediaparse.AnimeExtrasRules {
 	if cfg.Anime.HasExtras {
-		extras = mediaparse.AnimeExtrasRules{
+		return mediaparse.AnimeExtrasRules{
 			Directories: cfg.Anime.Extras.Directories,
 			Markers:     cfg.Anime.Extras.Markers,
 		}
 	}
+	return mediaparse.DefaultAnimeExtrasRules()
+}
+
+func newAnimeParserFromConfig(cfg *config.Config) *mediaparse.AnimeParser {
 	return mediaparse.NewAnimeParser(
 		mapParseStrategies(cfg.Anime.Strategies),
 		mapMediaExtensions(cfg.Extensions),
-		extras,
+		animeExtrasFromConfig(cfg),
+	)
+}
+
+func buildExternalLookupService(
+	cfg *config.Config,
+	qbClient qbtypes.Client,
+	postActionsSvc *postactions.Service,
+	appLogger *slog.Logger,
+) *externallookup.Service {
+	state := domain.ExternalLookupConfigState{
+		Status:          cfg.ExternalLookup.Status,
+		MisconfigReason: cfg.ExternalLookup.MisconfigReason,
+		Provider:        cfg.ExternalLookup.Provider,
+		Language:        cfg.ExternalLookup.Language,
+	}
+	if state.Status == "" {
+		if cfg.ExternalLookup.Enabled {
+			state.Status = domain.ExternalLookupReady
+		} else {
+			state.Status = domain.ExternalLookupDisabled
+		}
+	}
+	if strings.TrimSpace(cfg.ExternalLookup.Endpoint) != "" {
+		state.DisplayEndpoint = environment.FormatDisplayAddress(cfg.ExternalLookup.Endpoint)
+	}
+	if state.Status == domain.ExternalLookupDisabled {
+		state.MisconfigReason = domain.ExternalLookupMisconfigNone
+		state.Provider = ""
+		state.DisplayEndpoint = ""
+		state.Language = ""
+	}
+
+	var provider externallookup.Provider
+	if state.Status == domain.ExternalLookupReady {
+		client, err := search.NewOpenSERPClient(
+			cfg.ExternalLookup.Provider,
+			cfg.ExternalLookup.Endpoint,
+			cfg.ExternalLookup.Language,
+			cfg.ExternalLookup.Timeout,
+			logger.New("search"),
+		)
+		if err != nil {
+			if appLogger != nil {
+				appLogger.Warn("external lookup disabled due to invalid client configuration", "err", err)
+			}
+			state.Status = domain.ExternalLookupMisconfigured
+			if state.MisconfigReason == domain.ExternalLookupMisconfigNone {
+				state.MisconfigReason = domain.ExternalLookupMisconfigInvalidEndpoint
+			}
+		} else {
+			provider = client
+		}
+	}
+
+	var torrents externallookup.TorrentLookupReader
+	if qbClient != nil {
+		torrents = newQBExternalLookupAdapter(qbClient)
+	}
+	var postActions externallookup.PostActionLookupReader
+	if postActionsSvc != nil {
+		postActions = newPostActionLookupAdapter(postActionsSvc)
+	}
+	extras := animeExtrasFromConfig(cfg)
+
+	return externallookup.NewService(
+		state,
+		provider,
+		torrents,
+		postActions,
+		mapMediaExtensions(cfg.Extensions),
+		&extras,
+		logger.New("externallookup"),
 	)
 }
 
@@ -484,7 +567,12 @@ func startupConfigError(err error) error {
 		loadErr.Source == "QBIT_ADDRESS",
 		loadErr.Source == "QBIT_SSL_IGNORE",
 		loadErr.Source == "QBIT_USERNAME",
-		loadErr.Source == "QBIT_PASSWORD":
+		loadErr.Source == "QBIT_PASSWORD",
+		loadErr.Source == "EXT_LOOKUP_ENABLED",
+		loadErr.Source == "EXT_LOOKUP_PROVIDER",
+		loadErr.Source == "EXT_LOOKUP_ENDPOINT",
+		loadErr.Source == "EXT_LOOKUP_TIMEOUT",
+		loadErr.Source == "EXT_LOOKUP_LANGUAGE":
 		hint = "; correct or unset the environment variable"
 	case loadErr.Source != "" && loadErr.Source != config.EmbeddedSource:
 		switch loadErr.Stage {

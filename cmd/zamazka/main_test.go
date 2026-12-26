@@ -2067,3 +2067,105 @@ func readSerialOrphanedFromSQLite(t *testing.T, historyDir, hash string) bool {
 	require.NoError(t, conn.QueryRowContext(t.Context(), `SELECT orphaned FROM serial WHERE torrent_hash = ?`, hash).Scan(&orphaned))
 	return orphaned
 }
+
+func TestRunMisconfiguredExternalLookupStartsAndReportsStatus(t *testing.T) {
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == testQBLoginPath:
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsCategoriesPath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer qbServer.Close()
+
+	fixture := newCLIConfigFixture(t, qbServer.URL, false)
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+	t.Setenv("EXT_LOOKUP_ENABLED", "true")
+	t.Setenv("EXT_LOOKUP_PROVIDER", "openserp")
+	t.Setenv("EXT_LOOKUP_ENDPOINT", "")
+	t.Setenv("EXT_LOOKUP_TIMEOUT", "5s")
+	t.Setenv("EXT_LOOKUP_LANGUAGE", "ru")
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d/zamazka", port)
+
+	status, _, overviewBody := fetchHTTPText(t, baseURL+"/")
+	require.Equal(t, http.StatusOK, status)
+	require.Contains(t, overviewBody, "Недонастроен")
+
+	dlStatus, _, _ := fetchHTTPText(t, baseURL+"/downloads")
+	require.Equal(t, http.StatusOK, dlStatus)
+
+	cancel()
+	require.NoError(t, waitFinished())
+}
+
+func TestRunOverviewOnlyAllowsExternalLookupCheckAndBlocksAnalysisLookup(t *testing.T) {
+	var healthCalls atomic.Int32
+	openSERP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/health" {
+			healthCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"healthy","uptime":"1m","engines":[{"name":"google","initialized":true,"status":"ready"},{"name":"duck","initialized":true,"status":"ready"}]}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer openSERP.Close()
+
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer qbServer.Close()
+
+	fixture := newCLIConfigFixture(t, qbServer.URL, false)
+	port := reserveLoopbackPort(t)
+	t.Setenv("WEB_PORT", strconv.Itoa(port))
+	t.Setenv("EXT_LOOKUP_ENABLED", "true")
+	t.Setenv("EXT_LOOKUP_PROVIDER", "openserp:mega")
+	t.Setenv("EXT_LOOKUP_ENDPOINT", openSERP.URL)
+	t.Setenv("EXT_LOOKUP_TIMEOUT", "3s")
+	t.Setenv("EXT_LOOKUP_LANGUAGE", "ru")
+
+	cancel, waitFinished := startRunUntilReady(t, fixture.log)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d/zamazka", port)
+
+	status, _, overviewBody := fetchHTTPText(t, baseURL+"/")
+	require.Equal(t, http.StatusOK, status)
+	require.Contains(t, overviewBody, "Настроен")
+	require.Zero(t, healthCalls.Load(), "overview GET must not trigger OpenSERP /health")
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	checkReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/external-lookup/check", http.NoBody)
+	require.NoError(t, err)
+	checkResp, err := client.Do(checkReq)
+	require.NoError(t, err)
+	checkBytes, err := io.ReadAll(checkResp.Body)
+	require.NoError(t, checkResp.Body.Close())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, checkResp.StatusCode)
+	require.Contains(t, string(checkBytes), "Доступен")
+	require.Contains(t, string(checkBytes), "google, duck")
+	require.Equal(t, int32(1), healthCalls.Load())
+
+	form := url.Values{"type": {"anime"}, "hash": {"h1"}, "lookup_source": {"title"}}
+	lookupReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/analysis/lookup", strings.NewReader(form.Encode()))
+	require.NoError(t, err)
+	lookupReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	lookupResp, err := client.Do(lookupReq)
+	require.NoError(t, err)
+	require.NoError(t, lookupResp.Body.Close())
+	require.Equal(t, http.StatusServiceUnavailable, lookupResp.StatusCode)
+
+	cancel()
+	require.NoError(t, waitFinished())
+}

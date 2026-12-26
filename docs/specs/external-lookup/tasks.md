@@ -70,7 +70,7 @@
   - _Requirements: 1.1, 1.2, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 5.3_
 
 - [ ] 5. Сборка приложения, сквозная проверка и закрытие спецификации
-- [ ] 5.1 Подключить `OpenSERPClient` и `externallookup.Service` в точке запуска приложения
+- [x] 5.1 Подключить `OpenSERPClient` и `externallookup.Service` в точке запуска приложения
   - В `cmd/zamazka/main.go` собрать `search.NewOpenSERPClient` (при `Status == ready`) и `externallookup.NewService`; передавать `ExternalLookup` в `web.Dependencies` как в режиме `OverviewOnly` (для кнопки «Проверить» на «Обзоре», без адаптера qBittorrent/postactions), так и в полном `runConnected` (с `qbExternalLookupAdapter` и `postActionLookupAdapter`).
   - Подтвердить в `cmd/zamazka/main_test.go` отсутствие падения при недонастроенном `[external_lookup]` и доступность проверки в `OverviewOnly` при `503` на сценарных маршрутах.
   - _Boundary: Composition Root (cmd/zamazka/main*)_
