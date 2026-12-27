@@ -15,6 +15,7 @@ import (
 	"zamazka/internal/domain"
 	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/environment"
+	"zamazka/internal/usecase/redownload"
 )
 
 const (
@@ -119,6 +120,17 @@ type ExternalLookupService interface {
 	LookupForPostAction(ctx context.Context, req *domain.ExternalLookupPostActionRequest) (*domain.ExternalLookupResult, error)
 }
 
+// RedownloadService — минимальный потребительский интерфейс прикладного сервиса перезагрузок.
+type RedownloadService interface {
+	EvaluateSection(
+		ctx context.Context,
+		contentType domain.DownloadCategory,
+		pendingTorrents []redownload.TorrentDownload,
+	) (domain.RedownloadSectionResult, error)
+	Inspect(ctx context.Context, contentType domain.DownloadCategory, hash string) (*domain.RedownloadEvaluation, error)
+	Apply(ctx context.Context, req *domain.RedownloadApplyRequest) (*domain.RedownloadApplyOutcome, error)
+}
+
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview           environment.Info
@@ -126,6 +138,7 @@ type Dependencies struct {
 	CategoryPaths      CategoryPathsReader
 	ExternalLookup     ExternalLookupService
 	Downloads          DownloadsService
+	Redownload         RedownloadService
 	MovieAnalysis      MovieAnalysisService
 	SeriesAnalysis     SeriesAnalysisService
 	AnimeAnalysis      AnimeAnalysisService
@@ -169,6 +182,7 @@ type appHandler struct {
 	categoryPaths      CategoryPathsReader
 	externalLookup     ExternalLookupService
 	downloads          DownloadsService
+	redownload         RedownloadService
 	movieAnalysis      MovieAnalysisService
 	seriesAnalysis     SeriesAnalysisService
 	animeAnalysis      AnimeAnalysisService
@@ -256,6 +270,7 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		categoryPaths:      deps.CategoryPaths,
 		externalLookup:     deps.ExternalLookup,
 		downloads:          deps.Downloads,
+		redownload:         deps.Redownload,
 		movieAnalysis:      deps.MovieAnalysis,
 		seriesAnalysis:     deps.SeriesAnalysis,
 		animeAnalysis:      deps.AnimeAnalysis,

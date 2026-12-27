@@ -80,7 +80,7 @@
   - _Boundary: Overview UI (internal/usecase/environment, cmd/zamazka/welcome_info*, internal/web/welcome*, welcome requirements)_
   - _Depends: 2.1, 3.4_
   - _Requirements: 3.1_
-- [ ] 4.2 Обновить экран «Загрузки»: слияние с целевыми перезагрузками, хронология `AddedOn DESC`, адаптивный фильтр и защита удаления
+- [x] 4.2 Обновить экран «Загрузки»: слияние с целевыми перезагрузками, хронология `AddedOn DESC`, адаптивный фильтр и защита удаления
   - Добавить потребительский интерфейс `RedownloadService` и поле `Redownload` в `web.Dependencies` (`internal/web/handler.go`).
   - Обновить `internal/web/downloads.go` и `internal/web/templates/downloads.html`: слияние раздач ожидания и `TargetItems` из `EvaluateSection`, сортировка `AddedOn DESC, Name ASC, Hash ASC`, подзаголовок `{{.ContentTypeLabel}} · новые сверху`, адаптивный серверный фильтр `Все · Перезагрузки · Обычные` (`?type=<t>&filter=all|redownload|regular`, скрыт при `RedownloadCount == 0`, без JS), маркеры перезагрузки/блокировки, метка категории `из <category>`, кнопка `Перезагрузка` и симметричная кнопка `Удалить…`, а также обработка `downloads.ErrDeleteCompletedForbidden` как `HTTP 409 Conflict`.
   - Покрыть HTTP- и DOM-тестами (`goquery`) в `internal/web/downloads_test.go` и пройти `mise run task-check ./internal/web`.

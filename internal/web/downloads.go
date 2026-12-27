@@ -7,10 +7,18 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 
 	"zamazka/internal/domain"
 	"zamazka/internal/usecase/downloads"
+	"zamazka/internal/usecase/redownload"
+)
+
+const (
+	downloadsFilterAll        = "all"
+	downloadsFilterRedownload = "redownload"
+	downloadsFilterRegular    = "regular"
 )
 
 //go:embed templates/downloads.html
@@ -28,38 +36,57 @@ type contentTypeTab struct {
 	Active bool
 }
 
+type downloadsFilterChip struct {
+	Label  string
+	URL    string
+	Active bool
+}
+
 type downloadItemView struct {
-	Hash            string
-	Name            string
-	SizeLabel       string
-	NumFiles        int
-	ProgressLabel   string
-	State           string
-	IsProcessing    bool
-	IsFailed        bool
-	ProcessingError string
-	CanAnalyze      bool
-	CanRetry        bool
-	CanDelete       bool
-	AnalyzeURL      string
-	DeleteURL       string
-	RetryActionURL  string
+	Hash                 string
+	Name                 string
+	Category             string
+	AddedOn              int64
+	SizeLabel            string
+	NumFiles             int
+	ProgressLabel        string
+	State                string
+	IsProcessing         bool
+	IsFailed             bool
+	ProcessingError      string
+	IsRedownload         bool
+	IsRedownloadBlocked  bool
+	RedownloadBadgeLabel string
+	RedownloadSummary    string
+	RedownloadURL        string
+	CanAnalyze           bool
+	CanRetry             bool
+	CanDelete            bool
+	AnalyzeURL           string
+	DeleteURL            string
+	RetryActionURL       string
 }
 
 type downloadsViewData struct {
-	StylesheetURL    string
-	OverviewURL      string
-	DownloadsURL     string
-	HistoryURL       string
-	OrphansURL       string
-	ShowHistoryNav   bool
-	ShowOrphansNav   bool
-	NavCols          int
-	ContentTypeLabel string
-	RetryURL         string
-	ErrorMessage     string
-	Items            []downloadItemView
-	Tabs             []contentTypeTab
+	StylesheetURL         string
+	OverviewURL           string
+	DownloadsURL          string
+	HistoryURL            string
+	OrphansURL            string
+	ShowHistoryNav        bool
+	ShowOrphansNav        bool
+	NavCols               int
+	ContentTypeLabel      string
+	RetryURL              string
+	ErrorMessage          string
+	RedownloadEvalWarning string
+	ShowRedownloadFilter  bool
+	RedownloadCount       int
+	ActiveFilter          string
+	FilterChips           []downloadsFilterChip
+	ShowAllURL            string
+	Items                 []downloadItemView
+	Tabs                  []contentTypeTab
 }
 
 type downloadDeleteViewData struct {
@@ -105,6 +132,7 @@ func (h *appHandler) handleDownloadsList(w http.ResponseWriter, r *http.Request)
 	}
 
 	data := h.baseDownloadsViewData(contentType)
+	filter := parseDownloadsFilter(r.URL.Query().Get("filter"))
 	items, err := h.downloads.List(r.Context(), contentType)
 	if err != nil {
 		h.logger.Error("failed to list downloads", "content_type", contentType, "err", err)
@@ -117,12 +145,177 @@ func (h *appHandler) handleDownloadsList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	data.Items = make([]downloadItemView, 0, len(items))
+	views := make([]downloadItemView, 0, len(items))
 	for i := range items {
-		data.Items = append(data.Items, h.toDownloadItemView(&items[i]))
+		views = append(views, h.toDownloadItemView(&items[i]))
 	}
+	views = h.mergeRedownloadSection(r, contentType, items, views, &data)
+	sortDownloadItemViews(views)
+	data.Items = h.applyDownloadsFilter(contentType, filter, views, &data)
 
 	h.renderTemplate(w, r, http.StatusOK, h.pages.downloads, data, "downloads")
+}
+
+func (h *appHandler) mergeRedownloadSection(
+	r *http.Request,
+	contentType domain.DownloadCategory,
+	items []downloads.Item,
+	views []downloadItemView,
+	data *downloadsViewData,
+) []downloadItemView {
+	if h.redownload == nil {
+		return views
+	}
+	pendingTorrents := make([]redownload.TorrentDownload, 0, len(items))
+	for i := range items {
+		it := &items[i]
+		pendingTorrents = append(pendingTorrents, redownload.TorrentDownload{
+			Hash:     it.Hash,
+			Name:     it.Name,
+			Category: it.Category,
+			Size:     it.Size,
+			NumFiles: it.NumFiles,
+			AddedOn:  it.AddedOn,
+			State:    it.State,
+			Progress: it.Progress,
+		})
+	}
+	section, rdErr := h.redownload.EvaluateSection(r.Context(), contentType, pendingTorrents)
+	if rdErr != nil {
+		h.logger.Warn("failed to evaluate redownloads", "content_type", contentType, "err", rdErr)
+		data.RedownloadEvalWarning = "Не удалось проверить перезагрузки — доступен обычный анализ загрузок."
+		return views
+	}
+
+	seen := make(map[string]struct{}, len(views))
+	for i := range views {
+		seen[strings.ToLower(strings.TrimSpace(views[i].Hash))] = struct{}{}
+		if badge, ok := section.Badges[views[i].Hash]; ok {
+			h.applyRedownloadBadge(&views[i], contentType, &badge)
+		}
+	}
+	for i := range section.TargetItems {
+		ti := &section.TargetItems[i]
+		norm := strings.ToLower(strings.TrimSpace(ti.Hash))
+		if _, exists := seen[norm]; exists {
+			continue
+		}
+		seen[norm] = struct{}{}
+		views = append(views, h.toTargetRedownloadItemView(contentType, ti))
+	}
+	return views
+}
+
+func (h *appHandler) applyDownloadsFilter(
+	contentType domain.DownloadCategory,
+	filter string,
+	views []downloadItemView,
+	data *downloadsViewData,
+) []downloadItemView {
+	redownloadCount := 0
+	for i := range views {
+		if views[i].IsRedownload {
+			redownloadCount++
+		}
+	}
+	if redownloadCount == 0 {
+		return views
+	}
+
+	data.ShowRedownloadFilter = true
+	data.RedownloadCount = redownloadCount
+	data.ActiveFilter = filter
+	data.ShowAllURL = h.downloadsFilterURL(contentType, downloadsFilterAll)
+	data.FilterChips = []downloadsFilterChip{
+		{Label: "Все", URL: h.downloadsFilterURL(contentType, downloadsFilterAll), Active: filter == downloadsFilterAll},
+		{Label: "Перезагрузки", URL: h.downloadsFilterURL(contentType, downloadsFilterRedownload), Active: filter == downloadsFilterRedownload},
+		{Label: "Обычные", URL: h.downloadsFilterURL(contentType, downloadsFilterRegular), Active: filter == downloadsFilterRegular},
+	}
+
+	if filter == downloadsFilterAll {
+		return views
+	}
+	filtered := make([]downloadItemView, 0, len(views))
+	for i := range views {
+		if filter == downloadsFilterRedownload && views[i].IsRedownload {
+			filtered = append(filtered, views[i])
+		} else if filter == downloadsFilterRegular && !views[i].IsRedownload {
+			filtered = append(filtered, views[i])
+		}
+	}
+	return filtered
+}
+
+func (h *appHandler) toTargetRedownloadItemView(contentType domain.DownloadCategory, item *domain.TargetRedownloadItem) downloadItemView {
+	q := url.Values{
+		"type": {string(contentType)},
+		"hash": {item.Hash},
+	}.Encode()
+	v := downloadItemView{
+		Hash:          item.Hash,
+		Name:          item.Name,
+		Category:      strings.TrimSpace(item.Category),
+		AddedOn:       item.AddedOn,
+		SizeLabel:     formatSize(item.Size),
+		NumFiles:      item.NumFiles,
+		ProgressLabel: formatProgress(item.Progress),
+		State:         item.State,
+		CanDelete:     true,
+		AnalyzeURL:    h.prefix + "/analysis?" + q,
+		DeleteURL:     h.prefix + "/downloads/delete?" + q,
+	}
+	h.applyRedownloadBadge(&v, contentType, &item.Badge)
+	return v
+}
+
+func (h *appHandler) applyRedownloadBadge(v *downloadItemView, contentType domain.DownloadCategory, badge *domain.RedownloadBadge) {
+	v.IsRedownload = true
+	v.IsRedownloadBlocked = badge.Status == domain.RedownloadStatusBlocked
+	if v.IsRedownloadBlocked {
+		v.RedownloadBadgeLabel = "Перезагрузка остановлена"
+	} else {
+		v.RedownloadBadgeLabel = "Похоже на перезагрузку"
+	}
+	v.RedownloadSummary = strings.TrimSpace(badge.SummaryText)
+	if v.Category == "" && strings.TrimSpace(badge.SourceCategory) != "" {
+		v.Category = strings.TrimSpace(badge.SourceCategory)
+	}
+	q := url.Values{
+		"type": {string(contentType)},
+		"hash": {v.Hash},
+	}.Encode()
+	v.RedownloadURL = h.prefix + "/redownload?" + q
+}
+
+func (h *appHandler) downloadsFilterURL(contentType domain.DownloadCategory, filter string) string {
+	vals := url.Values{"type": {string(contentType)}}
+	if filter != "" {
+		vals.Set("filter", filter)
+	}
+	return h.prefix + "/downloads?" + vals.Encode()
+}
+
+func parseDownloadsFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case downloadsFilterRedownload:
+		return downloadsFilterRedownload
+	case downloadsFilterRegular:
+		return downloadsFilterRegular
+	default:
+		return downloadsFilterAll
+	}
+}
+
+func sortDownloadItemViews(views []downloadItemView) {
+	sort.Slice(views, func(i, j int) bool {
+		if views[i].AddedOn != views[j].AddedOn {
+			return views[i].AddedOn > views[j].AddedOn
+		}
+		if views[i].Name != views[j].Name {
+			return views[i].Name < views[j].Name
+		}
+		return views[i].Hash < views[j].Hash
+	})
 }
 
 const dangerBannerClass = "is-danger is-light"
@@ -370,6 +563,8 @@ func (h *appHandler) toDownloadItemView(item *downloads.Item) downloadItemView {
 	v := downloadItemView{
 		Hash:            item.Hash,
 		Name:            item.Name,
+		Category:        strings.TrimSpace(item.Category),
+		AddedOn:         item.AddedOn,
 		SizeLabel:       formatSize(item.Size),
 		NumFiles:        item.NumFiles,
 		ProgressLabel:   formatProgress(item.Progress),
@@ -454,6 +649,10 @@ func deleteErrorResponse(err error) (status int, message, bannerClass string) {
 	case errors.Is(err, downloads.ErrAnimeProcessingActive):
 		return http.StatusConflict,
 			"Загрузка сейчас переупаковывается в фоне. Удаление запрещено до завершения или остановки переупаковки.",
+			warningTagClass
+	case errors.Is(err, downloads.ErrDeleteCompletedForbidden):
+		return http.StatusConflict,
+			"Эта загрузка уже находится в завершённой истории. Для удаления перейдите в раздел «История».",
 			warningTagClass
 	case errors.Is(err, downloads.ErrDownloadNotFound):
 		return http.StatusNotFound,

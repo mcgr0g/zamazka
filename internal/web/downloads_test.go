@@ -17,6 +17,7 @@ import (
 
 	"zamazka/internal/domain"
 	"zamazka/internal/usecase/downloads"
+	"zamazka/internal/usecase/redownload"
 )
 
 type stubDownloadsService struct {
@@ -116,6 +117,7 @@ func TestDownloadsListTypesEmptyAndPrefixLinks(t *testing.T) {
 								ContentType: domain.CategoryAnime,
 								Size:        1024 * 1024,
 								NumFiles:    12,
+								AddedOn:     300,
 								Progress:    1,
 								AnimeStatus: domain.StatusProcessing,
 								CanAnalyze:  false,
@@ -128,6 +130,7 @@ func TestDownloadsListTypesEmptyAndPrefixLinks(t *testing.T) {
 								ContentType:     domain.CategoryAnime,
 								Size:            512 * 1024,
 								NumFiles:        8,
+								AddedOn:         200,
 								Progress:        1,
 								AnimeStatus:     domain.StatusFailed,
 								ProcessingError: "mkvmerge: disk full",
@@ -141,6 +144,7 @@ func TestDownloadsListTypesEmptyAndPrefixLinks(t *testing.T) {
 								ContentType: domain.CategoryAnime,
 								Size:        3 * 1024 * 1024,
 								NumFiles:    12,
+								AddedOn:     100,
 								Progress:    0.75,
 								CanAnalyze:  true,
 								CanDelete:   true,
@@ -645,4 +649,149 @@ func TestDownloadDeleteDisplaysExternalArtifactsAndErrors(t *testing.T) {
 	recListRej := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=anime")
 	require.Equal(t, http.StatusOK, recListRej.Code)
 	require.Contains(t, recListRej.Body.String(), "отклонил запрос списка загрузок")
+}
+
+type stubRedownloadService struct {
+	evalFn    func(ctx context.Context, contentType domain.DownloadCategory, pending []redownload.TorrentDownload) (domain.RedownloadSectionResult, error)
+	inspectFn func(ctx context.Context, contentType domain.DownloadCategory, hash string) (*domain.RedownloadEvaluation, error)
+	applyFn   func(ctx context.Context, req *domain.RedownloadApplyRequest) (*domain.RedownloadApplyOutcome, error)
+}
+
+func (s *stubRedownloadService) EvaluateSection(
+	ctx context.Context,
+	contentType domain.DownloadCategory,
+	pending []redownload.TorrentDownload,
+) (domain.RedownloadSectionResult, error) {
+	if s.evalFn != nil {
+		return s.evalFn(ctx, contentType, pending)
+	}
+	return domain.RedownloadSectionResult{}, nil
+}
+
+func (s *stubRedownloadService) Inspect(
+	ctx context.Context,
+	contentType domain.DownloadCategory,
+	hash string,
+) (*domain.RedownloadEvaluation, error) {
+	if s.inspectFn != nil {
+		return s.inspectFn(ctx, contentType, hash)
+	}
+	return nil, domain.ErrRedownloadNotFound
+}
+
+func (s *stubRedownloadService) Apply(
+	ctx context.Context,
+	req *domain.RedownloadApplyRequest,
+) (*domain.RedownloadApplyOutcome, error) {
+	if s.applyFn != nil {
+		return s.applyFn(ctx, req)
+	}
+	return nil, domain.ErrRedownloadNotFound
+}
+
+func TestDownloadsListRedownloadsSortFilterAnd409Delete(t *testing.T) {
+	dlStub := &stubDownloadsService{
+		listFn: func(_ context.Context, _ domain.DownloadCategory) ([]downloads.Item, error) {
+			return []downloads.Item{
+				{Hash: "reg-new", Name: "Silo", Category: "sonarr", ContentType: domain.CategorySerial, AddedOn: 300, CanAnalyze: true, CanDelete: true},
+				{Hash: "rd-pending", Name: "The Bear", Category: "sonarr", ContentType: domain.CategorySerial, AddedOn: 100, CanAnalyze: true, CanDelete: true},
+			}, nil
+		},
+		candidateFn: func(_ context.Context, _ domain.DownloadCategory, _ string) (downloads.Item, error) {
+			return downloads.Item{}, downloads.ErrDeleteCompletedForbidden
+		},
+		deleteFn: func(_ context.Context, _ domain.DownloadCategory, _ string) error {
+			return downloads.ErrDeleteCompletedForbidden
+		},
+	}
+
+	t.Run("hides adaptive filter when there are no redownloads", func(t *testing.T) {
+		rdStub := &stubRedownloadService{}
+		handler, err := NewHandler("/zamazka", Dependencies{Overview: sampleWelcomeInfo(), Downloads: dlStub, Redownload: rdStub})
+		require.NoError(t, err)
+
+		rec := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=serial")
+		require.Equal(t, http.StatusOK, rec.Code)
+		doc, err := goquery.NewDocumentFromReader(rec.Body)
+		require.NoError(t, err)
+		require.Contains(t, doc.Find("header .subtitle").Text(), "Сериалы · новые сверху")
+		require.Zero(t, doc.Find(`nav[aria-label="Фильтр загрузок"]`).Length())
+	})
+
+	t.Run("merges target redownloads, sorts by AddedOn DESC, renders badges and filters", func(t *testing.T) {
+		rdStub := &stubRedownloadService{
+			evalFn: func(_ context.Context, _ domain.DownloadCategory, _ []redownload.TorrentDownload) (domain.RedownloadSectionResult, error) {
+				return domain.RedownloadSectionResult{
+					Badges: map[string]domain.RedownloadBadge{
+						"rd-pending": {Status: domain.RedownloadStatusBlocked, BlockReason: domain.BlockLiveOldTorrent, SourceCategory: "sonarr", SummaryText: "Прежняя загрузка всё ещё в qBittorrent"},
+					},
+					TargetItems: []domain.TargetRedownloadItem{
+						{
+							Hash: "rd-target", Name: "Severance", Category: "series", AddedOn: 200, Size: 2048, NumFiles: 8, Progress: 1, State: "stoppedUP",
+							Badge: domain.RedownloadBadge{Status: domain.RedownloadStatusReady, SourceCategory: "series", SummaryText: "Похоже на перезагрузку: «Severance»"},
+						},
+					},
+				}, nil
+			},
+		}
+		handler, err := NewHandler("/zamazka", Dependencies{Overview: sampleWelcomeInfo(), Downloads: dlStub, Redownload: rdStub})
+		require.NoError(t, err)
+
+		recAll := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=serial")
+		require.Equal(t, http.StatusOK, recAll.Code)
+		docAll, err := goquery.NewDocumentFromReader(recAll.Body)
+		require.NoError(t, err)
+		require.Equal(t, 3, docAll.Find("article").Length())
+		require.Contains(t, docAll.Find("article").Eq(0).Find("h2").Text(), "Silo")
+		require.Contains(t, docAll.Find("article").Eq(1).Find("h2").Text(), "Severance")
+		require.Contains(t, docAll.Find("article").Eq(1).Text(), "Похоже на перезагрузку")
+		require.Contains(t, docAll.Find("article").Eq(1).Text(), "из series")
+		rdHref, _ := docAll.Find("article").Eq(1).Find(`a:contains("Перезагрузка")`).Attr("href")
+		require.Equal(t, "/zamazka/redownload?hash=rd-target&type=serial", rdHref)
+		require.Equal(t, 1, docAll.Find("article").Eq(1).Find(`a:contains("Удалить…")`).Length())
+		require.Contains(t, docAll.Find("article").Eq(2).Text(), "Перезагрузка остановлена")
+		require.Equal(t, 3, docAll.Find(`nav[aria-label="Фильтр загрузок"] a`).Length())
+
+		recOnlyRD := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=serial&filter=redownload")
+		require.Equal(t, http.StatusOK, recOnlyRD.Code)
+		docRD, err := goquery.NewDocumentFromReader(recOnlyRD.Body)
+		require.NoError(t, err)
+		require.Equal(t, 2, docRD.Find("article").Length())
+
+		recReg := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=serial&filter=regular")
+		require.Equal(t, http.StatusOK, recReg.Code)
+		docReg, err := goquery.NewDocumentFromReader(recReg.Body)
+		require.NoError(t, err)
+		require.Equal(t, 1, docReg.Find("article").Length())
+		require.Contains(t, docReg.Find("article").Eq(0).Find("h2").Text(), "Silo")
+	})
+
+	t.Run("redownload evaluation failure keeps regular cards and shows warning", func(t *testing.T) {
+		rdStub := &stubRedownloadService{
+			evalFn: func(_ context.Context, _ domain.DownloadCategory, _ []redownload.TorrentDownload) (domain.RedownloadSectionResult, error) {
+				return domain.RedownloadSectionResult{}, domain.ErrRedownloadQBUnavailable
+			},
+		}
+		handler, err := NewHandler("/zamazka", Dependencies{Overview: sampleWelcomeInfo(), Downloads: dlStub, Redownload: rdStub})
+		require.NoError(t, err)
+
+		rec := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=serial")
+		require.Equal(t, http.StatusOK, rec.Code)
+		body := rec.Body.String()
+		require.Contains(t, body, "Не удалось проверить перезагрузки")
+		require.Contains(t, body, "Анализировать")
+	})
+
+	t.Run("delete completed history hash returns 409 Conflict with hint", func(t *testing.T) {
+		handler, err := NewHandler("/zamazka", Dependencies{Overview: sampleWelcomeInfo(), Downloads: dlStub})
+		require.NoError(t, err)
+
+		recGet := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads/delete?type=serial&hash=done")
+		require.Equal(t, http.StatusConflict, recGet.Code)
+		require.Contains(t, recGet.Body.String(), "История")
+
+		recPost := doPostForm(t, handler, "/zamazka/downloads/delete", url.Values{"type": {"serial"}, "hash": {"done"}})
+		require.Equal(t, http.StatusConflict, recPost.Code)
+		require.Contains(t, recPost.Body.String(), "История")
+	})
 }
