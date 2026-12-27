@@ -697,10 +697,11 @@ func findRemuxStage(
 
 // remuxFinalizationStage хранится в anime.remux_finalization_json до публикации.
 type remuxFinalizationStage struct {
-	ID               domain.RemuxFinalizationID `json:"id"`
-	Tag              string                     `json:"tag,omitempty"`
-	Fact             domain.EnrichmentFact      `json:"fact"`
-	SupersededScopes []domain.HistoryScope      `json:"superseded_scopes,omitempty"`
+	ID               domain.RemuxFinalizationID   `json:"id"`
+	Tag              string                       `json:"tag,omitempty"`
+	Fact             domain.EnrichmentFact        `json:"fact"`
+	SupersededScopes []domain.HistoryScope        `json:"superseded_scopes,omitempty"`
+	ReplaceHistory   *domain.HistoryReplaceTarget `json:"replace_history,omitempty"`
 }
 
 func parseRemuxStage(raw string) (remuxFinalizationStage, error) {
@@ -741,6 +742,7 @@ func (r *Repository) GetRemuxFinalization(ctx context.Context, hash string) (*do
 		Tag:              stage.Tag,
 		Fact:             stage.Fact,
 		SupersededScopes: stage.SupersededScopes,
+		ReplaceHistory:   stage.ReplaceHistory,
 	}, nil
 }
 
@@ -772,6 +774,7 @@ func (r *Repository) ListRemuxFinalizations(ctx context.Context) ([]domain.Remux
 			Tag:              stage.Tag,
 			Fact:             stage.Fact,
 			SupersededScopes: stage.SupersededScopes,
+			ReplaceHistory:   stage.ReplaceHistory,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -797,6 +800,7 @@ func (r *Repository) StageRemuxCompletion(
 		Tag:              completion.Tag,
 		Fact:             completion.Fact,
 		SupersededScopes: completion.SupersededScopes,
+		ReplaceHistory:   completion.ReplaceHistory,
 	}
 	raw, err := json.Marshal(stage)
 	if err != nil {
@@ -886,33 +890,42 @@ func (r *Repository) PublishRemuxCompletion(
 		return domain.HistoryKey{}, err
 	}
 
-	res, err := tx.ExecContext(ctx,
-		`UPDATE anime SET
-			completed_at = ?, history_revision = ?, history_summary_json = ?, history_result_json = ?,
-			applied = 1, processing_status = 'completed', processing_error = ?,
-			remux_finalization_json = NULL, updated_at = CURRENT_TIMESTAMP
-		 WHERE id = ? AND remux_finalization_json = ?`,
-		fact.CompletedAt, string(fact.Revision), summaryJSON, factJSON, warning, rowID, rawStage,
-	)
-	if err != nil {
-		return domain.HistoryKey{}, fmt.Errorf("failed to publish remux completion: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return domain.HistoryKey{}, fmt.Errorf("failed to read published remux rows: %w", err)
-	}
-	if affected != 1 {
-		return domain.HistoryKey{}, fmt.Errorf("%w: %s changed concurrently", domain.ErrHistoryRemuxStageConflict, id)
-	}
-	if _, delErr := tx.ExecContext(ctx,
-		`DELETE FROM anime_remux_episodes WHERE torrent_hash = (SELECT torrent_hash FROM anime WHERE id = ?)`, rowID,
-	); delErr != nil {
-		return domain.HistoryKey{}, fmt.Errorf("failed to clear published remux checkpoints: %w", delErr)
+	var publishedID string
+	if stage.ReplaceHistory != nil {
+		publishedID, err = publishRemuxReplaceTx(ctx, tx, rowID, rawStage, &stage, &fact, summaryJSON, factJSON, warning)
+		if err != nil {
+			return domain.HistoryKey{}, err
+		}
+	} else {
+		publishedID = rowID
+		res, execErr := tx.ExecContext(ctx,
+			`UPDATE anime SET
+				completed_at = ?, history_revision = ?, history_summary_json = ?, history_result_json = ?,
+				applied = 1, processing_status = 'completed', processing_error = ?,
+				remux_finalization_json = NULL, updated_at = CURRENT_TIMESTAMP
+			 WHERE id = ? AND remux_finalization_json = ?`,
+			fact.CompletedAt, string(fact.Revision), summaryJSON, factJSON, warning, rowID, rawStage,
+		)
+		if execErr != nil {
+			return domain.HistoryKey{}, fmt.Errorf("failed to publish remux completion: %w", execErr)
+		}
+		affected, affErr := res.RowsAffected()
+		if affErr != nil {
+			return domain.HistoryKey{}, fmt.Errorf("failed to read published remux rows: %w", affErr)
+		}
+		if affected != 1 {
+			return domain.HistoryKey{}, fmt.Errorf("%w: %s changed concurrently", domain.ErrHistoryRemuxStageConflict, id)
+		}
+		if _, delErr := tx.ExecContext(ctx,
+			`DELETE FROM anime_remux_episodes WHERE torrent_hash = (SELECT torrent_hash FROM anime WHERE id = ?)`, rowID,
+		); delErr != nil {
+			return domain.HistoryKey{}, fmt.Errorf("failed to clear published remux checkpoints: %w", delErr)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return domain.HistoryKey{}, fmt.Errorf("commit remux publication: %w", err)
 	}
-	return domain.HistoryKey{ContentType: domain.CategoryAnime, ID: rowID}, nil
+	return domain.HistoryKey{ContentType: domain.CategoryAnime, ID: publishedID}, nil
 }
 
 // preparePublishedRemuxFact дополняет подготовленный факт исходом тега и ревизией публикации.

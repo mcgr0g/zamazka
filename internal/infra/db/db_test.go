@@ -678,14 +678,6 @@ func TestRepositoryAnimePlanGroupsAndNullScan(t *testing.T) {
 	require.Equal(t, want.CustomPattern, gotByHash.CustomPattern)
 	require.Equal(t, want.PlanJSON, gotByHash.PlanJSON)
 
-	gotByPath, err := repo.FindAnimeByPath(ctx, want.SavePath)
-	require.NoError(t, err)
-	require.NotNil(t, gotByPath)
-	require.Equal(t, want.VoiceGroups, gotByPath.VoiceGroups)
-	require.Equal(t, want.SubtitleGroups, gotByPath.SubtitleGroups)
-	require.Equal(t, want.CustomPattern, gotByPath.CustomPattern)
-	require.Equal(t, want.PlanJSON, gotByPath.PlanJSON)
-
 	// Update via SaveAnime upsert.
 	want.VoiceGroups = []string{"StudioBand"}
 	want.SubtitleGroups = nil
@@ -713,11 +705,6 @@ func TestRepositoryAnimePlanGroupsAndNullScan(t *testing.T) {
 	require.Empty(t, nullRow.TargetPath)
 	require.Empty(t, nullRow.VoiceGroups)
 	require.Empty(t, nullRow.SubtitleGroups)
-
-	nullByPath, err := repo.FindAnimeByPath(ctx, "/dl/nulls")
-	require.NoError(t, err)
-	require.NotNil(t, nullByPath)
-	require.Empty(t, nullByPath.TargetPath)
 
 	// Invalid JSON in voice_groups_json must return an error.
 	_, err = repo.store.ExecContext(ctx, `UPDATE anime SET voice_groups_json = '{bad' WHERE torrent_hash = 'h-nulls'`)
@@ -1156,13 +1143,6 @@ func TestRepositoryKinoPlanDigestRoundTripAndNullScan(t *testing.T) {
 	require.Equal(t, want.PlanDigest, gotByHash.PlanDigest)
 	require.Equal(t, want.DetectedParts, gotByHash.DetectedParts)
 
-	gotByPath, err := repo.FindKinoByPath(ctx, want.SavePath)
-	require.NoError(t, err)
-	require.NotNil(t, gotByPath)
-	require.Equal(t, want.CustomPattern, gotByPath.CustomPattern)
-	require.Equal(t, want.PlanJSON, gotByPath.PlanJSON)
-	require.Equal(t, want.PlanDigest, gotByPath.PlanDigest)
-
 	want.CustomPattern = `(?P<title>.+)`
 	want.PlanJSON = `{"title":"Blade Runner","year":"1982","v":2}`
 	want.PlanDigest = "sha256:kino-v2"
@@ -1188,12 +1168,6 @@ func TestRepositoryKinoPlanDigestRoundTripAndNullScan(t *testing.T) {
 	require.Empty(t, nullRow.CustomPattern)
 	require.Empty(t, nullRow.PlanJSON)
 	require.Empty(t, nullRow.PlanDigest)
-
-	nullByPath, err := repo.FindKinoByPath(ctx, "/dl/k-null")
-	require.NoError(t, err)
-	require.NotNil(t, nullByPath)
-	require.Empty(t, nullByPath.Year)
-	require.Empty(t, nullByPath.DetectedParts)
 
 	_, err = repo.store.ExecContext(ctx, `UPDATE kino SET detected_parts = '{bad' WHERE torrent_hash = 'hk-null'`)
 	require.NoError(t, err)
@@ -1228,12 +1202,6 @@ func TestRepositorySerialPlanDigestRoundTripAndNullScan(t *testing.T) {
 	require.Equal(t, want.PlanDigest, gotByHash.PlanDigest)
 	require.Equal(t, want.DetectedParts, gotByHash.DetectedParts)
 
-	gotByPath, err := repo.FindSerialByPath(ctx, want.SavePath)
-	require.NoError(t, err)
-	require.NotNil(t, gotByPath)
-	require.Equal(t, want.PlanJSON, gotByPath.PlanJSON)
-	require.Equal(t, want.PlanDigest, gotByPath.PlanDigest)
-
 	want.PlanJSON = `{"title":"Andor","season":"02"}`
 	want.PlanDigest = "sha256:serial-v2"
 	require.NoError(t, repo.SaveSerial(ctx, want))
@@ -1256,12 +1224,6 @@ func TestRepositorySerialPlanDigestRoundTripAndNullScan(t *testing.T) {
 	require.Empty(t, nullRow.PosterURL)
 	require.Empty(t, nullRow.PlanJSON)
 	require.Empty(t, nullRow.PlanDigest)
-
-	nullByPath, err := repo.FindSerialByPath(ctx, "/dl/s-null")
-	require.NoError(t, err)
-	require.NotNil(t, nullByPath)
-	require.Empty(t, nullByPath.CustomPattern)
-	require.Empty(t, nullByPath.DetectedParts)
 
 	_, err = repo.store.ExecContext(ctx, `UPDATE serial SET detected_parts = '{bad' WHERE torrent_hash = 'hs-null'`)
 	require.NoError(t, err)
@@ -1294,11 +1256,6 @@ func TestRepositoryAnimePlanDigestRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want.PlanJSON, gotByHash.PlanJSON)
 	require.Equal(t, want.PlanDigest, gotByHash.PlanDigest)
-
-	gotByPath, err := repo.FindAnimeByPath(ctx, want.SavePath)
-	require.NoError(t, err)
-	require.NotNil(t, gotByPath)
-	require.Equal(t, want.PlanDigest, gotByPath.PlanDigest)
 
 	want.PlanJSON = `{"title":"Dungeon Meshi","v":2}`
 	want.PlanDigest = "sha256:anime-v2"

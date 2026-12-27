@@ -69,18 +69,6 @@ func (r *Repository) GetSerialByHash(ctx context.Context, hash string) (*domain.
 	return s, nil
 }
 
-func (r *Repository) FindSerialByPath(ctx context.Context, savePath string) (*domain.Serial, error) {
-	query := `SELECT ` + serialSelectColumns + ` FROM serial WHERE save_path = ? AND orphaned = 0`
-	s, err := scanSerialRow(r.store.QueryRowContext(ctx, query, savePath))
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil // Перезагрузки нет, это чистый импорт
-		}
-		return nil, fmt.Errorf("failed to find serial by path: %w", err)
-	}
-	return s, nil
-}
-
 func (r *Repository) SaveSerial(ctx context.Context, s *domain.Serial) error {
 	partsJSON, err := marshalStringSlice("detected_parts for serial", s.DetectedParts)
 	if err != nil {
@@ -157,18 +145,6 @@ func (r *Repository) GetKinoByHash(ctx context.Context, hash string) (*domain.Ki
 			return nil, fmt.Errorf("kino not found for hash %s: %w", hash, err)
 		}
 		return nil, fmt.Errorf("failed to fetch kino by hash: %w", err)
-	}
-	return k, nil
-}
-
-func (r *Repository) FindKinoByPath(ctx context.Context, savePath string) (*domain.Kino, error) {
-	query := `SELECT ` + kinoSelectColumns + ` FROM kino WHERE save_path = ? AND orphaned = 0`
-	k, err := scanKinoRow(r.store.QueryRowContext(ctx, query, savePath))
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to find kino by path: %w", err)
 	}
 	return k, nil
 }
@@ -281,18 +257,6 @@ func (r *Repository) GetAnimeByHash(ctx context.Context, hash string) (*domain.A
 			return nil, fmt.Errorf("anime not found for hash %s: %w", hash, err)
 		}
 		return nil, fmt.Errorf("failed to fetch anime by hash: %w", err)
-	}
-	return a, nil
-}
-
-func (r *Repository) FindAnimeByPath(ctx context.Context, savePath string) (*domain.Anime, error) {
-	query := `SELECT ` + animeSelectColumns + ` FROM anime WHERE save_path = ? AND orphaned = 0`
-	a, err := scanAnimeRow(r.store.QueryRowContext(ctx, query, savePath))
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to find anime by path: %w", err)
 	}
 	return a, nil
 }

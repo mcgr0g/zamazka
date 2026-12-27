@@ -24,7 +24,8 @@ CREATE TABLE kino (
 CREATE INDEX idx_kino_applied_title ON kino(applied, title);
 CREATE INDEX idx_kino_torrent_hash ON kino(torrent_hash);
 CREATE INDEX idx_kino_orphaned ON kino(orphaned) WHERE orphaned = 1; -- сушим индекс потеряшек
-CREATE INDEX idx_kino_orphaned_path ON kino(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог для переиспользования старой стратегии
+CREATE INDEX idx_kino_orphaned_path ON kino(save_path)
+    WHERE applied = 1 AND completed_at IS NOT NULL AND history_revision <> ''; -- ищем завершённые записи (включая orphaned = 1) для перезагрузки
 CREATE INDEX idx_kino_history_completed ON kino(completed_at DESC, id DESC)
     WHERE applied = 1 AND completed_at IS NOT NULL AND history_revision <> '';
 
@@ -53,7 +54,8 @@ CREATE TABLE serial (
 CREATE INDEX idx_serial_applied_title ON serial(applied, title);
 CREATE INDEX idx_serial_torrent_hash ON serial(torrent_hash);
 CREATE INDEX idx_serial_orphaned ON serial(orphaned) WHERE orphaned = 1; -- ужимаем индекс потеряшек
-CREATE INDEX idx_serial_orphaned_path ON serial(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог
+CREATE INDEX idx_serial_orphaned_path ON serial(save_path)
+    WHERE applied = 1 AND completed_at IS NOT NULL AND history_revision <> ''; -- ищем завершённые записи (включая orphaned = 1) для перезагрузки
 CREATE INDEX idx_serial_history_completed ON serial(completed_at DESC, id DESC)
     WHERE applied = 1 AND completed_at IS NOT NULL AND history_revision <> '';
 
@@ -89,7 +91,9 @@ CREATE TABLE anime (
 
 CREATE INDEX idx_anime_hash ON anime(torrent_hash);
 CREATE INDEX IF NOT EXISTS idx_anime_orphaned ON anime(orphaned) WHERE orphaned = 1;
-CREATE INDEX idx_anime_orphaned_path ON anime(save_path) WHERE orphaned = 0; -- ищем перезагруженный контент в тот же каталог для переиспользования старой стратегии
+CREATE INDEX idx_anime_orphaned_path ON anime(save_path)
+    WHERE applied = 1 AND processing_status = 'completed' AND completed_at IS NOT NULL
+      AND history_revision <> '' AND remux_finalization_json IS NULL; -- ищем завершённые записи (включая orphaned = 1) для перезагрузки
 CREATE INDEX idx_anime_history_completed ON anime(strategy, completed_at DESC, id DESC)
     WHERE applied = 1 AND processing_status = 'completed' AND completed_at IS NOT NULL
       AND history_revision <> '' AND remux_finalization_json IS NULL;

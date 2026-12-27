@@ -56,14 +56,6 @@ func TestRepositoryAnimeProcessingErrorRoundTrip(t *testing.T) {
 		t.Fatalf("GetAnimeByHash ProcessingError = %q, want %q", gotByHash.ProcessingError, anime.ProcessingError)
 	}
 
-	gotByPath, err := repo.FindAnimeByPath(ctx, anime.SavePath)
-	if err != nil {
-		t.Fatalf("FindAnimeByPath: %v", err)
-	}
-	if gotByPath == nil || gotByPath.ProcessingError != anime.ProcessingError {
-		t.Fatalf("FindAnimeByPath = %+v, want ProcessingError %q", gotByPath, anime.ProcessingError)
-	}
-
 	anime.ProcessingStatus = string(domain.StatusCompleted)
 	anime.ProcessingError = ""
 	anime.Applied = true
