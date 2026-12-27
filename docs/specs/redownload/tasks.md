@@ -29,7 +29,7 @@
   - _Boundary: Database (internal/infra/db, data-model.md)_
   - _Depends: 1.1_
   - _Requirements: 1.2, 4.1, 4.4, 4.5, 5.1, 5.3_
-- [ ] 2.3 (P) Реализовать контракты и планировщик перезагрузок `internal/usecase/redownload` (`interface.go`, `planner.go`)
+- [x] 2.3 (P) Реализовать контракты и планировщик перезагрузок `internal/usecase/redownload` (`interface.go`, `planner.go`)
   - Создать `internal/usecase/redownload/interface.go` (минимальные потребительские интерфейсы `TorrentReader`, `HistoryStore`, `PlanApplier`, `MKVChecker`, `MutationGuard` и `Options` без импорта `internal/infra/*`) и `planner.go`: сборка `MovieRenamePlan`, `SeriesRenamePlan` и `AnimeEnrichmentPlan` (`flat_rename` и `remux`) с переносом актуальных исправлений из истории (включая `post-actions` и упорядоченные `VoiceGroups`/`SubtitleGroups`), проверкой предохранителей (`BlockMovieMultipleVideos`, `BlockPatternMismatch`, `BlockMissingAnimeGroup`, `BlockRemuxTargetOverlap`) и оценкой переиспользования эпизодов через `domain.EvaluateRemuxRedownloadReuse` + `MKVChecker`.
   - Покрыть unit-тестами `internal/usecase/redownload/planner_test.go` (сериал с `custom_pattern`, фильм с 1 и 2 видеофайлами, аниме `flat_rename` и `remux`, перекрытие с `ani-ready`, отсутствие выбранной аниме-группы) и пройти `mise run task-check ./internal/usecase/redownload`.
   - _Boundary: Redownload Planner (internal/usecase/redownload/interface.go, planner*)_
