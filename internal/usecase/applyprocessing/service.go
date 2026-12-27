@@ -28,6 +28,7 @@ type Service struct {
 	history  HistoryStore
 	anime    AnimeProcessor
 	guard    MutationGuard
+	cleaner  ScopeCleaner
 	opts     Options
 	log      *slog.Logger
 }
@@ -64,11 +65,53 @@ func (s *Service) SetMutationGuard(guard MutationGuard) {
 	s.guard = guard
 }
 
-func (s *Service) lockMutation(ctx context.Context, hash string) (func(), error) {
+// SetScopeCleaner подключает адаптер безопасного удаления устаревших собственных внешних файлов.
+func (s *Service) SetScopeCleaner(cleaner ScopeCleaner) {
+	s.cleaner = cleaner
+}
+
+func (s *Service) lockMutationPair(ctx context.Context, hashA, hashB string) (func(), error) {
 	if s.guard == nil {
 		return func() {}, nil
 	}
-	return s.guard.Lock(ctx, hash)
+	a := strings.TrimSpace(hashA)
+	b := strings.TrimSpace(hashB)
+	if b == "" || strings.EqualFold(a, b) {
+		return s.guard.Lock(ctx, a)
+	}
+	if a == "" {
+		return s.guard.Lock(ctx, b)
+	}
+	if b < a {
+		a, b = b, a
+	}
+	releaseA, err := s.guard.Lock(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	releaseB, err := s.guard.Lock(ctx, b)
+	if err != nil {
+		releaseA()
+		return nil, err
+	}
+	return func() {
+		releaseB()
+		releaseA()
+	}, nil
+}
+
+func resolveReplaceTarget(reqTarget, planTarget *domain.HistoryReplaceTarget) *domain.HistoryReplaceTarget {
+	if reqTarget != nil {
+		return reqTarget
+	}
+	return planTarget
+}
+
+func replaceOldHash(target *domain.HistoryReplaceTarget) string {
+	if target == nil {
+		return ""
+	}
+	return strings.TrimSpace(target.OldHash)
 }
 
 // ApplyMovie проверяет снимок входа и применяет подтверждённый план переименования фильма.
@@ -91,6 +134,7 @@ func (s *Service) ApplyMovie(ctx context.Context, req *domain.MovieApplyRequest)
 		})
 	}
 
+	replaceTarget := resolveReplaceTarget(req.ReplaceHistory, req.Plan.ReplaceHistory)
 	return s.applySync(ctx, &syncApplySpec{
 		contentType:     domain.CategoryKino,
 		hash:            hash,
@@ -100,14 +144,15 @@ func (s *Service) ApplyMovie(ctx context.Context, req *domain.MovieApplyRequest)
 		targetCategory:  s.opts.MovieEnrichedCategory,
 		dryRun:          req.DryRun,
 		snapshot:        &req.Plan.Snapshot,
+		replaceHistory:  replaceTarget,
 		renames:         renames,
 		saveHistory: func(
 			saveCtx context.Context,
 			_, actualSavePath, resolvedTitle string,
 			_ []domain.ApplyExecutedStep,
 			fact *domain.EnrichmentFact,
-		) (domain.HistoryKey, error) {
-			return s.saveKinoHistory(saveCtx, &req.Plan, actualSavePath, resolvedTitle, fact)
+		) (domain.HistoryKey, []domain.HistoryScope, error) {
+			return s.saveKinoHistory(saveCtx, &req.Plan, replaceTarget, actualSavePath, resolvedTitle, fact)
 		},
 	})
 }
@@ -138,6 +183,7 @@ func (s *Service) ApplySeries(ctx context.Context, req *domain.SeriesApplyReques
 		})
 	}
 
+	replaceTarget := resolveReplaceTarget(req.ReplaceHistory, req.Plan.ReplaceHistory)
 	return s.applySync(ctx, &syncApplySpec{
 		contentType:     domain.CategorySerial,
 		hash:            hash,
@@ -147,14 +193,15 @@ func (s *Service) ApplySeries(ctx context.Context, req *domain.SeriesApplyReques
 		targetCategory:  s.opts.SeriesEnrichedCategory,
 		dryRun:          req.DryRun,
 		snapshot:        &req.Plan.Snapshot,
+		replaceHistory:  replaceTarget,
 		renames:         renames,
 		saveHistory: func(
 			saveCtx context.Context,
 			_, actualSavePath, resolvedTitle string,
 			_ []domain.ApplyExecutedStep,
 			fact *domain.EnrichmentFact,
-		) (domain.HistoryKey, error) {
-			return s.saveSerialHistory(saveCtx, &req.Plan, actualSavePath, resolvedTitle, fact)
+		) (domain.HistoryKey, []domain.HistoryScope, error) {
+			return s.saveSerialHistory(saveCtx, &req.Plan, replaceTarget, actualSavePath, resolvedTitle, fact)
 		},
 	})
 }
@@ -196,10 +243,15 @@ func (s *Service) ApplyAnime(ctx context.Context, req *domain.AnimeApplyRequest)
 		}
 	}
 
+	replaceTarget := resolveReplaceTarget(req.ReplaceHistory, req.Plan.ReplaceHistory)
+	planCopy := req.Plan
+	planCopy.ReplaceHistory = replaceTarget
+
 	res, err := s.anime.ProcessAnimeWithVerifier(ctx, domain.AnimeProcessRequest{
-		Plan:     req.Plan,
-		Strategy: strategy,
-		DryRun:   req.DryRun,
+		Plan:           planCopy,
+		Strategy:       strategy,
+		DryRun:         req.DryRun,
+		ReplaceHistory: replaceTarget,
 	}, verify)
 	if err != nil {
 		s.logApplyFailed(ctx, domain.CategoryAnime, hash, req.DryRun, err)

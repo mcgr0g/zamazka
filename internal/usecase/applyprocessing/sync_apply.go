@@ -31,13 +31,14 @@ type syncApplySpec struct {
 	targetCategory  string
 	dryRun          bool
 	snapshot        *domain.InputSnapshot
+	replaceHistory  *domain.HistoryReplaceTarget
 	renames         []syncRenameItem
 	saveHistory     func(
 		ctx context.Context,
 		sourceSavePath, actualSavePath, resolvedTitle string,
 		executedSteps []domain.ApplyExecutedStep,
 		fact *domain.EnrichmentFact,
-	) (domain.HistoryKey, error)
+	) (domain.HistoryKey, []domain.HistoryScope, error)
 }
 
 func (s *Service) applySync(ctx context.Context, spec *syncApplySpec) (domain.ApplyResult, error) {
@@ -51,7 +52,7 @@ func (s *Service) applySync(ctx context.Context, spec *syncApplySpec) (domain.Ap
 		return res, nil
 	}
 
-	release, err := s.lockMutation(ctx, spec.hash)
+	release, err := s.lockMutationPair(ctx, spec.hash, replaceOldHash(spec.replaceHistory))
 	if err != nil {
 		s.logApplyFailed(ctx, spec.contentType, spec.hash, false, err)
 		return domain.ApplyResult{}, err
@@ -130,38 +131,30 @@ func (s *Service) executeSyncDryRun(ctx context.Context, spec *syncApplySpec) do
 }
 
 func (s *Service) executeSyncApply(ctx context.Context, spec *syncApplySpec, dl *TorrentDownload) (domain.ApplyResult, error) {
-	if spec.pendingCategory != "" && strings.TrimSpace(dl.Category) != spec.pendingCategory {
-		return domain.ApplyResult{}, fmt.Errorf(
-			"%w: expected category %q, got %q",
-			domain.ErrApplyCategoryMismatch,
-			spec.pendingCategory,
-			strings.TrimSpace(dl.Category),
-		)
-	}
-	if spec.targetCategory == "" {
-		return domain.ApplyResult{}, domain.ErrApplyTargetCategoryNotSet
-	}
-	if s.history == nil {
-		return domain.ApplyResult{}, errors.New("history store is required")
-	}
-
-	catSavePath, err := s.torrents.GetCategorySavePath(ctx, spec.targetCategory)
+	inPlace, err := s.resolveApplyCategoryMode(ctx, spec, dl)
 	if err != nil {
-		return domain.ApplyResult{}, mapCategoryPathError(err)
+		return domain.ApplyResult{}, err
 	}
 
 	sourceSavePath := cleanSavePath(dl.SavePath)
-	expectedTargetSavePath := resolveExpectedSavePath(sourceSavePath, catSavePath, dl.AutoTMM)
+	expectedTargetSavePath := sourceSavePath
+	if !inPlace {
+		catSavePath, catErr := s.torrents.GetCategorySavePath(ctx, spec.targetCategory)
+		if catErr != nil {
+			return domain.ApplyResult{}, mapCategoryPathError(catErr)
+		}
+		expectedTargetSavePath = resolveExpectedSavePath(sourceSavePath, catSavePath, dl.AutoTMM)
+	}
 	fromCategory := strings.TrimSpace(dl.Category)
 
-	actualSavePath, executedSteps, err := s.executeSyncMutations(ctx, spec, dl, sourceSavePath, expectedTargetSavePath, fromCategory)
+	actualSavePath, executedSteps, err := s.executeSyncMutations(ctx, spec, dl, sourceSavePath, expectedTargetSavePath, fromCategory, inPlace)
 	if err != nil {
 		return domain.ApplyResult{}, err
 	}
 
 	resolvedTitle := firstNonEmpty(spec.title, strings.TrimSpace(dl.Name), spec.hash)
 	fact := buildSyncFact(spec, sourceSavePath, actualSavePath, resolvedTitle, executedSteps)
-	historyKey, err := spec.saveHistory(ctx, sourceSavePath, actualSavePath, resolvedTitle, executedSteps, fact)
+	historyKey, supersededScopes, err := spec.saveHistory(ctx, sourceSavePath, actualSavePath, resolvedTitle, executedSteps, fact)
 	if err != nil {
 		return domain.ApplyResult{}, &domain.ApplyPartialError{
 			ContentType:       spec.contentType,
@@ -172,6 +165,11 @@ func (s *Service) executeSyncApply(ctx context.Context, spec *syncApplySpec, dl 
 			ExecutedSteps:     executedSteps,
 			Cause:             fmt.Errorf("%w: %w", domain.ErrApplyHistorySaveFailed, err),
 		}
+	}
+
+	var warnings []string
+	if cleanupWarn := s.cleanupSupersededScopes(ctx, spec.hash, supersededScopes); cleanupWarn != "" {
+		warnings = append(warnings, cleanupWarn)
 	}
 
 	return domain.ApplyResult{
@@ -186,8 +184,39 @@ func (s *Service) executeSyncApply(ctx context.Context, spec *syncApplySpec, dl 
 		FromCategory:   fromCategory,
 		TargetCategory: spec.targetCategory,
 		Operations:     buildSyncOperations(spec.renames, fromCategory, spec.targetCategory),
+		Warnings:       warnings,
 		HistoryID:      historyKey.ID,
 	}, nil
+}
+
+func (s *Service) resolveApplyCategoryMode(ctx context.Context, spec *syncApplySpec, dl *TorrentDownload) (inPlace bool, err error) {
+	if spec.targetCategory == "" {
+		return false, domain.ErrApplyTargetCategoryNotSet
+	}
+	if s.history == nil {
+		return false, errors.New("history store is required")
+	}
+
+	dlCat := strings.TrimSpace(dl.Category)
+	if dlCat == spec.targetCategory {
+		completed, chkErr := s.history.IsCompletedHash(ctx, spec.hash)
+		if chkErr != nil {
+			return false, fmt.Errorf("check completed history hash: %w", chkErr)
+		}
+		if completed {
+			return false, fmt.Errorf("%w: torrent %s is already completed", domain.ErrApplyCategoryMismatch, spec.hash)
+		}
+		return true, nil
+	}
+	if spec.pendingCategory != "" && dlCat != spec.pendingCategory {
+		return false, fmt.Errorf(
+			"%w: expected category %q, got %q",
+			domain.ErrApplyCategoryMismatch,
+			spec.pendingCategory,
+			dlCat,
+		)
+	}
+	return false, nil
 }
 
 func (s *Service) executeSyncMutations(
@@ -195,21 +224,31 @@ func (s *Service) executeSyncMutations(
 	spec *syncApplySpec,
 	dl *TorrentDownload,
 	sourceSavePath, expectedTargetSavePath, fromCategory string,
-) (string, []domain.ApplyExecutedStep, error) {
+	inPlace bool,
+) (actualSavePath string, executedAll []domain.ApplyExecutedStep, err error) {
 	mutatingRenames := buildMutatingRenameSteps(spec.renames)
-	catStep := domain.ApplyExecutedStep{
-		Kind:       domain.ApplyStepKindCategory,
-		Label:      fmt.Sprintf("set category %s", spec.targetCategory),
-		SourcePath: fromCategory,
-		TargetPath: spec.targetCategory,
+	var catStep domain.ApplyExecutedStep
+	if !inPlace {
+		catStep = domain.ApplyExecutedStep{
+			Kind:       domain.ApplyStepKindCategory,
+			Label:      fmt.Sprintf("set category %s", spec.targetCategory),
+			SourcePath: fromCategory,
+			TargetPath: spec.targetCategory,
+		}
 	}
 
 	for i := range mutatingRenames {
 		step := mutatingRenames[i]
-		if err := s.torrents.RenameFile(ctx, spec.hash, step.SourcePath, step.TargetPath); err != nil {
-			remaining := make([]domain.ApplyExecutedStep, 0, len(mutatingRenames)-i+1)
+		if renErr := s.torrents.RenameFile(ctx, spec.hash, step.SourcePath, step.TargetPath); renErr != nil {
+			extraCap := 0
+			if !inPlace {
+				extraCap = 1
+			}
+			remaining := make([]domain.ApplyExecutedStep, 0, len(mutatingRenames)-i+extraCap)
 			remaining = append(remaining, mutatingRenames[i:]...)
-			remaining = append(remaining, catStep)
+			if !inPlace {
+				remaining = append(remaining, catStep)
+			}
 			return "", nil, &domain.ApplyPartialError{
 				ContentType:     spec.contentType,
 				TorrentHash:     spec.hash,
@@ -217,12 +256,16 @@ func (s *Service) executeSyncMutations(
 				FailedStepLabel: step.Label,
 				ExecutedSteps:   append([]domain.ApplyExecutedStep(nil), mutatingRenames[:i]...),
 				RemainingSteps:  remaining,
-				Cause:           mapTorrentError(err),
+				Cause:           mapTorrentError(renErr),
 			}
 		}
 	}
 
-	if err := s.torrents.SetCategory(ctx, spec.hash, spec.targetCategory); err != nil {
+	if inPlace {
+		return sourceSavePath, append([]domain.ApplyExecutedStep(nil), mutatingRenames...), nil
+	}
+
+	if catErr := s.torrents.SetCategory(ctx, spec.hash, spec.targetCategory); catErr != nil {
 		return "", nil, &domain.ApplyPartialError{
 			ContentType:     spec.contentType,
 			TorrentHash:     spec.hash,
@@ -230,18 +273,18 @@ func (s *Service) executeSyncMutations(
 			FailedStepLabel: catStep.Label,
 			ExecutedSteps:   append([]domain.ApplyExecutedStep(nil), mutatingRenames...),
 			RemainingSteps:  []domain.ApplyExecutedStep{catStep},
-			Cause:           mapTorrentError(err),
+			Cause:           mapTorrentError(catErr),
 		}
 	}
 
-	executedAll := make([]domain.ApplyExecutedStep, 0, len(mutatingRenames)+1)
+	executedAll = make([]domain.ApplyExecutedStep, 0, len(mutatingRenames)+1)
 	executedAll = append(executedAll, mutatingRenames...)
 	executedAll = append(executedAll, catStep)
 
-	actualSavePath := sourceSavePath
+	actualSavePath = sourceSavePath
 	if dl.AutoTMM && expectedTargetSavePath != "" && !pathsEqual(expectedTargetSavePath, sourceSavePath) {
-		movedPath, err := s.waitForTorrentMove(ctx, spec.hash, sourceSavePath, expectedTargetSavePath)
-		if err != nil {
+		movedPath, moveErr := s.waitForTorrentMove(ctx, spec.hash, sourceSavePath, expectedTargetSavePath)
+		if moveErr != nil {
 			return "", nil, &domain.ApplyPartialError{
 				ContentType:     spec.contentType,
 				TorrentHash:     spec.hash,
@@ -254,13 +297,30 @@ func (s *Service) executeSyncMutations(
 						Label: fmt.Sprintf("save %s history", spec.contentType),
 					},
 				},
-				Cause: err,
+				Cause: moveErr,
 			}
 		}
 		actualSavePath = movedPath
 	}
 
 	return actualSavePath, executedAll, nil
+}
+
+func (s *Service) cleanupSupersededScopes(ctx context.Context, hash string, scopes []domain.HistoryScope) string {
+	if len(scopes) == 0 || s.cleaner == nil {
+		return ""
+	}
+	var errs []string
+	for i := range scopes {
+		if _, err := s.cleaner.Cleanup(ctx, &scopes[i]); err != nil {
+			s.log.WarnContext(ctx, "failed to clean superseded external artifacts", "hash", hash, "root", scopes[i].Root, "error", err)
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("warning: failed to clean superseded external artifacts: %s", strings.Join(errs, "; "))
 }
 
 func (s *Service) waitForTorrentMove(ctx context.Context, hash, sourceSavePath, expectedSavePath string) (string, error) {
@@ -346,12 +406,15 @@ func buildSyncFact(
 func (s *Service) saveKinoHistory(
 	ctx context.Context,
 	plan *domain.MovieRenamePlan,
+	replaceTarget *domain.HistoryReplaceTarget,
 	actualSavePath, resolvedTitle string,
 	fact *domain.EnrichmentFact,
-) (domain.HistoryKey, error) {
-	planBytes, err := json.Marshal(plan)
+) (domain.HistoryKey, []domain.HistoryScope, error) {
+	planCopy := *plan
+	planCopy.ReplaceHistory = nil
+	planBytes, err := json.Marshal(&planCopy)
 	if err != nil {
-		return domain.HistoryKey{}, fmt.Errorf("marshal movie rename plan: %w", err)
+		return domain.HistoryKey{}, nil, fmt.Errorf("marshal movie rename plan: %w", err)
 	}
 
 	record := &domain.Kino{
@@ -368,22 +431,32 @@ func (s *Service) saveKinoHistory(
 		PlanJSON:      string(planBytes),
 		PlanDigest:    domain.ComputePlanDigest(planBytes),
 	}
+	if replaceTarget != nil {
+		key, scopes, repErr := s.history.ReplaceCompletedKinoHash(ctx, replaceTarget, record, fact)
+		if repErr != nil {
+			return domain.HistoryKey{}, nil, fmt.Errorf("replace kino history hash: %w", repErr)
+		}
+		return key, scopes, nil
+	}
 	key, err := s.history.SaveCompletedKino(ctx, record, fact)
 	if err != nil {
-		return domain.HistoryKey{}, fmt.Errorf("save kino history: %w", err)
+		return domain.HistoryKey{}, nil, fmt.Errorf("save kino history: %w", err)
 	}
-	return key, nil
+	return key, nil, nil
 }
 
 func (s *Service) saveSerialHistory(
 	ctx context.Context,
 	plan *domain.SeriesRenamePlan,
+	replaceTarget *domain.HistoryReplaceTarget,
 	actualSavePath, resolvedTitle string,
 	fact *domain.EnrichmentFact,
-) (domain.HistoryKey, error) {
-	planBytes, err := json.Marshal(plan)
+) (domain.HistoryKey, []domain.HistoryScope, error) {
+	planCopy := *plan
+	planCopy.ReplaceHistory = nil
+	planBytes, err := json.Marshal(&planCopy)
 	if err != nil {
-		return domain.HistoryKey{}, fmt.Errorf("marshal series rename plan: %w", err)
+		return domain.HistoryKey{}, nil, fmt.Errorf("marshal series rename plan: %w", err)
 	}
 
 	record := &domain.Serial{
@@ -399,11 +472,18 @@ func (s *Service) saveSerialHistory(
 		PlanJSON:      string(planBytes),
 		PlanDigest:    domain.ComputePlanDigest(planBytes),
 	}
+	if replaceTarget != nil {
+		key, scopes, repErr := s.history.ReplaceCompletedSerialHash(ctx, replaceTarget, record, fact)
+		if repErr != nil {
+			return domain.HistoryKey{}, nil, fmt.Errorf("replace serial history hash: %w", repErr)
+		}
+		return key, scopes, nil
+	}
 	key, err := s.history.SaveCompletedSerial(ctx, record, fact)
 	if err != nil {
-		return domain.HistoryKey{}, fmt.Errorf("save serial history: %w", err)
+		return domain.HistoryKey{}, nil, fmt.Errorf("save serial history: %w", err)
 	}
-	return key, nil
+	return key, nil, nil
 }
 
 func (s *Service) logApplyBlueprint(ctx context.Context, res *domain.ApplyResult) {
@@ -426,8 +506,9 @@ func (s *Service) logApplyBlueprint(ctx context.Context, res *domain.ApplyResult
 }
 
 func buildSyncOperations(renames []syncRenameItem, fromCategory, targetCategory string) []domain.ApplyOperation {
+	includeCategory := targetCategory != "" && strings.TrimSpace(fromCategory) != strings.TrimSpace(targetCategory)
 	capHint := len(renames)
-	if targetCategory != "" {
+	if includeCategory {
 		capHint++
 	}
 	ops := make([]domain.ApplyOperation, 0, capHint)
@@ -439,7 +520,7 @@ func buildSyncOperations(renames []syncRenameItem, fromCategory, targetCategory 
 			TargetPath:  renames[i].targetPath,
 		})
 	}
-	if targetCategory != "" {
+	if includeCategory {
 		ops = append(ops, domain.ApplyOperation{
 			Kind:       domain.ApplyOperationCategory,
 			SourcePath: fromCategory,

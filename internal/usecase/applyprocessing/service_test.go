@@ -124,13 +124,67 @@ type fakeHistoryStore struct {
 	returnedKinoID   string
 	returnedSerialID string
 
-	saveKinoCalls   int
-	saveSerialCalls int
-	getAnimeCalls   int
-	getStageCalls   int
+	saveKinoCalls      int
+	saveSerialCalls    int
+	replaceKinoCalls   int
+	replaceSerialCalls int
+	lastReplaceTarget  *domain.HistoryReplaceTarget
+	supersededScopes   []domain.HistoryScope
+	completedHashes    map[string]bool
+	replaceErr         error
+	getAnimeCalls      int
+	getStageCalls      int
 
 	stagedRemux    *domain.RemuxCompletion
 	stagedRemuxErr error
+}
+
+func (f *fakeHistoryStore) IsCompletedHash(_ context.Context, hash string) (bool, error) {
+	return f.completedHashes[hash], nil
+}
+
+func (f *fakeHistoryStore) ReplaceCompletedKinoHash(
+	_ context.Context,
+	target *domain.HistoryReplaceTarget,
+	kino *domain.Kino,
+	fact *domain.EnrichmentFact,
+) (domain.HistoryKey, []domain.HistoryScope, error) {
+	f.replaceKinoCalls++
+	f.lastReplaceTarget = target
+	if f.replaceErr != nil {
+		return domain.HistoryKey{}, nil, f.replaceErr
+	}
+	if kino != nil {
+		cp := *kino
+		f.savedKinos = append(f.savedKinos, &cp)
+	}
+	if fact != nil {
+		fcp := *fact
+		f.savedKinoFacts = append(f.savedKinoFacts, &fcp)
+	}
+	return target.Key, append([]domain.HistoryScope(nil), f.supersededScopes...), nil
+}
+
+func (f *fakeHistoryStore) ReplaceCompletedSerialHash(
+	_ context.Context,
+	target *domain.HistoryReplaceTarget,
+	serial *domain.Serial,
+	fact *domain.EnrichmentFact,
+) (domain.HistoryKey, []domain.HistoryScope, error) {
+	f.replaceSerialCalls++
+	f.lastReplaceTarget = target
+	if f.replaceErr != nil {
+		return domain.HistoryKey{}, nil, f.replaceErr
+	}
+	if serial != nil {
+		cp := *serial
+		f.savedSerials = append(f.savedSerials, &cp)
+	}
+	if fact != nil {
+		fcp := *fact
+		f.savedSerialFacts = append(f.savedSerialFacts, &fcp)
+	}
+	return target.Key, append([]domain.HistoryScope(nil), f.supersededScopes...), nil
 }
 
 func (f *fakeHistoryStore) SaveCompletedKino(_ context.Context, kino *domain.Kino, fact *domain.EnrichmentFact) (domain.HistoryKey, error) {
@@ -1668,7 +1722,7 @@ func TestApplySync_T6CategoryMismatchDryRunWarningsAndWaitMove(t *testing.T) {
 		plan.TorrentHash = hash
 
 		tc := &fakeTorrentClient{
-			download: applyprocessing.TorrentDownload{Hash: hash, Category: "movie-ready", SavePath: "/dl"},
+			download: applyprocessing.TorrentDownload{Hash: hash, Category: "other-category", SavePath: "/dl"},
 			files: []applyprocessing.TorrentFile{
 				{Name: "Show/Ep01.mkv", Size: 1000},
 				{Name: "Show/Subs/Ep01.ass", Size: 250},
@@ -1816,5 +1870,192 @@ func TestApplySync_T6CategoryMismatchDryRunWarningsAndWaitMove(t *testing.T) {
 		require.Equal(t, domain.ApplyStageWaitMove, partial.FailedStage)
 		require.Len(t, partial.RemainingSteps, 1)
 		require.Equal(t, domain.ApplyStepKindHistory, partial.RemainingSteps[0].Kind)
+	})
+}
+
+type fakeScopeCleaner struct {
+	scopes []domain.HistoryScope
+	err    error
+}
+
+func (c *fakeScopeCleaner) Cleanup(_ context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error) {
+	if scope != nil {
+		c.scopes = append(c.scopes, *scope)
+	}
+	return nil, c.err
+}
+
+type recordingGuard struct {
+	locks []string
+}
+
+func (g *recordingGuard) Lock(_ context.Context, hash string) (func(), error) {
+	g.locks = append(g.locks, hash)
+	return func() {}, nil
+}
+
+func TestApplyRedownloadInPlaceAndReplacement(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("in-place target category skips SetCategory, replaces serial hash and cleans superseded scopes", func(t *testing.T) {
+		const (
+			newHash = "z-new-hash"
+			oldHash = "a-old-hash"
+		)
+		snap := newTestSnapshot(newHash)
+		plan := domain.SeriesRenamePlan{
+			TorrentHash: newHash,
+			Title:       "Severance",
+			SeasonCode:  "S01",
+			Mode:        domain.ModeAuto,
+			Snapshot:    snap,
+			Changes: []domain.SeriesRenameChange{
+				{EpisodeNumber: 1, SourcePath: "Show/Ep01.mkv", TargetPath: "Show/Severance - S01E01.mkv"},
+			},
+		}
+		target := &domain.HistoryReplaceTarget{
+			Key:              domain.HistoryKey{ContentType: domain.CategorySerial, ID: "s-existing"},
+			OldHash:          oldHash,
+			ExpectedRevision: "rev-1",
+		}
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{
+				Hash:     newHash,
+				Category: "series-ready",
+				SavePath: "/media/series",
+				State:    "stoppedUP",
+				AutoTMM:  true,
+			},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+		}
+		hs := &fakeHistoryStore{
+			supersededScopes: []domain.HistoryScope{{Root: "/media/series", PrivateDirs: []string{"/media/series/OldShow"}}},
+		}
+		guard := &recordingGuard{}
+		cleaner := &fakeScopeCleaner{}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			SeriesPendingCategory:  "series-pending",
+			SeriesEnrichedCategory: "series-ready",
+		}, nil)
+		svc.SetMutationGuard(guard)
+		svc.SetScopeCleaner(cleaner)
+
+		res, err := svc.ApplySeries(ctx, &domain.SeriesApplyRequest{
+			Plan:           plan,
+			ReplaceHistory: target,
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.ApplyStateCompleted, res.State)
+		require.Equal(t, "s-existing", res.HistoryID)
+		require.Equal(t, []string{oldHash, newHash}, guard.locks)
+		require.Zero(t, tc.setCategoryCalls)
+		require.Zero(t, tc.getCatPathCalls)
+		require.Equal(t, 0, hs.saveSerialCalls)
+		require.Equal(t, 1, hs.replaceSerialCalls)
+		require.Equal(t, target, hs.lastReplaceTarget)
+		require.Len(t, cleaner.scopes, 1)
+		require.Empty(t, res.Warnings)
+		for _, op := range res.Operations {
+			require.NotEqual(t, domain.ApplyOperationCategory, op.Kind)
+		}
+		// Persisted plan_json clears transient replace_history.
+		require.NotContains(t, hs.savedSerials[0].PlanJSON, "replace_history")
+	})
+
+	t.Run("rejects completed hash in target category", func(t *testing.T) {
+		const hash = "done-hash"
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{
+				Hash:     hash,
+				Category: "movie-ready",
+				SavePath: "/media/movies",
+				State:    "stoppedUP",
+			},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+		}
+		hs := &fakeHistoryStore{completedHashes: map[string]bool{hash: true}}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-ready",
+		}, nil)
+
+		_, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, domain.ErrApplyCategoryMismatch)
+	})
+
+	t.Run("scope cleaner error emits non-fatal warning on kino hash replacement", func(t *testing.T) {
+		const hash = "new-k"
+		snap := newTestSnapshot(hash)
+		plan := newTestMoviePlan(&snap)
+		plan.TorrentHash = hash
+		target := &domain.HistoryReplaceTarget{
+			Key:              domain.HistoryKey{ContentType: domain.CategoryKino, ID: "k-existing"},
+			OldHash:          "old-k",
+			ExpectedRevision: "rev-k",
+		}
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{
+				Hash:     hash,
+				Category: "movie-ready",
+				SavePath: "/media/movies",
+				State:    "stoppedUP",
+			},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+		}
+		hs := &fakeHistoryStore{
+			supersededScopes: []domain.HistoryScope{{Root: "/media/movies"}},
+		}
+		cleaner := &fakeScopeCleaner{err: errors.New("permission denied")}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			MoviePendingCategory:  "movie-pending",
+			MovieEnrichedCategory: "movie-ready",
+		}, nil)
+		svc.SetScopeCleaner(cleaner)
+
+		res, err := svc.ApplyMovie(ctx, &domain.MovieApplyRequest{Plan: plan, ReplaceHistory: target})
+		require.NoError(t, err)
+		require.Equal(t, domain.ApplyStateCompleted, res.State)
+		require.Equal(t, 1, hs.replaceKinoCalls)
+		require.Len(t, res.Warnings, 1)
+		require.Contains(t, res.Warnings[0], "permission denied")
+	})
+
+	t.Run("ApplyAnime forwards ReplaceHistory to anime processor", func(t *testing.T) {
+		const hash = "new-a"
+		snap := newTestSnapshot(hash)
+		target := &domain.HistoryReplaceTarget{
+			Key:              domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-existing"},
+			OldHash:          "old-a",
+			ExpectedRevision: "rev-a",
+		}
+		anime := &fakeAnimeProcessor{}
+		svc := applyprocessing.NewService(&fakeTorrentClient{}, &fakeHistoryStore{}, anime, applyprocessing.Options{}, nil)
+
+		_, err := svc.ApplyAnime(ctx, &domain.AnimeApplyRequest{
+			Plan: domain.AnimeEnrichmentPlan{
+				TorrentHash:      hash,
+				SelectedStrategy: domain.StrategyFlatRename,
+				Snapshot:         snap,
+			},
+			DryRun:         true,
+			ReplaceHistory: target,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, anime.processCalls)
+		require.Equal(t, target, anime.lastProcess.ReplaceHistory)
+		require.Equal(t, target, anime.lastProcess.Plan.ReplaceHistory)
 	})
 }

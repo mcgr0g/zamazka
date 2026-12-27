@@ -132,6 +132,18 @@ func (*guardCoordRepo) SaveCompletedSerial(_ context.Context, _ *domain.Serial, 
 	return domain.HistoryKey{ContentType: domain.CategorySerial, ID: "s-1"}, nil
 }
 
+func (*guardCoordRepo) IsCompletedHash(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+
+func (*guardCoordRepo) ReplaceCompletedKinoHash(_ context.Context, target *domain.HistoryReplaceTarget, _ *domain.Kino, _ *domain.EnrichmentFact) (domain.HistoryKey, []domain.HistoryScope, error) {
+	return target.Key, nil, nil
+}
+
+func (*guardCoordRepo) ReplaceCompletedSerialHash(_ context.Context, target *domain.HistoryReplaceTarget, _ *domain.Serial, _ *domain.EnrichmentFact) (domain.HistoryKey, []domain.HistoryScope, error) {
+	return target.Key, nil, nil
+}
+
 func (r *guardCoordRepo) GetAnimeByHash(_ context.Context, _ string) (*domain.Anime, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

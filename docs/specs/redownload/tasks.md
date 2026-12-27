@@ -43,7 +43,7 @@
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 2.1, 2.3, 2.4, 3.2, 3.3, 3.4, 4.4, 4.5, 5.1, 5.2, 5.5_
 
 - [ ] 3. Расширение смежных сервисов (`applyprocessing`, `animeprocessing`, `downloads`) и адаптеров `cmd/zamazka`
-- [ ] 3.1 Расширить `applyprocessing`: работа на месте в целевой категории, `ReplaceHistory` и очистка устаревших `external_files`
+- [x] 3.1 Расширить `applyprocessing`: работа на месте в целевой категории, `ReplaceHistory` и очистка устаревших `external_files`
   - Расширить `internal/usecase/applyprocessing/interface.go`, `service.go` и `sync_apply.go`: добавить локальный потребительский интерфейс `ScopeCleaner` (по образцу `animeprocessing.ScopeCleaner`, без импорта `internal/infra/historyfs`) и метод `SetScopeCleaner`; допустить `dl.Category == spec.targetCategory` при `!IsCompletedHash(ctx, spec.hash)` с пропуском `SetCategory` и `waitForTorrentMove`; добавить `lockMutationPair` (детерминированная двойная блокировка по `min/max` хешу), вызов `ReplaceCompletedKinoHash`/`ReplaceCompletedSerialHash` при `ReplaceHistory != nil` и очистку возвращённых устаревших собственных `external_files` через `ScopeCleaner` с нефатальным предупреждением при ошибке уборки.
   - Атомарно обновить тестовый стаб `guardCoordRepo` в `cmd/zamazka/torrent_mutation_guard_test.go` под расширенный `applyprocessing.HistoryStore` (сохраняя сборку `./...`).
   - Покрыть unit-тестами `internal/usecase/applyprocessing/service_test.go` (работа на месте без `SetCategory`, запрет повторного применения завершённого хеша, замена хеша, очистка устаревших `external_files` при смене имени папки) и пройти `mise run task-check ./internal/usecase/applyprocessing ./cmd/zamazka`.

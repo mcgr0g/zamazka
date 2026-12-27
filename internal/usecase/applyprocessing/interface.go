@@ -37,6 +37,24 @@ type TorrentClient interface {
 type HistoryStore interface {
 	SaveCompletedKino(ctx context.Context, row *domain.Kino, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
 	SaveCompletedSerial(ctx context.Context, row *domain.Serial, fact *domain.EnrichmentFact) (domain.HistoryKey, error)
+	IsCompletedHash(ctx context.Context, hash string) (bool, error)
+	ReplaceCompletedKinoHash(
+		ctx context.Context,
+		target *domain.HistoryReplaceTarget,
+		row *domain.Kino,
+		fact *domain.EnrichmentFact,
+	) (domain.HistoryKey, []domain.HistoryScope, error)
+	ReplaceCompletedSerialHash(
+		ctx context.Context,
+		target *domain.HistoryReplaceTarget,
+		row *domain.Serial,
+		fact *domain.EnrichmentFact,
+	) (domain.HistoryKey, []domain.HistoryScope, error)
+}
+
+// ScopeCleaner безопасно удаляет устаревшие собственные внешние файлы и пустые частные каталоги.
+type ScopeCleaner interface {
+	Cleanup(ctx context.Context, scope *domain.HistoryScope) ([]domain.HistoryStep, error)
 }
 
 // AnimeProcessor определяет минимальный потребительский интерфейс делегирования сценариев обработки аниме
