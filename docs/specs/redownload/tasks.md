@@ -96,16 +96,25 @@
   - _Depends: 4.2_
   - _Requirements: 1.1, 1.5, 1.6, 2.1, 2.2, 2.3, 2.4, 3.3, 3.4, 3.5, 4.5, 5.5_
 
-- [ ] 5. Сборка приложения, сквозные и браузерные тесты и закрытие спецификации
+- [x] 5. Сборка приложения, сквозные и браузерные тесты и закрытие спецификации
 - [x] 5.1 Подключить `redownload.Service`, очистку устаревших `external_files`, защиту удаления и цикл проверки по расписанию в `cmd/zamazka/main.go`
   - В `cmd/zamazka/main.go` собрать `redownload.Service`, передать обогащённые категории и `SetTargetRedownloadChecker(redownloadSvc.IsTargetRedownload)` в `downloads.NewService`, подключить `historyfs.New()` к `applyprocessing` (`SetScopeCleaner`), передать `Redownload` в `web.Dependencies`, запускать `StartBackground(ctx)` при `cfg.Redownload.Strategy == domain.RedownloadAuto` и регистрировать `defer waitRedownloadScanner(redownloadSvc, appLogger)` до `store.Close()`.
   - Покрыть `cmd/zamazka/startup_lifecycle_test.go` (старт и graceful shutdown цикла при `auto` до закрытия БД, отсутствие запуска при `manual` и `OverviewOnly`) и пройти `mise run task-check ./cmd/zamazka`.
   - _Boundary: Composition Root (cmd/zamazka/main.go, startup_lifecycle_test.go)_
   - _Depends: 2.1, 2.2, 2.4, 3.1, 3.2, 3.3, 3.4, 4.1, 4.2, 4.3_
   - _Requirements: 1.5, 3.1, 3.2, 4.4, 5.1, 5.2, 5.3_
-- [ ] 5.2 Добавить сквозные интеграционные и браузерный smoke-тест (`ZAMAZKA_BROWSER_TEST=1`) и синхронизировать проектную документацию
+- [x] 5.2 Добавить сквозные интеграционные и браузерный smoke-тест (`ZAMAZKA_BROWSER_TEST=1`) и синхронизировать проектную документацию
   - Создать `cmd/zamazka/redownload_browser_test.go`: in-process интеграционные тесты (перезагрузка сериала с обновлением потеряшки и без запуска сканера потеряшек; перезагрузка в целевой категории `series` с пропуском `SetCategory` и очисткой устаревших собственных `external_files` при смене корневой папки `[1-8]` → `[1-9]`; инкрементальная переупаковка `anime remux` с пропуском неизменившегося эпизода, пересборкой изменённого по размеру и блокировкой `BlockRemuxTargetOverlap`; цикл по расписанию `auto` по обеим категориям; защищённое удаление `409`/`404`/успех) и браузерный smoke-тест `TestRedownloadBuiltBinaryBrowserSmoke` под `ZAMAZKA_BROWSER_TEST=1` (удаление/ротация `LOG_FILE` до старта, ожидание уникального селектора целевого экрана после кликов: «Обзор» → «Загрузки» с фильтром `Все · Перезагрузки · Обычные` → экран 10 → `DryRun` → «Применить»).
   - Синхронизировать `Current State` в `docs/specs/redownload/brief.md`, `docs/system/context.md`, `docs/steering/structure.md`, `docs/steering/tech.md`, отметить `[x] redownload` в `docs/steering/roadmap.md`, перевести `docs/specs/redownload/spec.json` в `phase: "implemented"`, прогнать `mise run check` и некешированный `mise exec -- go test -race -count=1 ./...`.
   - _Boundary: Integration & Verification (cmd/zamazka/redownload_browser_test.go, project docs)_
   - _Depends: 5.1_
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 2.1, 2.2, 2.3, 2.4, 3.1, 3.2, 3.3, 3.4, 3.5, 4.1, 4.2, 4.3, 4.4, 4.5, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6_
+
+## Implementation Notes
+
+- **Нереентерабельный `torrentMutationGuard`:** блокировка в `cmd/zamazka/torrent_mutation_guard.go` реализована каналом ёмкости 1 на хеш; поэтому `redownload.Service` не удерживает блокировку поверх вызовов `PlanApplier`, а `applyprocessing` и `animeprocessing` сами захватывают упорядоченную парную блокировку `lockMutationPair(newHash, oldHash)`.
+- **Пороги `gocritic` (`hugeParam`) в общих контрактах:** `redownload.NewService` принимает `opts *redownload.Options`, а многопольные доменные структуры в новых проверках передаются по указателю `*T`.
+- **Повторное использование `anime_result.html` после `DryRun`:** шаблон уже включает скрытые поля `type`, `hash` и `strategy` в форме подтверждения, поэтому при `DryRun` из перезагрузки передаются только `old_id`, `old_hash`, `expected_revision` и `plan_json` без дублирования полей (в отличие от `apply_result.html`).
+- **Лимит размера форм (`gosec G120`):** обработчики Web UI и HTTP-стабов читают поля через `r.Form.Get` / `r.PostForm.Get` после ограничения `http.MaxBytesReader` и `ParseForm`.
+- **Двойная защита `remux` от записи поверх исходника:** совпадение каталога исходной загрузки с каталогом целевой категории блокируется и в планировщике перезагрузок (`BlockRemuxTargetOverlap`), и при старте переупаковки (`validateDistinctTargetDir`).
+- **Сопоставление однофайловых раздач без общей корневой папки:** `EvaluateRedownloadMatch` опирается на `ContentPath` qBittorrent 5 (`singleFileContentPathMatch`), чтобы не подтверждать перезагрузку лишь по общему каталогу категории.
