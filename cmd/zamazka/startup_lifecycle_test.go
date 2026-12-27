@@ -475,3 +475,165 @@ func TestRunStartupRecoveryFailureStopsBeforeWebUIAndLogsError(t *testing.T) {
 		})
 	}
 }
+
+func TestRunRedownloadScannerLifecycle(t *testing.T) {
+	t.Run("auto starts scanner and stops before db closes", func(t *testing.T) {
+		server := newRedownloadLifecycleQBStub(t, true)
+		fixture := newCLIConfigFixture(t, server.URL, false)
+		enableAutoRedownloadInFixture(t, fixture.path, fixture.contents)
+		t.Setenv("WEB_PORT", strconv.Itoa(reserveLoopbackPort(t)))
+
+		err, logs := observeRunLogs(t, fixture.log, []string{"application ready", "redownload scanner started"}, 3*time.Second, run)
+		if err != nil {
+			t.Fatalf("auto redownload startup must stop normally: %v", err)
+		}
+		assertCLIContains(t, logs,
+			`"msg":"redownload scanner started"`,
+			`"msg":"redownload scanner stopped"`,
+			`"msg":"shutting down gracefully"`,
+		)
+		for _, unwanted := range []string{
+			"fatal error closing database",
+			"timed out waiting for background redownload scanner to stop",
+			"database is closed",
+		} {
+			if strings.Contains(logs, unwanted) {
+				t.Fatalf("unexpected log entry %q in:\n%s", unwanted, logs)
+			}
+		}
+		if histErr := checkStartupHistory(t.Context(), fixture.history); histErr != nil {
+			t.Fatal(histErr)
+		}
+	})
+
+	t.Run("manual does not start redownload scanner", func(t *testing.T) {
+		server := newRedownloadLifecycleQBStub(t, true)
+		fixture := newCLIConfigFixture(t, server.URL, false)
+		t.Setenv("WEB_PORT", strconv.Itoa(reserveLoopbackPort(t)))
+
+		err, logs := observeRunLog(t, fixture.log, "application ready", run)
+		if err != nil {
+			t.Fatalf("manual redownload startup must stop normally: %v", err)
+		}
+		if strings.Contains(logs, "redownload scanner started") {
+			t.Fatalf("manual strategy must not start redownload scanner:\n%s", logs)
+		}
+	})
+
+	t.Run("overview only does not start redownload scanner even in auto strategy", func(t *testing.T) {
+		server := newRedownloadLifecycleQBStub(t, false)
+		fixture := newCLIConfigFixture(t, server.URL, false)
+		enableAutoRedownloadInFixture(t, fixture.path, fixture.contents)
+		t.Setenv("WEB_PORT", strconv.Itoa(reserveLoopbackPort(t)))
+
+		err, logs := observeRunLog(t, fixture.log, "application ready", run)
+		if err != nil {
+			t.Fatalf("overview-only startup must stop normally: %v", err)
+		}
+		assertCLIContains(t, logs, "qBittorrent unavailable; continuing without connection")
+		if strings.Contains(logs, "redownload scanner started") {
+			t.Fatalf("overview-only mode must not start redownload scanner:\n%s", logs)
+		}
+	})
+}
+
+func newRedownloadLifecycleQBStub(t *testing.T, allowLogin bool) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == testQBLoginPath {
+			if !allowLogin {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "lifecycle-sid", Value: "ok", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+			return
+		}
+		if allowLogin && r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func enableAutoRedownloadInFixture(t *testing.T, configPath string, baseContents []byte) {
+	t.Helper()
+	content := string(baseContents)
+	if !strings.Contains(content, `strategy = "manual"`) {
+		t.Fatal(`fixture must contain strategy = "manual"`)
+	}
+	updated := strings.Replace(content, `strategy = "manual"`, `strategy = "auto"`, 1)
+	if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+//nolint:staticcheck // ST1008: устоявшийся порядок (err, logs) в тестах запуска
+func observeRunLogs(t *testing.T, logPath string, messages []string, timeout time.Duration, operation func(context.Context) error) (runErr error, logs string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() {
+		runErr = operation(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(2 * time.Second):
+			t.Error("startup did not stop after cancellation")
+		}
+	}()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-finished:
+			t.Fatalf("startup exited before cancellation: %v", runErr)
+		case <-deadline.C:
+			t.Fatalf("startup did not log all messages %v", messages)
+		case <-ticker.C:
+			if !logContainsAllMessages(t, logPath, messages) {
+				continue
+			}
+			cancel()
+			select {
+			case <-finished:
+			case <-deadline.C:
+				t.Fatal("ready application did not stop after cancellation")
+			}
+			//nolint:gosec // G304: logPath создан в t.TempDir()
+			rawLogs, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return runErr, string(rawLogs)
+		}
+	}
+}
+
+func logContainsAllMessages(t *testing.T, logPath string, messages []string) bool {
+	t.Helper()
+	//nolint:gosec // G304: logPath создан в t.TempDir()
+	raw, err := os.ReadFile(logPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, msg := range messages {
+		if !strings.Contains(text, `"msg":"`+msg+`"`) {
+			return false
+		}
+	}
+	return true
+}

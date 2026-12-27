@@ -97,7 +97,7 @@
   - _Requirements: 1.1, 1.5, 1.6, 2.1, 2.2, 2.3, 2.4, 3.3, 3.4, 3.5, 4.5, 5.5_
 
 - [ ] 5. Сборка приложения, сквозные и браузерные тесты и закрытие спецификации
-- [ ] 5.1 Подключить `redownload.Service`, очистку устаревших `external_files`, защиту удаления и цикл проверки по расписанию в `cmd/zamazka/main.go`
+- [x] 5.1 Подключить `redownload.Service`, очистку устаревших `external_files`, защиту удаления и цикл проверки по расписанию в `cmd/zamazka/main.go`
   - В `cmd/zamazka/main.go` собрать `redownload.Service`, передать обогащённые категории и `SetTargetRedownloadChecker(redownloadSvc.IsTargetRedownload)` в `downloads.NewService`, подключить `historyfs.New()` к `applyprocessing` (`SetScopeCleaner`), передать `Redownload` в `web.Dependencies`, запускать `StartBackground(ctx)` при `cfg.Redownload.Strategy == domain.RedownloadAuto` и регистрировать `defer waitRedownloadScanner(redownloadSvc, appLogger)` до `store.Close()`.
   - Покрыть `cmd/zamazka/startup_lifecycle_test.go` (старт и graceful shutdown цикла при `auto` до закрытия БД, отсутствие запуска при `manual` и `OverviewOnly`) и пройти `mise run task-check ./cmd/zamazka`.
   - _Boundary: Composition Root (cmd/zamazka/main.go, startup_lifecycle_test.go)_

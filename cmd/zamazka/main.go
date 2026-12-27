@@ -34,6 +34,7 @@ import (
 	"zamazka/internal/usecase/movieanalysis"
 	"zamazka/internal/usecase/postactions"
 	"zamazka/internal/usecase/processinghistory"
+	"zamazka/internal/usecase/redownload"
 	"zamazka/internal/usecase/revision"
 	"zamazka/internal/usecase/seriesanalysis"
 	"zamazka/internal/web"
@@ -42,8 +43,9 @@ import (
 var appVersion string = "dev"
 
 const (
-	animeProcessingShutdownTimeout = 5 * time.Second
-	orphanScannerShutdownTimeout   = 5 * time.Second
+	animeProcessingShutdownTimeout   = 5 * time.Second
+	orphanScannerShutdownTimeout     = 5 * time.Second
+	redownloadScannerShutdownTimeout = 5 * time.Second
 )
 
 // startupConnection is retained for the startup overview without another login.
@@ -214,9 +216,12 @@ func runConnected(
 		repo,
 		downloads.Options{
 			Categories: downloads.Categories{
-				SeriesPending: cfg.QBittorrent.CategorySeriesPending,
-				MoviePending:  cfg.QBittorrent.CategoryMoviePending,
-				AnimePending:  cfg.QBittorrent.CategoryAnimePending,
+				SeriesPending:  cfg.QBittorrent.CategorySeriesPending,
+				SeriesEnriched: cfg.QBittorrent.CategorySeriesEnriched,
+				MoviePending:   cfg.QBittorrent.CategoryMoviePending,
+				MovieEnriched:  cfg.QBittorrent.CategoryMovieEnriched,
+				AnimePending:   cfg.QBittorrent.CategoryAnimePending,
+				AnimeEnriched:  cfg.QBittorrent.CategoryAnimeEnriched,
 			},
 			RemuxTag: cfg.AnimeProcessing.RemuxTag,
 		},
@@ -290,6 +295,41 @@ func runConnected(
 		logger.New("applyprocessing"),
 	)
 	applyProcessingSvc.SetMutationGuard(guard)
+	applyProcessingSvc.SetScopeCleaner(historyCleaner)
+
+	redownloadSvc := redownload.NewService(
+		newQBRedownloadAdapter(qbClient),
+		repo,
+		newApplyRedownloadAdapter(applyProcessingSvc),
+		mkvChecker,
+		redownload.Parsers{
+			Movie:  movieParser,
+			Series: seriesParser,
+			Anime:  animeParser,
+		},
+		&redownload.Options{
+			Strategy:        cfg.Redownload.Strategy,
+			ScanIntervalMin: cfg.Redownload.ScanMin,
+			Categories: redownload.Categories{
+				SeriesPending:  cfg.QBittorrent.CategorySeriesPending,
+				SeriesEnriched: cfg.QBittorrent.CategorySeriesEnriched,
+				MoviePending:   cfg.QBittorrent.CategoryMoviePending,
+				MovieEnriched:  cfg.QBittorrent.CategoryMovieEnriched,
+				AnimePending:   cfg.QBittorrent.CategoryAnimePending,
+				AnimeEnriched:  cfg.QBittorrent.CategoryAnimeEnriched,
+			},
+			RemuxTag:      cfg.AnimeProcessing.RemuxTag,
+			ParserVersion: "redownload/v1",
+			ConfigVersion: appVersion,
+		},
+		logger.New("redownload"),
+	)
+	downloadsSvc.SetTargetRedownloadChecker(redownloadSvc.IsTargetRedownload)
+	// Wait runs before store.Close() (LIFO defer order) so an in-flight redownload scan finishes before DB closes.
+	defer waitRedownloadScanner(redownloadSvc, appLogger)
+	if cfg.Redownload.Strategy == domain.RedownloadAuto {
+		redownloadSvc.StartBackground(ctx)
+	}
 
 	historySvc, err := processinghistory.NewService(
 		repo,
@@ -337,6 +377,7 @@ func runConnected(
 		Overview:        *info,
 		CategoryPaths:   newQBCategoryPathsAdapter(qbClient),
 		Downloads:       downloadsSvc,
+		Redownload:      redownloadSvc,
 		MovieAnalysis:   movieAnalysisSvc,
 		SeriesAnalysis:  seriesAnalysisSvc,
 		AnimeAnalysis:   animeAnalysisSvc,
@@ -385,6 +426,10 @@ func waitAnimeProcessing(svc interface{ Wait() }, timeout time.Duration, appLogg
 
 func waitOrphanScanner(svc interface{ Wait() }, appLogger *slog.Logger) {
 	waitWithTimeout(svc, orphanScannerShutdownTimeout, "timed out waiting for background orphan scanner to stop", appLogger)
+}
+
+func waitRedownloadScanner(svc interface{ Wait() }, appLogger *slog.Logger) {
+	waitWithTimeout(svc, redownloadScannerShutdownTimeout, "timed out waiting for background redownload scanner to stop", appLogger)
 }
 
 func waitWithTimeout(svc interface{ Wait() }, timeout time.Duration, timeoutMsg string, appLogger *slog.Logger) {
