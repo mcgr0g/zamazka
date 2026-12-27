@@ -37,6 +37,14 @@ type HistoryStore interface {
 		fact *domain.EnrichmentFact,
 		artifacts []domain.ExternalArtifact,
 	) (domain.HistoryKey, error)
+	IsCompletedHash(ctx context.Context, hash string) (bool, error)
+	ReplaceCompletedFlatRenameHash(
+		ctx context.Context,
+		target *domain.HistoryReplaceTarget,
+		row *domain.Anime,
+		fact *domain.EnrichmentFact,
+		newArtifacts []domain.ExternalArtifact,
+	) (domain.HistoryKey, []domain.HistoryScope, error)
 	UpdateAnimeProcessingStatus(ctx context.Context, hash, status, errText string, applied bool) error
 	GetIncompleteRemux(ctx context.Context, hash string) (*domain.AnimeRemuxCheckpoint, error)
 	UpsertRemuxEpisode(ctx context.Context, hash string, rec domain.AnimeCompletedEpisodeRecord) error

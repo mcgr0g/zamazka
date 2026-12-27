@@ -37,9 +37,18 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 		return domain.AnimeProcessResult{}, errors.New("history store is required")
 	}
 
-	finalSavePath, err := s.resolveFlatFinalSavePath(ctx, dl)
+	hash := strings.TrimSpace(req.Plan.TorrentHash)
+	inPlace, err := s.resolveFlatInPlaceMode(ctx, hash, dl, req.DryRun)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
+	}
+
+	finalSavePath := filepath.Clean(dl.SavePath)
+	if !inPlace {
+		finalSavePath, err = s.resolveFlatFinalSavePath(ctx, dl)
+		if err != nil {
+			return domain.AnimeProcessResult{}, err
+		}
 	}
 
 	commonRoot, ops, ignorePaths, err := buildFlatRenameOperations(&req.Plan, finalSavePath)
@@ -47,7 +56,6 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 		return domain.AnimeProcessResult{}, err
 	}
 
-	hash := strings.TrimSpace(req.Plan.TorrentHash)
 	supersededNames, supersededScopes := s.loadFlatSupersededRemux(ctx, hash)
 
 	targetDisplayPath := filepath.Join(finalSavePath, filepath.FromSlash(commonRoot))
@@ -72,15 +80,16 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 		return result, nil
 	}
 
-	executedSteps, err := s.applyFlatRenameChanges(ctx, hash, dl, finalSavePath, ops, ignorePaths)
+	executedSteps, err := s.applyFlatRenameChanges(ctx, hash, dl, finalSavePath, ops, ignorePaths, inPlace)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
 
-	historyKey, err := s.saveFlatRenameHistory(ctx, hash, dl.SavePath, finalSavePath, targetDisplayPath, &req.Plan, ops, ignorePaths, executedSteps)
+	historyKey, replacedSuperseded, err := s.saveFlatRenameHistory(ctx, hash, dl.SavePath, finalSavePath, targetDisplayPath, &req.Plan, ops, ignorePaths, executedSteps)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
+	supersededScopes = append(supersededScopes, replacedSuperseded...)
 	if cleanupWarn := s.cleanupSupersededScopes(ctx, hash, supersededScopes); cleanupWarn != "" {
 		result.Warnings = append(result.Warnings, cleanupWarn)
 	}
@@ -88,6 +97,20 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 	result.State = domain.AnimeProcessStateCompleted
 	result.HistoryID = historyKey.ID
 	return result, nil
+}
+
+func (s *Service) resolveFlatInPlaceMode(ctx context.Context, hash string, dl *TorrentDownload, dryRun bool) (bool, error) {
+	if dryRun || s.opts.EnrichedCategory == "" || strings.TrimSpace(dl.Category) != s.opts.EnrichedCategory {
+		return false, nil
+	}
+	completed, err := s.history.IsCompletedHash(ctx, hash)
+	if err != nil {
+		return false, fmt.Errorf("check completed history hash: %w", err)
+	}
+	if completed {
+		return false, fmt.Errorf("%w: torrent %s is already completed", domain.ErrApplyCategoryMismatch, hash)
+	}
+	return true, nil
 }
 
 func (s *Service) loadFlatSupersededRemux(ctx context.Context, hash string) ([]string, []domain.HistoryScope) {
@@ -98,7 +121,7 @@ func (s *Service) loadFlatSupersededRemux(ctx context.Context, hash string) ([]s
 	if err != nil {
 		s.log.WarnContext(ctx, "failed to check incomplete remux before flat rename", "hash", hash, "error", err)
 	}
-	ownCtx, ownErr := s.loadRemuxOwnershipContext(ctx, hash, checkpoint)
+	ownCtx, ownErr := s.loadRemuxOwnershipContext(ctx, hash, "", checkpoint)
 	if ownErr != nil {
 		s.log.WarnContext(ctx, "failed to check remux external artifacts before flat rename", "hash", hash, "error", ownErr)
 		return nil, nil
@@ -132,22 +155,32 @@ func (s *Service) applyFlatRenameChanges(
 	finalSavePath string,
 	ops []domain.AnimePlannedFileOp,
 	ignorePaths []string,
+	inPlace bool,
 ) ([]domain.ApplyExecutedStep, error) {
 	renameSteps := buildFlatRenameSteps(ops)
-	catStep := domain.ApplyExecutedStep{
-		Kind:       domain.ApplyStepKindCategory,
-		Label:      fmt.Sprintf("set category %s", s.opts.EnrichedCategory),
-		SourcePath: strings.TrimSpace(dl.Category),
-		TargetPath: s.opts.EnrichedCategory,
+	var catStep domain.ApplyExecutedStep
+	if !inPlace {
+		catStep = domain.ApplyExecutedStep{
+			Kind:       domain.ApplyStepKindCategory,
+			Label:      fmt.Sprintf("set category %s", s.opts.EnrichedCategory),
+			SourcePath: strings.TrimSpace(dl.Category),
+			TargetPath: s.opts.EnrichedCategory,
+		}
 	}
 	ignoreSteps := buildFlatIgnoreSteps(ignorePaths)
 
 	for i := range renameSteps {
 		step := renameSteps[i]
 		if err := s.torrents.RenameFile(ctx, hash, step.SourcePath, step.TargetPath); err != nil {
-			remaining := make([]domain.ApplyExecutedStep, 0, len(renameSteps)-i+1+len(ignoreSteps))
+			extra := 0
+			if !inPlace {
+				extra = 1
+			}
+			remaining := make([]domain.ApplyExecutedStep, 0, len(renameSteps)-i+extra+len(ignoreSteps))
 			remaining = append(remaining, renameSteps[i:]...)
-			remaining = append(remaining, catStep)
+			if !inPlace {
+				remaining = append(remaining, catStep)
+			}
 			remaining = append(remaining, ignoreSteps...)
 			return nil, &domain.ApplyPartialError{
 				ContentType:     domain.CategoryAnime,
@@ -161,35 +194,37 @@ func (s *Service) applyFlatRenameChanges(
 		}
 	}
 
-	if err := s.torrents.SetCategory(ctx, hash, s.opts.EnrichedCategory); err != nil {
-		remaining := make([]domain.ApplyExecutedStep, 0, 1+len(ignoreSteps))
-		remaining = append(remaining, catStep)
-		remaining = append(remaining, ignoreSteps...)
-		return nil, &domain.ApplyPartialError{
-			ContentType:     domain.CategoryAnime,
-			TorrentHash:     hash,
-			FailedStage:     domain.ApplyStageSetCategory,
-			FailedStepLabel: catStep.Label,
-			ExecutedSteps:   append([]domain.ApplyExecutedStep(nil), renameSteps...),
-			RemainingSteps:  remaining,
-			Cause:           fmt.Errorf("set category %q: %w", s.opts.EnrichedCategory, err),
-		}
-	}
-
 	executed := make([]domain.ApplyExecutedStep, 0, len(renameSteps)+1+len(ignoreSteps))
 	executed = append(executed, renameSteps...)
-	executed = append(executed, catStep)
 
-	if dl.AutoTMM && !pathsEqual(finalSavePath, dl.SavePath) {
-		if err := s.waitForTorrentMove(ctx, hash, dl.SavePath, finalSavePath); err != nil {
+	if !inPlace {
+		if err := s.torrents.SetCategory(ctx, hash, s.opts.EnrichedCategory); err != nil {
+			remaining := make([]domain.ApplyExecutedStep, 0, 1+len(ignoreSteps))
+			remaining = append(remaining, catStep)
+			remaining = append(remaining, ignoreSteps...)
 			return nil, &domain.ApplyPartialError{
 				ContentType:     domain.CategoryAnime,
 				TorrentHash:     hash,
-				FailedStage:     domain.ApplyStageWaitMove,
-				FailedStepLabel: fmt.Sprintf("wait for move to %s", finalSavePath),
-				ExecutedSteps:   executed,
-				RemainingSteps:  append([]domain.ApplyExecutedStep(nil), ignoreSteps...),
-				Cause:           err,
+				FailedStage:     domain.ApplyStageSetCategory,
+				FailedStepLabel: catStep.Label,
+				ExecutedSteps:   append([]domain.ApplyExecutedStep(nil), renameSteps...),
+				RemainingSteps:  remaining,
+				Cause:           fmt.Errorf("set category %q: %w", s.opts.EnrichedCategory, err),
+			}
+		}
+		executed = append(executed, catStep)
+
+		if dl.AutoTMM && !pathsEqual(finalSavePath, dl.SavePath) {
+			if err := s.waitForTorrentMove(ctx, hash, dl.SavePath, finalSavePath); err != nil {
+				return nil, &domain.ApplyPartialError{
+					ContentType:     domain.CategoryAnime,
+					TorrentHash:     hash,
+					FailedStage:     domain.ApplyStageWaitMove,
+					FailedStepLabel: fmt.Sprintf("wait for move to %s", finalSavePath),
+					ExecutedSteps:   executed,
+					RemainingSteps:  append([]domain.ApplyExecutedStep(nil), ignoreSteps...),
+					Cause:           err,
+				}
 			}
 		}
 	}
@@ -359,10 +394,12 @@ func (s *Service) saveFlatRenameHistory(
 	ops []domain.AnimePlannedFileOp,
 	ignorePaths []string,
 	executedSteps []domain.ApplyExecutedStep,
-) (domain.HistoryKey, error) {
-	planBytes, err := json.Marshal(plan)
+) (domain.HistoryKey, []domain.HistoryScope, error) {
+	planForJSON := *plan
+	planForJSON.ReplaceHistory = nil
+	planBytes, err := json.Marshal(&planForJSON)
 	if err != nil {
-		return domain.HistoryKey{}, newFlatHistoryPartialError(hash, "save anime history", executedSteps, fmt.Errorf("marshal anime enrichment plan: %w", err))
+		return domain.HistoryKey{}, nil, newFlatHistoryPartialError(hash, "save anime history", executedSteps, fmt.Errorf("marshal anime enrichment plan: %w", err))
 	}
 
 	detectedParts := make([]string, 0, len(plan.Episodes))
@@ -394,17 +431,28 @@ func (s *Service) saveFlatRenameHistory(
 
 	artifacts, factFiles, scopes, err := s.captureFlatArtifacts(ctx, hash, finalSavePath, targetDisplayPath, ignorePaths)
 	if err != nil {
-		return domain.HistoryKey{}, newFlatHistoryPartialError(hash, "capture external artifacts", executedSteps, err)
+		return domain.HistoryKey{}, nil, newFlatHistoryPartialError(hash, "capture external artifacts", executedSteps, err)
 	}
 
 	fact := buildFlatRenameFact(filepath.Clean(sourceSavePath), targetDisplayPath, s.opts.EnrichedCategory, plan, ops, factFiles, scopes, executedSteps)
-	historyKey, err := s.history.SaveCompletedFlatRename(ctx, record, fact, artifacts)
-	if err != nil {
-		return domain.HistoryKey{}, newFlatHistoryPartialError(hash, "save flat rename history", executedSteps, fmt.Errorf("save flat rename history: %w", err))
+	var (
+		historyKey         domain.HistoryKey
+		replacedSuperseded []domain.HistoryScope
+	)
+	if plan.ReplaceHistory != nil {
+		historyKey, replacedSuperseded, err = s.history.ReplaceCompletedFlatRenameHash(ctx, plan.ReplaceHistory, record, fact, artifacts)
+		if err != nil {
+			return domain.HistoryKey{}, nil, newFlatHistoryPartialError(hash, "replace flat rename history", executedSteps, fmt.Errorf("replace flat rename history: %w", err))
+		}
+	} else {
+		historyKey, err = s.history.SaveCompletedFlatRename(ctx, record, fact, artifacts)
+		if err != nil {
+			return domain.HistoryKey{}, nil, newFlatHistoryPartialError(hash, "save flat rename history", executedSteps, fmt.Errorf("save flat rename history: %w", err))
+		}
 	}
 
 	s.log.InfoContext(ctx, "flat rename completed", "hash", hash, "target_path", finalSavePath, "operations", len(plan.Episodes))
-	return historyKey, nil
+	return historyKey, replacedSuperseded, nil
 }
 
 func (s *Service) captureFlatArtifacts(

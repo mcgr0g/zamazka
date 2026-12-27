@@ -166,6 +166,16 @@ func (*guardCoordRepo) SaveCompletedFlatRename(_ context.Context, _ *domain.Anim
 	return domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-1"}, nil
 }
 
+func (*guardCoordRepo) ReplaceCompletedFlatRenameHash(
+	_ context.Context,
+	target *domain.HistoryReplaceTarget,
+	_ *domain.Anime,
+	_ *domain.EnrichmentFact,
+	_ []domain.ExternalArtifact,
+) (domain.HistoryKey, []domain.HistoryScope, error) {
+	return target.Key, nil, nil
+}
+
 func (r *guardCoordRepo) UpdateAnimeProcessingStatus(_ context.Context, _, status, errText string, applied bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

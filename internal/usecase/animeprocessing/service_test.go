@@ -178,6 +178,8 @@ func (f *fakeScopeCapturer) Capture(_ context.Context, scope *domain.HistoryScop
 type fakeHistoryStore struct {
 	mu                 sync.Mutex
 	anime              *domain.Anime
+	animeByHash        map[string]*domain.Anime
+	completedHashes    map[string]bool
 	getAnimeErr        error
 	saveErr            error
 	updateStatusErr    error
@@ -187,6 +189,10 @@ type fakeHistoryStore struct {
 	recoverCount       int64
 	recoverErr         error
 	saveCompletedErr   error
+	replaceFlatErr     error
+	replaceFlatCalls   int
+	lastReplaceTarget  *domain.HistoryReplaceTarget
+	replaceSuperseded  []domain.HistoryScope
 	returnedFlatID     string
 	checkpoint         *domain.AnimeRemuxCheckpoint
 	calls              []string
@@ -263,6 +269,38 @@ func (f *fakeHistoryStore) SaveCompletedFlatRename(
 	return domain.HistoryKey{ContentType: domain.CategoryAnime, ID: id}, nil
 }
 
+func (f *fakeHistoryStore) IsCompletedHash(_ context.Context, hash string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.completedHashes[hash], nil
+}
+
+func (f *fakeHistoryStore) ReplaceCompletedFlatRenameHash(
+	_ context.Context,
+	target *domain.HistoryReplaceTarget,
+	row *domain.Anime,
+	fact *domain.EnrichmentFact,
+	artifacts []domain.ExternalArtifact,
+) (domain.HistoryKey, []domain.HistoryScope, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "ReplaceCompletedFlatRenameHash:"+row.TorrentHash)
+	f.replaceFlatCalls++
+	f.lastReplaceTarget = target
+	if f.replaceFlatErr != nil {
+		return domain.HistoryKey{}, nil, f.replaceFlatErr
+	}
+	copied := *row
+	f.savedAnime = append(f.savedAnime, &copied)
+	f.anime = &copied
+	if fact != nil {
+		fcp := *fact
+		f.savedFlatFacts = append(f.savedFlatFacts, &fcp)
+	}
+	f.savedFlatArtifacts = append(f.savedFlatArtifacts, append([]domain.ExternalArtifact(nil), artifacts...))
+	return target.Key, append([]domain.HistoryScope(nil), f.replaceSuperseded...), nil
+}
+
 func (f *fakeHistoryStore) GetAnimeByHash(_ context.Context, hash string) (*domain.Anime, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -270,6 +308,11 @@ func (f *fakeHistoryStore) GetAnimeByHash(_ context.Context, hash string) (*doma
 	f.calls = append(f.calls, "GetAnimeByHash:"+hash)
 	if f.getAnimeErr != nil {
 		return nil, f.getAnimeErr
+	}
+	if f.animeByHash != nil {
+		if row, ok := f.animeByHash[hash]; ok {
+			return row, nil
+		}
 	}
 	return f.anime, nil
 }
@@ -3895,4 +3938,233 @@ func TestComputeIgnoreSubdirs_IsolatesNestedExtrasWithoutRootExtrasIgnore(t *tes
 		"RUS Sound",
 		"extras/[DisabledGroup]",
 	}, subdirs)
+}
+
+type redownloadTestGuard struct {
+	mu    sync.Mutex
+	locks []string
+}
+
+func (g *redownloadTestGuard) Lock(_ context.Context, hash string) (func(), error) {
+	g.mu.Lock()
+	g.locks = append(g.locks, hash)
+	g.mu.Unlock()
+	return func() {}, nil
+}
+
+func (g *redownloadTestGuard) snapshot() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.locks...)
+}
+
+type redownloadTestStageChecker struct{}
+
+func (redownloadTestStageChecker) CheckStagedArtifacts(context.Context, *domain.RemuxCompletion) (RemuxStageCheckOutcome, string, error) {
+	return RemuxStageCheckOK, "", nil
+}
+
+func TestService_RedownloadFlatRenameAndRemux(t *testing.T) {
+	t.Run("in-place flat_rename skips SetCategory, replaces hash and cleans superseded scopes", func(t *testing.T) {
+		ctx := t.Context()
+		mediaDir := t.TempDir()
+		oldScope := domain.HistoryScope{Root: mediaDir, PrivateDirs: []string{filepath.Join(mediaDir, "Old [1-8]")}}
+		plan := sampleFlatPlan()
+		plan.TorrentHash = "z-new"
+		plan.ReplaceHistory = &domain.HistoryReplaceTarget{
+			Key:              domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-old"},
+			OldHash:          "a-old",
+			ExpectedRevision: "rev-1",
+		}
+		history := &fakeHistoryStore{replaceSuperseded: []domain.HistoryScope{oldScope}}
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "z-new", Category: "ani-ready", SavePath: mediaDir, State: "stoppedUP", AutoTMM: true}},
+		}
+		guard := &redownloadTestGuard{}
+		cleaner := &fakeScopeCleaner{}
+		svc := NewService(ctx, qbit, history, &fakeRemuxRunner{}, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
+		svc.SetScopeCleaner(cleaner)
+		svc.SetMutationGuard(guard)
+
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyFlatRename})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateCompleted, res.State)
+		require.Equal(t, "a-old", res.HistoryID)
+		require.Empty(t, qbit.getCategories())
+		require.Equal(t, 1, history.replaceFlatCalls)
+		require.Equal(t, []string{"a-old", "z-new"}, guard.snapshot())
+		require.Len(t, cleaner.snapshot(), 1)
+		require.NotContains(t, history.savedAnime[0].PlanJSON, "replace_history")
+	})
+
+	t.Run("in-place flat_rename rejects already completed hash", func(t *testing.T) {
+		ctx := t.Context()
+		mediaDir := t.TempDir()
+		plan := sampleFlatPlan()
+		plan.TorrentHash = "done-a"
+		history := &fakeHistoryStore{completedHashes: map[string]bool{"done-a": true}}
+		qbit := &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "done-a", Category: "ani-ready", SavePath: mediaDir, State: "stoppedUP"}},
+		}
+		svc := newTestService(qbit, history, Options{EnrichedCategory: "ani-ready"})
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyFlatRename})
+		require.ErrorIs(t, err, domain.ErrApplyCategoryMismatch)
+		require.Empty(t, qbit.getRenames())
+	})
+
+	t.Run("redownload remux reuses unchanged ep1, rebuilds size-changed ep2, ignores OldHash ownership conflict and stages ReplaceHistory", func(t *testing.T) {
+		ctx := t.Context()
+		rawDir := t.TempDir()
+		mediaDir := t.TempDir()
+		ep1Target := filepath.Join(mediaDir, "Frieren", "Season 01", "Frieren - S01E01.mkv")
+		ep2Target := filepath.Join(mediaDir, "Frieren", "Season 01", "Frieren - S01E02.mkv")
+		require.NoError(t, os.MkdirAll(filepath.Dir(ep1Target), 0o750))
+		require.NoError(t, os.WriteFile(ep1Target, []byte("ep1"), 0o600))
+		require.NoError(t, os.WriteFile(ep2Target, []byte("ep2"), 0o600))
+
+		oldPlan := domain.AnimeEnrichmentPlan{
+			TorrentHash:      "a-old",
+			Title:            "Frieren",
+			SeasonCode:       "S01",
+			SelectedStrategy: domain.StrategyRemux,
+			Episodes: []domain.AnimeEpisodePlan{
+				{
+					EpisodeNumber: 1, EpisodeCode: "E01", VideoSourcePath: "Frieren [1-2]/Frieren - 01.mkv",
+					BaseTargetName: "Frieren - S01E01", RemuxTargetName: "Frieren - S01E01.mkv",
+				},
+				{
+					EpisodeNumber: 2, EpisodeCode: "E02", VideoSourcePath: "Frieren [1-2]/Frieren - 02.mkv",
+					BaseTargetName: "Frieren - S01E02", RemuxTargetName: "Frieren - S01E02.mkv",
+				},
+			},
+			Snapshot: domain.BuildInputSnapshot("a-old", []domain.InputSnapshotFile{
+				{Path: "Frieren [1-2]/Frieren - 01.mkv", Size: 1000},
+				{Path: "Frieren [1-2]/Frieren - 02.mkv", Size: 1000},
+			}, "p1", "c1"),
+		}
+		oldPlanJSON, err := json.Marshal(oldPlan)
+		require.NoError(t, err)
+
+		replaceTarget := &domain.HistoryReplaceTarget{
+			Key:              domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-id"},
+			OldHash:          "a-old",
+			ExpectedRevision: "rev-1",
+		}
+		newPlan := oldPlan
+		newPlan.TorrentHash = "z-new"
+		newPlan.ReplaceHistory = replaceTarget
+		newPlan.Episodes = []domain.AnimeEpisodePlan{
+			{
+				EpisodeNumber: 1, EpisodeCode: "E01", VideoSourcePath: "Frieren [1-2] v2/Frieren - 01.mkv",
+				BaseTargetName: "Frieren - S01E01", RemuxTargetName: "Frieren - S01E01.mkv",
+			},
+			{
+				EpisodeNumber: 2, EpisodeCode: "E02", VideoSourcePath: "Frieren [1-2] v2/Frieren - 02.mkv",
+				BaseTargetName: "Frieren - S01E02", RemuxTargetName: "Frieren - S01E02.mkv",
+			},
+		}
+		newPlan.Snapshot = domain.BuildInputSnapshot("z-new", []domain.InputSnapshotFile{
+			{Path: "Frieren [1-2] v2/Frieren - 01.mkv", Size: 1000},
+			{Path: "Frieren [1-2] v2/Frieren - 02.mkv", Size: 1200}, // changed source size!
+		}, "p1", "c1")
+
+		history := &fakeHistoryStore{
+			animeByHash: map[string]*domain.Anime{
+				"a-old": {TorrentHash: "a-old", PlanJSON: string(oldPlanJSON)},
+			},
+			artifactsByHash: map[string][]domain.ExternalArtifact{
+				"a-old": {
+					{ContentType: domain.CategoryAnime, TorrentHash: "a-old", Kind: domain.ArtifactRemuxEpisode, FilePath: ep1Target, Identity: domain.FileIdentity{Size: 3}},
+					{ContentType: domain.CategoryAnime, TorrentHash: "a-old", Kind: domain.ArtifactRemuxEpisode, FilePath: ep2Target, Identity: domain.FileIdentity{Size: 3}},
+				},
+			},
+			foreignOwners: map[string]string{
+				ep1Target: "a-old",
+				ep2Target: "a-old",
+			},
+		}
+		checker := &fakeArtifactChecker{
+			statuses: map[string]domain.RemuxFileStatus{
+				ep1Target: domain.RemuxFileIntact,
+				ep2Target: domain.RemuxFileIntact,
+			},
+		}
+		runner := &fakeRemuxRunner{}
+		qbit := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "z-new", Category: "ani-raw", SavePath: rawDir, State: "stoppedUP"}},
+			categorySavePath: map[string]string{"ani-ready": mediaDir},
+		}
+		guard := &redownloadTestGuard{}
+		svc := NewService(ctx, qbit, history, runner, checker, &fakeDiskSpaceChecker{}, Options{
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&staticPresentCapturer{})
+		svc.SetMutationGuard(guard)
+
+		res, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: newPlan, Strategy: domain.StrategyRemux})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateStarted, res.State)
+		require.Equal(t, 1, res.ReusedEpisodesCount)
+		require.Equal(t, 1, res.BuildEpisodesCount)
+		svc.Wait()
+
+		history.mu.Lock()
+		require.Len(t, history.stagedCalls, 1)
+		require.Equal(t, replaceTarget, history.stagedCalls[0].ReplaceHistory)
+		history.mu.Unlock()
+
+		runner.mu.Lock()
+		require.Len(t, runner.inputs, 1)
+		require.Equal(t, "Frieren - S01E02.mkv", runner.inputs[0].TargetName)
+		runner.mu.Unlock()
+		require.Equal(t, []string{"a-old", "z-new"}, guard.snapshot())
+	})
+
+	t.Run("redownload remux blocks when source directory overlaps target category", func(t *testing.T) {
+		ctx := t.Context()
+		mediaDir := t.TempDir()
+		plan := sampleFlatPlan()
+		plan.TorrentHash = "z-ov"
+		qbit := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "z-ov", Category: "ani-ready", SavePath: mediaDir, State: "stoppedUP"}},
+			categorySavePath: map[string]string{"ani-ready": mediaDir},
+		}
+		svc := newTestService(qbit, &fakeHistoryStore{}, Options{EnrichedCategory: "ani-ready"})
+
+		_, err := svc.ProcessAnime(ctx, domain.AnimeProcessRequest{Plan: plan, Strategy: domain.StrategyRemux})
+		require.ErrorIs(t, err, domain.ErrAnimeProcTargetOverlapsSource)
+	})
+
+	t.Run("RecoverRemuxFinalizations locks old and new hash pair when ReplaceHistory is present", func(t *testing.T) {
+		ctx := t.Context()
+		staged := &domain.RemuxCompletion{
+			ID:          "stage-1",
+			TorrentHash: "z-new",
+			Tag:         "zamazano",
+			ReplaceHistory: &domain.HistoryReplaceTarget{
+				Key:              domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-id"},
+				OldHash:          "a-old",
+				ExpectedRevision: "rev-1",
+			},
+		}
+		history := &fakeHistoryStore{
+			staged:       staged,
+			publishedKey: domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-id"},
+		}
+		guard := &redownloadTestGuard{}
+		svc := NewService(ctx, &fakeTorrentClient{
+			downloads: []TorrentDownload{{Hash: "z-new", Tags: []string{"zamazano"}}},
+		}, history, &fakeRemuxRunner{}, &fakeArtifactChecker{}, &fakeDiskSpaceChecker{}, Options{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetRemuxStageChecker(redownloadTestStageChecker{})
+		svc.SetMutationGuard(guard)
+
+		done, err := svc.recoverStageWithLock(ctx, staged)
+		require.NoError(t, err)
+		require.True(t, done)
+		require.Equal(t, []string{"a-old", "z-new"}, guard.snapshot())
+	})
 }

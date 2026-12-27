@@ -68,6 +68,7 @@ type remuxJob struct {
 	skippedPosterPath string
 	extras            []remuxAssetPlan
 	supersededScopes  []domain.HistoryScope
+	replaceHistory    *domain.HistoryReplaceTarget
 }
 
 func (s *Service) startRemux(
@@ -100,8 +101,8 @@ func (s *Service) startRemux(
 		}
 	}
 
-	checkpoint := s.evaluateRemuxReuse(ctx, hash, mediaRoot, &builtPlan)
-	assetWarnings, conflictErr := s.prepareRemuxOwnershipAndAssets(ctx, hash, targetDir, checkpoint, &builtPlan)
+	checkpoint := s.evaluateRemuxReuse(ctx, hash, mediaRoot, plan, &builtPlan)
+	assetWarnings, conflictErr := s.prepareRemuxOwnershipAndAssets(ctx, hash, replaceOldHash(plan.ReplaceHistory), targetDir, checkpoint, &builtPlan)
 	if conflictErr != nil {
 		return domain.AnimeProcessResult{}, conflictErr
 	}
@@ -251,16 +252,25 @@ func (s *Service) checkRemuxDiskSpace(
 	return nil
 }
 
-func (s *Service) evaluateRemuxReuse(ctx context.Context, hash, mediaRoot string, built *remuxBuildPlan) *domain.AnimeRemuxCheckpoint {
+func (s *Service) evaluateRemuxReuse(
+	ctx context.Context,
+	hash, mediaRoot string,
+	plan *domain.AnimeEnrichmentPlan,
+	built *remuxBuildPlan,
+) *domain.AnimeRemuxCheckpoint {
 	if s.history == nil {
 		return nil
 	}
 	checkpoint, err := s.history.GetIncompleteRemux(ctx, hash)
 	if err != nil {
 		s.log.WarnContext(ctx, "failed to load incomplete remux checkpoint; rebuilding all episodes", "hash", hash, "error", err)
-		return nil
 	}
-	if checkpoint == nil || len(checkpoint.CompletedEpisodes) == 0 || s.checker == nil {
+	if s.checker == nil {
+		return checkpoint
+	}
+	hasCheckpoint := checkpoint != nil && len(checkpoint.CompletedEpisodes) > 0
+	oldHash := replaceOldHash(plan.ReplaceHistory)
+	if !hasCheckpoint && oldHash == "" {
 		return checkpoint
 	}
 	if dirErr := s.checker.CheckDir(ctx, mediaRoot); dirErr != nil {
@@ -268,28 +278,84 @@ func (s *Service) evaluateRemuxReuse(ctx context.Context, hash, mediaRoot string
 		return checkpoint
 	}
 
-	completedByEp := make(map[int]domain.AnimeCompletedEpisodeRecord, len(checkpoint.CompletedEpisodes))
-	for i := range checkpoint.CompletedEpisodes {
-		rec := checkpoint.CompletedEpisodes[i]
-		completedByEp[rec.EpisodeNumber] = rec
+	if hasCheckpoint {
+		completedByEp := make(map[int]domain.AnimeCompletedEpisodeRecord, len(checkpoint.CompletedEpisodes))
+		for i := range checkpoint.CompletedEpisodes {
+			rec := checkpoint.CompletedEpisodes[i]
+			completedByEp[rec.EpisodeNumber] = rec
+		}
+		for i := range built.episodes {
+			ep := &built.episodes[i]
+			prev, ok := completedByEp[ep.Plan.EpisodeNumber]
+			ep.ReuseReady = ok && s.isRemuxEpisodeReusable(ctx, ep, &prev)
+		}
+	}
+	if oldHash != "" {
+		s.applyRedownloadRemuxReuse(ctx, oldHash, mediaRoot, plan, built)
 	}
 
+	syncRemuxReuseCounts(built)
+	return checkpoint
+}
+
+func (s *Service) applyRedownloadRemuxReuse(
+	ctx context.Context,
+	oldHash, mediaRoot string,
+	plan *domain.AnimeEnrichmentPlan,
+	built *remuxBuildPlan,
+) {
+	oldAnime, err := s.history.GetAnimeByHash(ctx, oldHash)
+	if err != nil || oldAnime == nil || strings.TrimSpace(oldAnime.PlanJSON) == "" {
+		if err != nil {
+			s.log.WarnContext(ctx, "failed to load old anime plan for remux redownload reuse", "old_hash", oldHash, "error", err)
+		}
+		return
+	}
+	var oldPlan domain.AnimeEnrichmentPlan
+	if unmarshalErr := json.Unmarshal([]byte(oldAnime.PlanJSON), &oldPlan); unmarshalErr != nil {
+		s.log.WarnContext(ctx, "failed to decode old anime plan for remux redownload reuse", "old_hash", oldHash, "error", unmarshalErr)
+		return
+	}
+	oldArts, artErr := s.history.ListExternalArtifacts(ctx, domain.CategoryAnime, oldHash)
+	if artErr != nil {
+		s.log.WarnContext(ctx, "failed to list old anime artifacts for remux redownload reuse", "old_hash", oldHash, "error", artErr)
+		return
+	}
+
+	decisions := domain.EvaluateRemuxRedownloadReuse(&domain.RemuxRedownloadReuseInput{
+		TargetCategorySavePath: mediaRoot,
+		OldPlan:                &oldPlan,
+		NewPlan:                plan,
+		OldArtifacts:           oldArts,
+	})
+	for i := range built.episodes {
+		ep := &built.episodes[i]
+		if ep.ReuseReady {
+			continue
+		}
+		dec, ok := decisions[ep.Plan.EpisodeNumber]
+		if !ok || !dec.FingerprintAndSizesOK || !pathsEqual(dec.TargetFilePath, ep.TargetFilePath) {
+			continue
+		}
+		status, chkErr := s.checker.CheckMKV(ctx, ep.TargetFilePath, dec.ExpectedMKVSize)
+		if chkErr == nil && status == domain.RemuxFileIntact {
+			ep.ReuseReady = true
+		}
+	}
+}
+
+func syncRemuxReuseCounts(built *remuxBuildPlan) {
 	reusableTargets := make(map[string]bool, len(built.episodes))
 	reusedCount := 0
 	buildCount := 0
 	for i := range built.episodes {
-		ep := &built.episodes[i]
-		prev, ok := completedByEp[ep.Plan.EpisodeNumber]
-		if ok && s.isRemuxEpisodeReusable(ctx, ep, &prev) {
-			ep.ReuseReady = true
-			reusableTargets[ep.TargetFilePath] = true
+		if built.episodes[i].ReuseReady {
+			reusableTargets[built.episodes[i].TargetFilePath] = true
 			reusedCount++
 		} else {
-			ep.ReuseReady = false
 			buildCount++
 		}
 	}
-
 	built.reusedCount = reusedCount
 	built.buildCount = buildCount
 	for i := range built.ops {
@@ -298,7 +364,6 @@ func (s *Service) evaluateRemuxReuse(ctx context.Context, hash, mediaRoot string
 			op.ReuseReady = reusableTargets[op.TargetPath]
 		}
 	}
-	return checkpoint
 }
 
 func (s *Service) isRemuxEpisodeReusable(
@@ -447,11 +512,11 @@ type remuxOwnershipContext struct {
 
 func (s *Service) prepareRemuxOwnershipAndAssets(
 	ctx context.Context,
-	hash, targetDir string,
+	hash, oldHash, targetDir string,
 	checkpoint *domain.AnimeRemuxCheckpoint,
 	built *remuxBuildPlan,
 ) ([]string, error) {
-	ownCtx, err := s.loadRemuxOwnershipContext(ctx, hash, checkpoint)
+	ownCtx, err := s.loadRemuxOwnershipContext(ctx, hash, oldHash, checkpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +548,7 @@ func (s *Service) prepareRemuxOwnershipAndAssets(
 
 func (s *Service) loadRemuxOwnershipContext(
 	ctx context.Context,
-	hash string,
+	hash, oldHash string,
 	checkpoint *domain.AnimeRemuxCheckpoint,
 ) (remuxOwnershipContext, error) {
 	res := remuxOwnershipContext{
@@ -508,20 +573,15 @@ func (s *Service) loadRemuxOwnershipContext(
 	if err != nil {
 		return res, fmt.Errorf("list own external artifacts: %w", err)
 	}
-	for i := range ownArts {
-		art := ownArts[i]
-		key := normalizeTargetPathKey(art.FilePath)
-		switch art.Kind {
-		case domain.ArtifactRemuxEpisode:
-			res.ownEpKeys[key] = struct{}{}
-			res.ownRemuxArts = append(res.ownRemuxArts, art)
-		case domain.ArtifactRemuxPoster:
-			res.ownPosterByKey[key] = art
-			res.ownRemuxArts = append(res.ownRemuxArts, art)
-		case domain.ArtifactRemuxExtra:
-			res.ownExtraByKey[key] = art
-			res.ownRemuxArts = append(res.ownRemuxArts, art)
+	addOwnedRemuxArtifacts(&res, ownArts, true)
+
+	trimmedOld := strings.TrimSpace(oldHash)
+	if trimmedOld != "" && !strings.EqualFold(trimmedOld, hash) {
+		oldArts, oldErr := s.history.ListExternalArtifacts(ctx, domain.CategoryAnime, trimmedOld)
+		if oldErr != nil {
+			return res, fmt.Errorf("list old external artifacts: %w", oldErr)
 		}
+		addOwnedRemuxArtifacts(&res, oldArts, false)
 	}
 
 	rawOwners, err := s.history.ListAnimeTargetPathOwners(ctx, hash)
@@ -532,9 +592,38 @@ func (s *Service) loadRemuxOwnershipContext(
 		if ownerHash == "" || ownerHash == hash {
 			continue
 		}
+		if trimmedOld != "" && strings.EqualFold(ownerHash, trimmedOld) {
+			continue
+		}
 		res.foreignByKey[normalizeTargetPathKey(rawPath)] = ownerHash
 	}
 	return res, nil
+}
+
+func addOwnedRemuxArtifacts(res *remuxOwnershipContext, arts []domain.ExternalArtifact, overwrite bool) {
+	for i := range arts {
+		art := arts[i]
+		key := normalizeTargetPathKey(art.FilePath)
+		switch art.Kind {
+		case domain.ArtifactRemuxEpisode:
+			res.ownEpKeys[key] = struct{}{}
+			res.ownRemuxArts = append(res.ownRemuxArts, art)
+		case domain.ArtifactRemuxPoster:
+			if overwrite {
+				res.ownPosterByKey[key] = art
+			} else if _, exists := res.ownPosterByKey[key]; !exists {
+				res.ownPosterByKey[key] = art
+			}
+			res.ownRemuxArts = append(res.ownRemuxArts, art)
+		case domain.ArtifactRemuxExtra:
+			if overwrite {
+				res.ownExtraByKey[key] = art
+			} else if _, exists := res.ownExtraByKey[key]; !exists {
+				res.ownExtraByKey[key] = art
+			}
+			res.ownRemuxArts = append(res.ownRemuxArts, art)
+		}
+	}
 }
 
 func (s *Service) checkEpisodeTargetConflicts(
@@ -888,6 +977,7 @@ func newRemuxJob(
 		fontFiles:        append([]string(nil), plan.FontFiles...),
 		extras:           append([]remuxAssetPlan(nil), built.extras...),
 		supersededScopes: append([]domain.HistoryScope(nil), built.supersededScopes...),
+		replaceHistory:   plan.ReplaceHistory,
 	}
 	if built.poster != nil {
 		if built.poster.SkipCopy {
@@ -1138,6 +1228,7 @@ func (s *Service) stageRemuxCompletion(
 		Tag:              job.remuxTag,
 		Fact:             fact,
 		SupersededScopes: append([]domain.HistoryScope(nil), job.supersededScopes...),
+		ReplaceHistory:   job.replaceHistory,
 	}
 
 	statusCtx, statusCancel := context.WithTimeout(context.WithoutCancel(ctx), statusUpdateTimeout)

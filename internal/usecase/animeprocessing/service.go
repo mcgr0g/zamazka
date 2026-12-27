@@ -117,6 +117,53 @@ func (s *Service) lockMutation(ctx context.Context, hash string) (func(), error)
 	return s.guard.Lock(ctx, hash)
 }
 
+func (s *Service) lockMutationPair(ctx context.Context, hashA, hashB string) (func(), error) {
+	if s.guard == nil {
+		return func() {}, nil
+	}
+	a := strings.TrimSpace(hashA)
+	b := strings.TrimSpace(hashB)
+	if b == "" || strings.EqualFold(a, b) {
+		return s.guard.Lock(ctx, a)
+	}
+	if a == "" {
+		return s.guard.Lock(ctx, b)
+	}
+	if b < a {
+		a, b = b, a
+	}
+	releaseA, err := s.guard.Lock(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	releaseB, err := s.guard.Lock(ctx, b)
+	if err != nil {
+		releaseA()
+		return nil, err
+	}
+	return func() {
+		releaseB()
+		releaseA()
+	}, nil
+}
+
+func resolveAnimeReplaceTarget(req *domain.AnimeProcessRequest) *domain.HistoryReplaceTarget {
+	if req == nil {
+		return nil
+	}
+	if req.ReplaceHistory != nil {
+		return req.ReplaceHistory
+	}
+	return req.Plan.ReplaceHistory
+}
+
+func replaceOldHash(target *domain.HistoryReplaceTarget) string {
+	if target == nil {
+		return ""
+	}
+	return strings.TrimSpace(target.OldHash)
+}
+
 // RecoverRemuxFinalizations пытается завершить только подготовленные стадии переупаковки
 // без запуска и проверки наличия mkvmerge.
 func (s *Service) RecoverRemuxFinalizations(ctx context.Context) (int, error) {
@@ -152,7 +199,7 @@ func (s *Service) RecoverRemuxFinalizations(ctx context.Context) (int, error) {
 }
 
 func (s *Service) recoverStageWithLock(ctx context.Context, stage *domain.RemuxCompletion) (bool, error) {
-	release, lockErr := s.lockMutation(ctx, stage.TorrentHash)
+	release, lockErr := s.lockMutationPair(ctx, stage.TorrentHash, replaceOldHash(stage.ReplaceHistory))
 	if lockErr != nil {
 		return false, lockErr
 	}
@@ -256,20 +303,26 @@ func (s *Service) RetryAnimeRemuxWithVerifier(
 	}
 	transferred := false
 	defer func() {
-		if !transferred {
+		if !transferred && release != nil {
 			release()
 		}
 	}()
 
-	if stagedRes, handled, stageErr := s.handleStagedRetryLocked(ctx, trimmedHash, verifyPlan); handled || stageErr != nil {
+	stagedRes, handled, upgraded, newRelease, stageErr := s.checkStagedRetryWithUpgrade(ctx, trimmedHash, verifyPlan, release)
+	release = newRelease
+	if handled || stageErr != nil {
 		return stagedRes, stageErr
 	}
 	if s.isActive(trimmedHash) {
 		return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
 	}
-	plan, err := s.loadAndVerifyRetryPlanLocked(ctx, trimmedHash, verifyPlan)
+	resUpgrade, plan, planRelease, err := s.loadRetryPlanWithUpgrade(ctx, trimmedHash, upgraded, verifyPlan, release)
+	release = planRelease
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
+	}
+	if resUpgrade != nil {
+		return *resUpgrade, nil
 	}
 
 	dl, err := s.loadDownloadForRemux(ctx, trimmedHash)
@@ -282,6 +335,85 @@ func (s *Service) RetryAnimeRemuxWithVerifier(
 		transferred = true
 	}
 	return res, err
+}
+
+func (s *Service) loadRetryPlanWithUpgrade(
+	ctx context.Context,
+	hash string,
+	upgraded bool,
+	verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+	release func(),
+) (stagedRes *domain.AnimeProcessResult, plan domain.AnimeEnrichmentPlan, curRelease func(), err error) {
+	curRelease = release
+	plan, err = s.loadAndVerifyRetryPlanLocked(ctx, hash, verifyPlan)
+	if err != nil {
+		return nil, domain.AnimeEnrichmentPlan{}, curRelease, err
+	}
+	if !upgraded && s.guard != nil && replaceOldHash(plan.ReplaceHistory) != "" {
+		curRelease()
+		return s.upgradeRetryPlanWithPairLock(ctx, hash, replaceOldHash(plan.ReplaceHistory), verifyPlan)
+	}
+	return nil, plan, curRelease, nil
+}
+
+func (s *Service) upgradeRetryPlanWithPairLock(
+	ctx context.Context,
+	hash, oldHash string,
+	verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+) (stagedRes *domain.AnimeProcessResult, plan domain.AnimeEnrichmentPlan, release func(), err error) {
+	release, err = s.lockMutationPair(ctx, hash, oldHash)
+	if err != nil {
+		return nil, domain.AnimeEnrichmentPlan{}, nil, err
+	}
+	res, handled, stErr := s.handleStagedRetryLocked(ctx, hash, verifyPlan)
+	if stErr != nil {
+		return nil, domain.AnimeEnrichmentPlan{}, release, stErr
+	}
+	if handled {
+		return &res, domain.AnimeEnrichmentPlan{}, release, nil
+	}
+	if s.isActive(hash) {
+		return nil, domain.AnimeEnrichmentPlan{}, release, domain.ErrAnimeProcAlreadyActive
+	}
+	plan, err = s.loadAndVerifyRetryPlanLocked(ctx, hash, verifyPlan)
+	if err != nil {
+		return nil, domain.AnimeEnrichmentPlan{}, release, err
+	}
+	return nil, plan, release, nil
+}
+
+func (s *Service) checkStagedRetryWithUpgrade(
+	ctx context.Context,
+	hash string,
+	verifyPlan func(ctx context.Context, anime *domain.Anime) error,
+	release func(),
+) (res domain.AnimeProcessResult, handled, upgraded bool, curRelease func(), err error) {
+	curRelease = release
+	staged, loadErr := s.history.GetRemuxFinalization(ctx, hash)
+	if loadErr != nil {
+		return domain.AnimeProcessResult{}, false, false, curRelease, fmt.Errorf("load remux finalization: %w", loadErr)
+	}
+	if staged == nil {
+		return domain.AnimeProcessResult{}, false, false, curRelease, nil
+	}
+	if s.guard != nil && replaceOldHash(staged.ReplaceHistory) != "" {
+		curRelease()
+		var lockErr error
+		curRelease, lockErr = s.lockMutationPair(ctx, hash, replaceOldHash(staged.ReplaceHistory))
+		if lockErr != nil {
+			return domain.AnimeProcessResult{}, false, true, nil, lockErr
+		}
+		stRes, stHandled, stErr := s.handleStagedRetryLocked(ctx, hash, verifyPlan)
+		return stRes, stHandled, true, curRelease, stErr
+	}
+	retryRes, retryErr := s.retryStagedRemux(ctx, hash, staged)
+	if retryErr != nil {
+		return domain.AnimeProcessResult{}, false, false, curRelease, retryErr
+	}
+	if retryRes.State != domain.AnimeProcessStateRemuxStageReset || verifyPlan == nil {
+		return retryRes, true, false, curRelease, nil
+	}
+	return domain.AnimeProcessResult{}, false, false, curRelease, nil
 }
 
 func (s *Service) handleStagedRetryLocked(
@@ -571,6 +703,10 @@ func (s *Service) ProcessAnimeWithVerifier(
 		return domain.AnimeProcessResult{}, domain.ErrAnimeProcQBittorrentUnavailable
 	}
 
+	replaceTarget := resolveAnimeReplaceTarget(&req)
+	req.ReplaceHistory = replaceTarget
+	req.Plan.ReplaceHistory = replaceTarget
+
 	hash := strings.TrimSpace(req.Plan.TorrentHash)
 	if req.DryRun {
 		return s.dispatchAnimeProcess(ctx, hash, strategy, &req, nil)
@@ -579,7 +715,7 @@ func (s *Service) ProcessAnimeWithVerifier(
 	if s.isActive(hash) {
 		return domain.AnimeProcessResult{}, domain.ErrAnimeProcAlreadyActive
 	}
-	release, lockErr := s.lockMutation(ctx, hash)
+	release, lockErr := s.lockMutationPair(ctx, hash, replaceOldHash(replaceTarget))
 	if lockErr != nil {
 		return domain.AnimeProcessResult{}, lockErr
 	}
