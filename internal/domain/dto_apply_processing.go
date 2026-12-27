@@ -2,21 +2,24 @@ package domain
 
 // MovieApplyRequest содержит подтверждённый план переименования фильма и признак пробного запуска.
 type MovieApplyRequest struct {
-	Plan   MovieRenamePlan
-	DryRun bool
+	Plan           MovieRenamePlan
+	DryRun         bool
+	ReplaceHistory *HistoryReplaceTarget `json:"replace_history,omitempty"`
 }
 
 // SeriesApplyRequest содержит подтверждённый план переименования сериала и признак пробного запуска.
 type SeriesApplyRequest struct {
-	Plan   SeriesRenamePlan
-	DryRun bool
+	Plan           SeriesRenamePlan
+	DryRun         bool
+	ReplaceHistory *HistoryReplaceTarget `json:"replace_history,omitempty"`
 }
 
 // AnimeApplyRequest содержит подтверждённый план обогащения аниме, стратегию и признак пробного запуска.
 type AnimeApplyRequest struct {
-	Plan     AnimeEnrichmentPlan
-	Strategy AnimeStrategy
-	DryRun   bool
+	Plan           AnimeEnrichmentPlan
+	Strategy       AnimeStrategy
+	DryRun         bool
+	ReplaceHistory *HistoryReplaceTarget `json:"replace_history,omitempty"`
 }
 
 // ApplyState описывает итоговое состояние синхронного применения плана обогащения.

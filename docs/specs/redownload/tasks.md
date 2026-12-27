@@ -1,7 +1,7 @@
 # Implementation Plan
 
 - [ ] 1. Доменные контракты перезагрузки, сопоставление и оценка переиспользования `remux`
-- [ ] 1.1 Определить доменные контракты перезагрузки, `ReplaceHistory`, предикат готовности и логику сопоставления файлов
+- [x] 1.1 Определить доменные контракты перезагрузки, `ReplaceHistory`, предикат готовности и логику сопоставления файлов
   - Создать `internal/domain/redownload.go` с типами перезагрузки (`HistoryReplaceTarget`, `RedownloadChangeKind`, `RedownloadMatchStatus`, `RedownloadBlockReason` включая `BlockRemuxTargetOverlap`, `RedownloadFileDiff`, `TargetRedownloadItem`, `RedownloadSectionResult`), предикатом `IsDownloadCompleteForRedownload` (белый список завершённых состояний qBittorrent 5 при `Progress >= 1.0`) и sentinel-ошибками `ErrRedownload*`, передавая многопольные входные структуры по указателю `*T`.
   - Добавить опциональное поле `ReplaceHistory *HistoryReplaceTarget` (`json:"replace_history,omitempty"`) в `internal/domain/dto_movie_analysis.go`, `dto_series_analysis.go`, `dto_anime_analysis.go`, `dto_apply_processing.go`, `dto_anime_processing.go` и `processing_history.go`.
   - Реализовать `internal/domain/redownload_match.go` (`EvaluateRedownloadMatch`): нормализация путей с отсечением меняющейся корневой папки, классификация трёх видов изменений (`size_changed`, `files_added`, `files_renamed`) и `identical_files`, отклонение совпадения только по общему каталогу категории или имени папки и обработка неоднозначности (`BlockAmbiguousMatch`).

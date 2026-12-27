@@ -65,6 +65,7 @@ type MovieRenamePlan struct {
 	Snapshot       InputSnapshot
 	Changes        []MovieRenameChange
 	SkippedFiles   []string
+	ReplaceHistory *HistoryReplaceTarget `json:"replace_history,omitempty"`
 }
 
 // MovieAnalysisResult представляет полный результат анализа загрузки фильма для UI.

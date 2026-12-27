@@ -154,6 +154,7 @@ type AnimeEnrichmentPlan struct {
 	Episodes                  []AnimeEpisodePlan
 	SkippedFiles              []string
 	Snapshot                  InputSnapshot
+	ReplaceHistory            *HistoryReplaceTarget `json:"replace_history,omitempty"`
 }
 
 // EffectiveStrategy возвращает явно выбранную пользователем стратегию либо стратегию по умолчанию плана.

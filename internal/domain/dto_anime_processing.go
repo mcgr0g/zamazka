@@ -22,9 +22,10 @@ type AnimePlannedFileOp struct {
 
 // AnimeProcessRequest содержит подтверждённый план обогащения и параметры запуска обработки аниме.
 type AnimeProcessRequest struct {
-	Plan     AnimeEnrichmentPlan
-	Strategy AnimeStrategy
-	DryRun   bool
+	Plan           AnimeEnrichmentPlan
+	Strategy       AnimeStrategy
+	DryRun         bool
+	ReplaceHistory *HistoryReplaceTarget `json:"replace_history,omitempty"`
 }
 
 // AnimeProcessResult описывает результат пробного запуска, постановки в фон или завершения обработки аниме.

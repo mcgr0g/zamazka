@@ -87,6 +87,7 @@ type SeriesRenamePlan struct {
 	Snapshot        InputSnapshot
 	Changes         []SeriesRenameChange
 	SkippedFiles    []string
+	ReplaceHistory  *HistoryReplaceTarget `json:"replace_history,omitempty"`
 }
 
 // SeriesAnalysisResult представляет полный результат анализа загрузки сериала для UI.
