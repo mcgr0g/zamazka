@@ -1,6 +1,6 @@
 # Implementation Plan
 
-- [ ] 1. Доменные контракты перезагрузки, сопоставление и оценка переиспользования `remux`
+- [x] 1. Доменные контракты перезагрузки, сопоставление и оценка переиспользования `remux`
 - [x] 1.1 Определить доменные контракты перезагрузки, `ReplaceHistory`, предикат готовности и логику сопоставления файлов
   - Создать `internal/domain/redownload.go` с типами перезагрузки (`HistoryReplaceTarget`, `RedownloadChangeKind`, `RedownloadMatchStatus`, `RedownloadBlockReason` включая `BlockRemuxTargetOverlap`, `RedownloadFileDiff`, `TargetRedownloadItem`, `RedownloadSectionResult`), предикатом `IsDownloadCompleteForRedownload` (белый список завершённых состояний qBittorrent 5 при `Progress >= 1.0`) и sentinel-ошибками `ErrRedownload*`, передавая многопольные входные структуры по указателю `*T`.
   - Добавить опциональное поле `ReplaceHistory *HistoryReplaceTarget` (`json:"replace_history,omitempty"`) в `internal/domain/dto_movie_analysis.go`, `dto_series_analysis.go`, `dto_anime_analysis.go`, `dto_apply_processing.go`, `dto_anime_processing.go` и `processing_history.go`.
@@ -8,7 +8,7 @@
   - Подтвердить unit-тестами `internal/domain/redownload_match_test.go` и прохождением `mise run task-check ./internal/domain`.
   - _Boundary: Domain (internal/domain)_
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.6, 2.1, 4.4, 5.5_
-- [ ] 1.2 Реализовать чистую оценку переиспользования эпизодов `remux` с проверкой размеров исходных файлов
+- [x] 1.2 Реализовать чистую оценку переиспользования эпизодов `remux` с проверкой размеров исходных файлов
   - Создать `internal/domain/redownload_remux.go` (`EvaluateRemuxRedownloadReuse`): сопоставление композиции эпизода по внутренним путям (с отсечением меняющейся корневой папки), сверка порядка/языка/группы дорожек, шрифтов, точных размеров исходных видео/дорожек/шрифтов (по старому и новому `InputSnapshot`) и расчётного целевого пути в актуальной целевой категории.
   - Покрыть unit-тестами `internal/domain/redownload_remux_test.go` (пропуск неизменившегося эпизода, обязательная пересборка при смене размера исходного файла того же имени, смена порядка дорожек/шрифтов, смена целевого пути) и подтвердить `mise run task-check ./internal/domain`.
   - _Boundary: Domain (internal/domain)_
