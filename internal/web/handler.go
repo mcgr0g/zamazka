@@ -159,6 +159,7 @@ type pageTemplates struct {
 	welcome            *template.Template
 	downloads          *template.Template
 	downloadDelete     *template.Template
+	redownload         *template.Template
 	handoffUnavailable *template.Template
 	movieAnalysis      *template.Template
 	seriesAnalysis     *template.Template
@@ -222,6 +223,7 @@ func loadPageTemplates() (*pageTemplates, error) {
 		{"welcome.html", welcomeTemplateSource, &pages.welcome},
 		{"downloads.html", downloadsTemplateSource, &pages.downloads},
 		{"download_delete.html", downloadDeleteTemplateSource, &pages.downloadDelete},
+		{"redownload.html", redownloadTemplateSource, &pages.redownload},
 		{"handoff_unavailable.html", handoffUnavailableTemplateSource, &pages.handoffUnavailable},
 		{"movie_analysis.html", movieAnalysisTemplateSource, &pages.movieAnalysis},
 		{"series_analysis.html", seriesAnalysisTemplateSource, &pages.seriesAnalysis},
@@ -311,6 +313,7 @@ type scenarioRoute struct {
 
 func (h *appHandler) scenarioRoutes() []scenarioRoute {
 	downloadsEnabled := h.downloads != nil
+	redownloadEnabled := h.redownload != nil
 	retryEnabled := h.downloads != nil || h.hasAnimeRetryService() || h.animeRetryHandler != nil
 	analysisEnabled := h.hasAnalysisRoutes()
 	historyEnabled := h.history != nil
@@ -323,6 +326,10 @@ func (h *appHandler) scenarioRoutes() []scenarioRoute {
 		{http.MethodGet, "/downloads/delete", downloadsEnabled, false, h.handleDownloadDeleteForm},
 		{http.MethodHead, "/downloads/delete", downloadsEnabled, false, h.handleDownloadDeleteForm},
 		{http.MethodPost, "/downloads/delete", downloadsEnabled, true, h.handleDownloadDeleteSubmit},
+
+		{http.MethodGet, "/redownload", redownloadEnabled, false, h.handleRedownloadGet},
+		{http.MethodHead, "/redownload", redownloadEnabled, false, h.handleRedownloadGet},
+		{http.MethodPost, "/redownload/apply", redownloadEnabled, true, h.handleRedownloadApplyPost},
 
 		{http.MethodGet, "/anime/retry", retryEnabled, false, h.handleAnimeRetryHandoff},
 		{http.MethodHead, "/anime/retry", retryEnabled, false, h.handleAnimeRetryHandoff},

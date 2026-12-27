@@ -72,7 +72,7 @@
   - _Depends: 1.1, 2.2, 2.4, 3.3_
   - _Requirements: 1.1, 1.2, 1.5, 3.4, 4.2, 4.3, 5.1, 5.3_
 
-- [ ] 4. Серверный Web UI: «Обзор», «Загрузки» и экран 10 «Перезагрузка»
+- [x] 4. Серверный Web UI: «Обзор», «Загрузки» и экран 10 «Перезагрузка»
 - [x] 4.1 Отобразить интервал проверки по расписанию на экране «Обзор» при `strategy = "auto"`
   - Добавить `RedownloadScanMin int` в `internal/usecase/environment/info.go` и пробросить его в `cmd/zamazka/welcome_info.go` (с тестами `welcome_info_test.go`).
   - Обновить `internal/web/welcome.go` и `internal/web/templates/welcome.html`: показывать строку «Проверка по расписанию: каждые N мин» в блоке «Дополнительные настройки» только при `strategy == auto`.
@@ -87,7 +87,7 @@
   - _Boundary: Web UI Downloads (internal/web/handler.go, downloads*, templates/downloads.html)_
   - _Depends: 2.4, 3.3, 4.1_
   - _Requirements: 1.1, 3.3, 5.2, 5.3, 5.6_
-- [ ] 4.3 Реализовать вложенный экран 10 «Перезагрузка», `POST /redownload/apply`, связку `DryRun → Применить` и паритет `OverviewOnly`
+- [x] 4.3 Реализовать вложенный экран 10 «Перезагрузка», `POST /redownload/apply`, связку `DryRun → Применить` и паритет `OverviewOnly`
   - Зарегистрировать `GET /redownload` и `POST /redownload/apply` (`useCSRF: true`) в `scenarioRoutes()` (`internal/web/handler.go`).
   - Создать `internal/web/redownload.go` и `internal/web/templates/redownload.html` (без нижнего меню, с кнопкой «‹ Загрузки», машинным diff файлов, компактным планом обогащения и тремя равноправными блоками выбора либо состоянием предохранителя/ошибки, строго по согласованному мокапу `docs/design/mockups/redownload.html`).
   - Обновить `internal/web/apply_processing.go` и `anime_processing.go`, чтобы `DryRun` из перезагрузки передавал `ApplyActionURL = {prefix}/redownload/apply` и скрытые поля `replace_history` (для `apply_result.html`: `type`, `hash`, `old_id`, `old_hash`, `expected_revision`; для `anime_result.html`, где `type`/`hash`/`strategy` уже присутствуют в форме: `old_id`, `old_hash`, `expected_revision`, `plan_json` без дублирования).

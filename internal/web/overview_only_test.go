@@ -14,6 +14,7 @@ import (
 	"zamazka/internal/domain"
 	"zamazka/internal/usecase/downloads"
 	"zamazka/internal/usecase/environment"
+	"zamazka/internal/usecase/redownload"
 )
 
 type panicOnCallServices struct {
@@ -218,11 +219,38 @@ func (p *panicOrphansService) Execute(context.Context, domain.OrphanCleanupComma
 	return domain.OrphanCleanupOutcome{}, nil
 }
 
+type panicRedownloadService struct {
+	t *testing.T
+}
+
+func (p *panicRedownloadService) EvaluateSection(
+	context.Context,
+	domain.DownloadCategory,
+	[]redownload.TorrentDownload,
+) (domain.RedownloadSectionResult, error) {
+	p.t.Helper()
+	p.t.Fatal("redownload.EvaluateSection must not be called in overview-only mode")
+	return domain.RedownloadSectionResult{}, nil
+}
+
+func (p *panicRedownloadService) Inspect(context.Context, domain.DownloadCategory, string) (*domain.RedownloadEvaluation, error) {
+	p.t.Helper()
+	p.t.Fatal("redownload.Inspect must not be called in overview-only mode")
+	return nil, nil
+}
+
+func (p *panicRedownloadService) Apply(context.Context, *domain.RedownloadApplyRequest) (*domain.RedownloadApplyOutcome, error) {
+	p.t.Helper()
+	p.t.Fatal("redownload.Apply must not be called in overview-only mode")
+	return nil, nil
+}
+
 func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutCallingServices(t *testing.T) {
 	guard := &panicOnCallServices{t: t}
 	histGuard := &panicHistoryService{t: t}
 	postGuard := &panicPostActionsService{t: t}
 	orphansGuard := &panicOrphansService{t: t}
+	redownloadGuard := &panicRedownloadService{t: t}
 	lookupGuard := &overviewOnlyExternalLookupService{t: t}
 
 	cases := []struct {
@@ -256,6 +284,7 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 				OverviewOnly:    tc.overviewOnly,
 				ExternalLookup:  lookupGuard,
 				Downloads:       guard,
+				Redownload:      redownloadGuard,
 				MovieAnalysis:   guard,
 				SeriesAnalysis:  guard,
 				AnimeAnalysis:   guard,
@@ -313,6 +342,9 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 				{http.MethodHead, prefix + "/downloads?type=anime"},
 				{http.MethodGet, prefix + "/downloads/delete?type=kino&hash=h1"},
 				{http.MethodPost, prefix + "/downloads/delete"},
+				{http.MethodGet, prefix + "/redownload?type=serial&hash=h1"},
+				{http.MethodHead, prefix + "/redownload?type=serial&hash=h1"},
+				{http.MethodPost, prefix + "/redownload/apply"},
 				{http.MethodGet, prefix + "/anime/retry?hash=h1"},
 				{http.MethodPost, prefix + "/anime/retry"},
 				{http.MethodGet, prefix + "/analysis?type=serial&hash=h1"},
@@ -396,6 +428,7 @@ func TestOverviewOnlyRouteParity(t *testing.T) {
 	histGuard := &panicHistoryService{t: t}
 	postGuard := &panicPostActionsService{t: t}
 	orphansGuard := &panicOrphansService{t: t}
+	redownloadGuard := &panicRedownloadService{t: t}
 	lookupGuard := &overviewOnlyExternalLookupService{t: t}
 	info := sampleWelcomeInfo()
 
@@ -403,6 +436,7 @@ func TestOverviewOnlyRouteParity(t *testing.T) {
 		Overview:          info,
 		ExternalLookup:    lookupGuard,
 		Downloads:         guard,
+		Redownload:        redownloadGuard,
 		MovieAnalysis:     guard,
 		SeriesAnalysis:    guard,
 		AnimeAnalysis:     guard,

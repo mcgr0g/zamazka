@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Перезагрузка — zamazka</title>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <style>
+    .nested-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+    .break-name { overflow-wrap: anywhere; }
+    .rd-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+    .rd-meta-box {
+      border: 1px solid var(--bulma-border-weak, #dbdbdb);
+      border-radius: 6px;
+      padding: 0.5rem 0.65rem;
+    }
+    .rd-opt-card {
+      border: 1px solid var(--bulma-border-weak, #dbdbdb);
+      border-radius: 6px;
+      padding: 0.85rem;
+    }
+    .rd-opt-card + .rd-opt-card { margin-top: 0.75rem; }
+  </style>
+</head>
+<body>
+  <main class="section">
+    <div class="container is-max-tablet">
+      <header class="nested-header">
+        <a class="button is-light is-small" href="{{.BackURL}}">‹ Загрузки</a>
+        <h1 class="title is-4 mb-0">Перезагрузка</h1>
+      </header>
+
+      {{- if .IsError}}
+      <section class="notification {{.BannerClass}} mb-4" data-state="error" role="{{.BannerRole}}">
+        <div class="is-flex is-justify-content-space-between is-align-items-flex-start is-flex-wrap-wrap" style="gap: 0.5rem;">
+          <p class="has-text-weight-semibold">{{.BannerHeading}}</p>
+          <span class="tag is-light">{{.BannerBadge}}</span>
+        </div>
+        <p class="is-size-7 mt-2 break-name">{{.BannerDetail}}</p>
+      </section>
+      <section class="box mb-4">
+        <div class="buttons">
+          {{- if and .ShowRetry .RetryURL}}
+          <a class="button is-light" href="{{.RetryURL}}">Повторить</a>
+          {{- end}}
+          {{- if and .ShowAnalysis .AnalysisURL}}
+          <a class="button is-light" href="{{.AnalysisURL}}">Открыть анализ</a>
+          {{- end}}
+          <a class="button is-light" href="{{.DownloadsURL}}">К загрузкам</a>
+        </div>
+      </section>
+
+      {{- else if .IsNotReady}}
+      <section class="notification {{.BannerClass}} mb-4" data-state="not_ready" role="{{.BannerRole}}">
+        <div class="is-flex is-justify-content-space-between is-align-items-flex-start is-flex-wrap-wrap" style="gap: 0.5rem;">
+          <p class="has-text-weight-semibold">{{.BannerHeading}}</p>
+          <span class="tag is-warning is-light">{{.BannerBadge}}</span>
+        </div>
+        <p class="is-size-7 mt-2 break-name">{{.BannerDetail}}</p>
+      </section>
+      <section class="box mb-4">
+        <div class="rd-opt-card">
+          <p class="has-text-weight-semibold is-size-6 mb-2">Вернуться к загрузкам</p>
+          <a class="button is-light is-fullwidth" href="{{.DownloadsURL}}">Назад к списку</a>
+        </div>
+      </section>
+
+      {{- else if .IsBlocked}}
+      <section class="notification {{.BannerClass}} mb-4" data-state="blocked" role="{{.BannerRole}}">
+        <div class="is-flex is-justify-content-space-between is-align-items-flex-start is-flex-wrap-wrap" style="gap: 0.5rem;">
+          <p class="has-text-weight-semibold">{{.BannerHeading}}</p>
+          <span class="tag is-light">{{.BannerBadge}}</span>
+        </div>
+        <p class="is-size-7 mt-2 break-name">{{.BannerDetail}}</p>
+        {{- if .BannerAdvice}}
+        <p class="is-size-7 mt-2 break-name"><strong>Что можно сделать:</strong> {{.BannerAdvice}}</p>
+        {{- end}}
+        {{- if .AmbiguousTitles}}
+        <ul class="is-size-7 mt-2">
+          {{- range .AmbiguousTitles}}
+          <li class="break-name">• {{.}}</li>
+          {{- end}}
+        </ul>
+        {{- end}}
+      </section>
+
+      {{- if .DiffLines}}
+      <section class="box mb-4">
+        <h2 class="title is-6 is-uppercase has-text-grey mb-2">Что изменилось</h2>
+        <ul class="is-size-7">
+          {{- range .DiffLines}}
+          <li class="break-name">• {{.}}</li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      <section class="box mb-4">
+        <h2 class="title is-6 is-uppercase has-text-grey mb-3">Доступные действия</h2>
+        {{- if and .ShowAnalysis .AnalysisURL}}
+        <div class="rd-opt-card">
+          <p class="has-text-weight-semibold is-size-6 mb-1">Разобрать как новую</p>
+          <p class="is-size-7 has-text-grey mb-2">Открыть обычный анализ загрузки без переноса исправлений из прежней записи.</p>
+          <a class="button is-light is-fullwidth" href="{{.AnalysisURL}}">Открыть анализ</a>
+        </div>
+        {{- end}}
+        <div class="rd-opt-card">
+          <p class="has-text-weight-semibold is-size-6 mb-1">Ничего не делать</p>
+          <p class="is-size-7 has-text-grey mb-2">Оставить загрузку в списке; прежний торрент и история не затрагиваются.</p>
+          <a class="button is-light is-fullwidth" href="{{.DownloadsURL}}">Отказаться</a>
+        </div>
+      </section>
+
+      {{- else if .IsReady}}
+      <section class="notification {{.BannerClass}} mb-4" data-state="ready" role="{{.BannerRole}}">
+        <div class="is-flex is-justify-content-space-between is-align-items-flex-start is-flex-wrap-wrap" style="gap: 0.5rem;">
+          <p class="has-text-weight-semibold break-name">{{.BannerHeading}}</p>
+          <span class="tag is-warning is-light">{{.BannerBadge}}</span>
+        </div>
+        <p class="is-size-7 mt-2 break-name">{{.BannerDetail}}</p>
+      </section>
+
+      {{- if .Warnings}}
+      <section class="notification is-warning is-light mb-4" role="status">
+        <ul class="is-size-7">
+          {{- range .Warnings}}
+          <li class="break-name">• {{.}}</li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      {{- if .DiffLines}}
+      <section class="box mb-4">
+        <h2 class="title is-6 is-uppercase has-text-grey mb-2">Что изменилось</h2>
+        <ul class="is-size-7">
+          {{- range .DiffLines}}
+          <li class="break-name">• {{.}}</li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+
+      <section class="box mb-4">
+        <h2 class="title is-6 is-uppercase has-text-grey mb-3">План обогащения</h2>
+        {{- if .PlanMeta}}
+        <div class="rd-meta-grid mb-3">
+          {{- range .PlanMeta}}
+          <div class="rd-meta-box">
+            <p class="is-size-7 has-text-grey">{{.Label}}</p>
+            {{- if .Mono}}
+            <p class="is-size-7 has-text-weight-semibold break-name"><code>{{.Value}}</code></p>
+            {{- else}}
+            <p class="is-size-7 has-text-weight-semibold break-name">{{.Value}}</p>
+            {{- end}}
+          </div>
+          {{- end}}
+        </div>
+        {{- end}}
+        {{- if .PlanPreviewNote}}
+        <p class="is-size-7 has-text-grey mb-2 break-name">{{.PlanPreviewNote}}</p>
+        {{- end}}
+        {{- if .PlanPreview}}
+        <div class="notification is-light py-2 px-3 mb-2">
+          {{- range .PlanPreview}}
+          <p class="is-size-7 break-name"><code>{{.}}</code></p>
+          {{- end}}
+        </div>
+        {{- end}}
+        {{- if or .VoiceOrder .SubtitleOrder}}
+        <div class="notification is-light py-2 px-3 mb-0">
+          {{- if .VoiceOrder}}
+          <p class="is-size-7 has-text-grey">Порядок групп озвучки:</p>
+          <p class="is-size-7 break-name mb-1">{{.VoiceOrder}}</p>
+          {{- end}}
+          {{- if .SubtitleOrder}}
+          <p class="is-size-7 has-text-grey">Порядок групп субтитров:</p>
+          <p class="is-size-7 break-name">{{.SubtitleOrder}}</p>
+          {{- end}}
+        </div>
+        {{- end}}
+      </section>
+
+      <section class="box mb-4">
+        <h2 class="title is-6 is-uppercase has-text-grey mb-3">Что сделать</h2>
+        <div class="rd-opt-card">
+          <p class="has-text-weight-semibold is-size-6 mb-1">Применить прежние исправления</p>
+          <p class="is-size-7 has-text-grey mb-2">{{.ApplyHint}}</p>
+          <form method="post" action="{{.ApplyURL}}">
+            <input type="hidden" name="type" value="{{.ContentType}}">
+            <input type="hidden" name="hash" value="{{.TorrentHash}}">
+            <input type="hidden" name="old_id" value="{{.OldID}}">
+            <input type="hidden" name="old_hash" value="{{.OldHash}}">
+            <input type="hidden" name="expected_revision" value="{{.ExpectedRevision}}">
+            <div class="buttons">
+              <button type="submit" name="dry_run" value="1" class="button is-light">Пробный запуск (DryRun)</button>
+              <button type="submit" name="dry_run" value="0" class="button is-light">Применить</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="rd-opt-card">
+          <p class="has-text-weight-semibold is-size-6 mb-1">Разобрать как новую</p>
+          <p class="is-size-7 has-text-grey mb-2">Открыть обычный анализ с нуля, без переноса настроек из истории.</p>
+          <a class="button is-light is-fullwidth" href="{{.AnalysisURL}}">Открыть анализ</a>
+        </div>
+
+        <div class="rd-opt-card">
+          <p class="has-text-weight-semibold is-size-6 mb-1">Ничего не делать</p>
+          <p class="is-size-7 has-text-grey mb-2">Оставить загрузку в списке без изменений в qBittorrent, на диске и в истории.</p>
+          <a class="button is-light is-fullwidth" href="{{.DownloadsURL}}">Отказаться</a>
+        </div>
+      </section>
+      {{- end}}
+    </div>
+  </main>
+</body>
+</html>

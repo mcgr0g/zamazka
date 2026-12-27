@@ -153,11 +153,28 @@ func (h *appHandler) renderApplyResult(
 	res *domain.ApplyResult,
 	hiddenFields []resultHiddenField,
 ) {
+	backURL := h.downloadsListURL(contentType)
+	if analysisURL := h.contentAnalysisURL(contentType, res.TorrentHash); analysisURL != "" {
+		backURL = analysisURL
+	}
+	h.renderApplyResultWithAction(w, r, contentType, res, hiddenFields, h.prefix+"/analysis/apply", backURL)
+}
+
+func (h *appHandler) renderApplyResultWithAction(
+	w http.ResponseWriter,
+	r *http.Request,
+	contentType domain.DownloadCategory,
+	res *domain.ApplyResult,
+	hiddenFields []resultHiddenField,
+	actionURL, backURL string,
+) {
 	downloadsURL := h.downloadsListURL(contentType)
 	analysisURL := h.contentAnalysisURL(contentType, res.TorrentHash)
-	backURL := downloadsURL
-	if analysisURL != "" {
-		backURL = analysisURL
+	if strings.TrimSpace(backURL) == "" {
+		backURL = downloadsURL
+	}
+	if strings.TrimSpace(actionURL) == "" {
+		actionURL = h.prefix + "/analysis/apply"
 	}
 
 	isDryRun := res.DryRun || res.State == domain.ApplyStateDryRun
@@ -183,7 +200,7 @@ func (h *appHandler) renderApplyResult(
 		DownloadsURL:     downloadsURL,
 		HistoryURL:       historyURL,
 		AnalysisURL:      analysisURL,
-		ApplyActionURL:   h.prefix + "/analysis/apply",
+		ApplyActionURL:   actionURL,
 		ContentTypeLabel: applyContentTypeLabel(contentType),
 		TorrentHash:      res.TorrentHash,
 		Title:            res.Title,

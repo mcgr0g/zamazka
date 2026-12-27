@@ -211,6 +211,22 @@ func (h *appHandler) renderAnimeRetryBadRequest(w http.ResponseWriter, r *http.R
 	h.renderTemplate(w, r, http.StatusBadRequest, h.pages.animeResult, data, "anime_result")
 }
 
+func (h *appHandler) buildRedownloadAnimeResultViewData(
+	res *domain.AnimeProcessResult,
+	replace *domain.HistoryReplaceTarget,
+	planJSON, backURL string,
+) animeResultViewData {
+	data := h.buildAnimeResultViewData(res, false, nil, nil)
+	data.ApplyActionURL = h.prefix + redownloadApplySuffix
+	if strings.TrimSpace(backURL) != "" {
+		data.BackURL = backURL
+	}
+	if data.IsDryRun {
+		data.HiddenFields = buildRedownloadAnimeHiddenFields(replace, planJSON)
+	}
+	return data
+}
+
 func (h *appHandler) buildAnimeResultViewData(
 	res *domain.AnimeProcessResult,
 	fromAnalysis bool,
