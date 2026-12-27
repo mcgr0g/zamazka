@@ -1,0 +1,818 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Перезагрузка — мокап Web UI</title>
+<!--
+  Автономный интерактивный HTML-мокап Web UI для спецификации redownload.
+  Визуальная система переиспользует orphan-handling.html и app-flow-series.html:
+  @layer fallback (светлая/тёмная тема), .stack (max-width: 420px), .phone, .appbar,
+  .card, .card-warn, .card-err, .card-accent, .card-info, .badge, .meta-grid,
+  .mono-block, .btn, .bottom-nav, .demo-bar.
+  Переключатели экранов, состояний и адаптивный фильтр «Все · Перезагрузки · Обычные» здесь
+  реализованы минимальным inline JS только для демонстрации; в реальном Web UI это
+  обычные серверные ссылки (?type=…&filter=redownload|regular) и HTML-формы без JS (ADR-002).
+  Слой @layer fallback задаёт тему для прямого открытия файла в браузере.
+-->
+<style>
+  @layer fallback {
+    :root {
+      color-scheme: light dark;
+      --background: #f8fafc;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --card: #ffffff;
+      --card-foreground: #0f172a;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #1e293b;
+      --border: #cbd5e1;
+      --ring: #64748b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --accent: #16a34a;
+      --accent-surface: #f0fdf4;
+      --accent-foreground: #14532d;
+      --warning: #d97706;
+      --warning-surface: #fffbeb;
+      --warning-foreground: #78350f;
+      --destructive: #dc2626;
+      --destructive-surface: #fef2f2;
+      --destructive-foreground: #7f1d1d;
+      --info: #2563eb;
+      --info-surface: #eff6ff;
+      --info-foreground: #1e3a8a;
+      --success: #16a34a;
+      --code-background: #f1f5f9;
+      --radius: 10px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0f172a;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --card: #1e293b;
+        --card-foreground: #f1f5f9;
+        --secondary: #0f172a;
+        --secondary-foreground: #e2e8f0;
+        --border: #334155;
+        --ring: #94a3b8;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --accent: #22c55e;
+        --accent-surface: #052e16;
+        --accent-foreground: #bbf7d0;
+        --warning: #f59e0b;
+        --warning-surface: #451a03;
+        --warning-foreground: #fde68a;
+        --destructive: #ef4444;
+        --destructive-surface: #450a0a;
+        --destructive-foreground: #fecaca;
+        --info: #60a5fa;
+        --info-surface: #172554;
+        --info-foreground: #bfdbfe;
+        --success: #22c55e;
+        --code-background: #0b1120;
+      }
+    }
+    body {
+      background: var(--background);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; font-family: var(--font-sans); color: var(--foreground); font-size: 14px; line-height: 1.45; }
+  .stack { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 420px; margin: 0 auto; padding: 12px; }
+
+  /* ===== верхняя переключалка экранов и состояний ===== */
+  .switcher { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 6px; background: var(--secondary); border: 1px solid var(--border); border-radius: var(--radius); }
+  .sb-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--secondary-foreground); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 6px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sb-btn.active { background: var(--card); color: var(--card-foreground); border-color: var(--border); }
+
+  .demo-bar { border: 1px dashed var(--border); border-radius: var(--radius); padding: 8px 10px; display: none; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--muted-foreground); background: var(--card); }
+  .demo-bar.on { display: flex; }
+  .demo-bar > span { width: 100%; font-weight: 600; }
+
+  /* ===== общие компоненты ===== */
+  .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card.hidden-by-filter { display: none; }
+  .card-warn { background: var(--warning-surface); color: var(--warning-foreground); border-color: var(--warning); }
+  .card-err { background: var(--destructive-surface); color: var(--destructive-foreground); border-color: var(--destructive); }
+  .card-accent { background: var(--accent-surface); color: var(--accent-foreground); border-color: var(--accent); }
+  .card-info { background: var(--info-surface); color: var(--info-foreground); border-color: var(--info); }
+
+  .row-between { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+  .torrent-title { font-weight: 700; font-size: 14px; overflow-wrap: anywhere; word-break: normal; }
+  .section-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); margin: 0; }
+
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); white-space: nowrap; }
+  .badge-ok { border-color: var(--success); color: var(--success); background: var(--accent-surface); }
+  .badge-warn { border-color: var(--warning); color: var(--warning-foreground); background: var(--warning-surface); }
+  .badge-err { border-color: var(--destructive); color: var(--destructive-foreground); background: var(--destructive-surface); }
+  .badge-info { border-color: var(--info); color: var(--info-foreground); background: var(--info-surface); }
+
+  .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .meta-box { background: var(--secondary); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 8px 10px; }
+  .meta-label { font-size: 11px; color: var(--muted-foreground); }
+  .meta-val { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+  .meta-val.mono { font-family: var(--font-mono); font-size: 12px; }
+
+  .mono-block { font-family: var(--font-mono); font-size: 12px; background: var(--code-background); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; word-break: normal; color: var(--foreground); }
+  .mono-block .hint { font-family: var(--font-sans); color: var(--muted-foreground); opacity: 1; }
+  .range-ellipsis { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 11px; padding: 2px 0; }
+
+  .kv-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 8px 10px; background: var(--secondary); border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); }
+  .kv-row .k { font-size: 12px; font-weight: 600; }
+  .kv-row .v { font-family: var(--font-mono); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+
+  /* адаптивная полоса фильтра (появляется только при наличии перезагрузок) */
+  .inline-filter { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .inline-filter.is-hidden { display: none; }
+  .inline-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  .dl-meta { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; color: var(--muted-foreground); align-items: center; }
+  .dl-meta code { font-family: var(--font-mono); font-size: 11px; background: var(--secondary); color: var(--secondary-foreground); padding: 0 4px; border-radius: 4px; }
+  .bar { height: 6px; border-radius: 999px; background: var(--secondary); border: 1px solid var(--border); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--info); }
+
+  .hint { font-size: 12px; color: var(--muted-foreground); }
+  .card-warn .hint, .card-err .hint, .card-accent .hint, .card-info .hint { color: inherit; opacity: 0.92; }
+
+  ul.plain { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  ul.plain code { font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+
+  /* ===== равноправные блоки выбора ===== */
+  .opt { border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 12px; background: var(--card); display: flex; flex-direction: column; gap: 8px; }
+  .opt b { font-size: 13px; color: var(--card-foreground); }
+
+  .btn { appearance: none; width: 100%; padding: 10px 14px; border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: center; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); }
+  .btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .btn-sm { width: auto; padding: 6px 12px; font-size: 12px; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn-row.even > .btn { flex: 1 1 0; }
+
+  .chip-btn { appearance: none; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); font: inherit; font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; cursor: pointer; }
+  .chip-btn.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+
+  /* ===== оболочка приложения на телефоне ===== */
+  .phone { border: 1px solid var(--border); border-radius: calc(var(--radius) + 8px); overflow: hidden; display: flex; flex-direction: column; background: var(--background); }
+  .scr { display: none; flex-direction: column; }
+  .scr.on { display: flex; }
+  .pn { display: none; flex-direction: column; gap: 12px; }
+  .pn.on { display: flex; }
+
+  .appbar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--card); }
+  .appbar .back { appearance: none; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); font: inherit; font-size: 13px; border-radius: calc(var(--radius) - 2px); padding: 4px 9px; cursor: pointer; white-space: nowrap; }
+  .appbar .ttl { flex: 1; min-width: 0; }
+  .appbar .ttl b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .appbar .ttl span { display: block; font-size: 11px; color: var(--muted-foreground); overflow-wrap: break-word; }
+  .scr-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* ===== фильтр типа и нижнее меню ===== */
+  .filterbar { padding: 8px 12px; border-top: 1px solid var(--border); background: var(--card); }
+  .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 4px; background: var(--secondary); border: 1px solid var(--border); border-radius: var(--radius); }
+  .tab-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--secondary-foreground); font: inherit; font-size: 12px; font-weight: 600; padding: 7px 4px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; }
+  .tab-btn.active { background: var(--card); color: var(--card-foreground); border-color: var(--border); }
+
+  .bottom-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); background: var(--card); padding: 6px; gap: 4px; }
+  .bn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 11px; font-weight: 600; padding: 8px 4px; border-radius: calc(var(--radius) - 2px); cursor: pointer; text-align: center; }
+  .bn.active { background: var(--primary); color: var(--primary-foreground); }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <div class="switcher" role="tablist" aria-label="Экраны перезагрузки">
+    <button class="sb-btn active" data-sw="scr:ov">1 Обзор</button>
+    <button class="sb-btn" data-sw="scr:dl">2 Загрузки</button>
+    <button class="sb-btn" data-sw="scr:rd">3 Перезагрузка</button>
+  </div>
+
+  <!-- Переключатели состояний размещены наверху, сразу под вкладками экранов -->
+  <div class="demo-bar on" data-g="demo" data-id="ov">
+    <span>Режим перезагрузки в настройках:</span>
+    <button class="chip-btn active" data-sw="ov:manual">manual (по умолчанию)</button>
+    <button class="chip-btn" data-sw="ov:auto">auto (по расписанию: 5 мин)</button>
+  </div>
+
+  <div class="demo-bar" data-g="demo" data-id="dl">
+    <span>Раздел «Загрузки»:</span>
+    <button class="chip-btn active" data-sw="dl:serial">Сериалы (есть перезагрузки)</button>
+    <button class="chip-btn" data-sw="dl:serial_clean">Сериалы (без перезагрузок)</button>
+    <button class="chip-btn" data-sw="dl:kino">Фильмы</button>
+    <button class="chip-btn" data-sw="dl:anime">Аниме</button>
+  </div>
+
+  <div class="demo-bar" data-g="demo" data-id="rd">
+    <span>Состояние экрана «Перезагрузка»:</span>
+    <button class="chip-btn active" data-sw="rd:serial_ok">Сериал (готово)</button>
+    <button class="chip-btn" data-sw="rd:anime_ok">Аниме remux</button>
+    <button class="chip-btn" data-sw="rd:live_old">Живая старая</button>
+    <button class="chip-btn" data-sw="rd:movie_multi">Фильм (2 видео)</button>
+    <button class="chip-btn" data-sw="rd:no_group">Нет аниме-группы</button>
+    <button class="chip-btn" data-sw="rd:low_sim">Мало сходства</button>
+    <button class="chip-btn" data-sw="rd:incomplete">Не завершена</button>
+    <button class="chip-btn" data-sw="rd:qb_err">Ошибка qBittorrent</button>
+  </div>
+
+  <div class="phone">
+
+    <!-- ================= 1. ОБЗОР ================= -->
+    <section class="scr on" data-g="scr" data-id="ov">
+      <div class="appbar">
+        <div class="ttl">
+          <b>Обзор</b>
+          <span>состояние и настройки · только чтение</span>
+        </div>
+      </div>
+
+      <div class="scr-body">
+        <div class="card card-accent">
+          <div class="row-between">
+            <span class="torrent-title">Вход в qBittorrent</span>
+            <span class="badge badge-ok">Подтверждён</span>
+          </div>
+          <div class="hint">Сведения ниже доступны только для чтения; редактирование выполняется в config.toml.</div>
+        </div>
+
+        <div class="card">
+          <p class="section-title">Дополнительные настройки</p>
+          <div class="pn on" data-g="ov-mode" data-id="manual">
+            <div class="kv-row">
+              <span class="k">Стратегия перезагрузки</span>
+              <span class="v">Ручной выбор (manual)</span>
+            </div>
+            <div class="hint">Обнаруженные перезагрузки (из категорий ожидания и целевых) отмечаются в «Загрузках» и ждут вашего решения на экране «Перезагрузка».</div>
+          </div>
+          <div class="pn" data-g="ov-mode" data-id="auto">
+            <div class="kv-row">
+              <span class="k">Стратегия перезагрузки</span>
+              <span class="v">Автоматическое применение (auto)</span>
+            </div>
+            <div class="kv-row">
+              <span class="k">Проверка по расписанию</span>
+              <span class="v">каждые 5 мин</span>
+            </div>
+            <div class="hint">Подтверждённые перезагрузки без конфликта со старой загрузкой обрабатываются по расписанию после 100% завершения скачивания (включая целевые категории).</div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="bottom-nav" aria-label="Основная навигация">
+        <button class="bn active" type="button" aria-current="page">Обзор</button>
+        <button class="bn" type="button" data-sw="scr:dl">Загрузки</button>
+        <button class="bn" type="button">История</button>
+        <button class="bn" type="button">Потеряшки</button>
+      </nav>
+    </section>
+
+    <!-- ================= 2. ЗАГРУЗКИ ================= -->
+    <section class="scr" data-g="scr" data-id="dl">
+      <div class="appbar">
+        <div class="ttl">
+          <b>Загрузки</b>
+          <span id="dl-subtitle">Сериалы · новые сверху</span>
+        </div>
+      </div>
+
+      <div class="scr-body">
+        <!--
+          Адаптивный фильтр (Вариант 3):
+          сервер рендерит эти 3 обычные ссылки (Все / Перезагрузки / Обычные) только когда
+          в текущем разделе есть хотя бы одна перезагрузка. При 0 перезагрузок
+          строка скрыта и не занимает место на экране телефона.
+          Сортировка — чистая хронология добавления в qBittorrent (added_on DESC).
+        -->
+        <div class="inline-filter" id="adaptive-filter" aria-label="Быстрый фильтр списка">
+          <div class="inline-chips">
+            <button class="chip-btn active" type="button" data-flt="all">Все</button>
+            <button class="chip-btn" type="button" data-flt="redownload">Перезагрузки</button>
+            <button class="chip-btn" type="button" data-flt="regular">Обычные</button>
+          </div>
+        </div>
+
+        <!-- Сериалы (есть перезагрузки, строгий порядок added_on DESC) -->
+        <div class="pn on" data-g="dl" data-id="serial">
+          <article class="card" data-kind="regular">
+            <span class="torrent-title">Silo.S02.2160p.WEB-DL</span>
+            <div class="dl-meta"><span>06:15</span><span>·</span><span>8 файлов</span><span>·</span><span>24,0 ГБ</span><span>·</span><span>65%</span><span>·</span><span>downloading</span></div>
+            <div class="hint">Скачивание не завершено — проверка перезагрузки отложена до 100%.</div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary">Анализировать</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+
+          <article class="card card-warn" data-kind="redownload">
+            <div class="row-between">
+              <span class="torrent-title">Severance.S02.1080p.WEB-DL</span>
+              <span class="badge badge-warn">Похоже на перезагрузку</span>
+            </div>
+            <div class="dl-meta"><span>05:40</span><span>·</span><code>из series</code><span>·</span><span>10 файлов</span><span>·</span><span>14,2 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="hint">Связано с «Severance · S02» из истории. Файлов: 8 → 10 (+2 новых), размер изменился: 1.</div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary" data-sw="scr:rd rd:serial_ok">Перезагрузка</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+
+          <article class="card" data-kind="regular">
+            <span class="torrent-title">Stranger.Things.S05.1080p</span>
+            <div class="dl-meta"><span>04:55</span><span>·</span><span>11 файлов</span><span>·</span><span>18,4 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary">Анализировать</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+
+          <article class="card card-err" data-kind="redownload">
+            <div class="row-between">
+              <span class="torrent-title">The.Bear.S03.1080p.Repack</span>
+              <span class="badge badge-err">Перезагрузка остановлена</span>
+            </div>
+            <div class="dl-meta"><span>04:20</span><span>·</span><code>из series</code><span>·</span><span>10 файлов</span><span>·</span><span>11,8 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="hint">Прежняя загрузка «The Bear · S03» всё ещё есть в qBittorrent. Перенос заблокирован.</div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary" data-sw="scr:rd rd:live_old">Перезагрузка</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+        </div>
+
+        <!-- Сериалы (без перезагрузок — строка фильтра скрыта) -->
+        <div class="pn" data-g="dl" data-id="serial_clean">
+          <article class="card" data-kind="regular">
+            <span class="torrent-title">Silo.S02.2160p.WEB-DL</span>
+            <div class="dl-meta"><span>06:15</span><span>·</span><span>8 файлов</span><span>·</span><span>24,0 ГБ</span><span>·</span><span>65%</span><span>·</span><span>downloading</span></div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary">Анализировать</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+
+          <article class="card" data-kind="regular">
+            <span class="torrent-title">Stranger.Things.S05.1080p</span>
+            <div class="dl-meta"><span>04:55</span><span>·</span><span>11 файлов</span><span>·</span><span>18,4 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary">Анализировать</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+        </div>
+
+        <!-- Фильмы (хронология added_on DESC) -->
+        <div class="pn" data-g="dl" data-id="kino">
+          <article class="card card-warn" data-kind="redownload">
+            <div class="row-between">
+              <span class="torrent-title">Dune.Part.Two.2024.2160p.Remux.mkv</span>
+              <span class="badge badge-warn">Похоже на перезагрузку</span>
+            </div>
+            <div class="dl-meta"><span>06:05</span><span>·</span><code>из movie</code><span>·</span><span>1 файл</span><span>·</span><span>52,1 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="hint">Связано с «Dune Part Two (2024)» из истории: изменился размер файла (1 видеофайл).</div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary" data-sw="scr:rd rd:serial_ok">Перезагрузка</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+
+          <article class="card" data-kind="regular">
+            <span class="torrent-title">Arrival.2016.BDRip.1080p</span>
+            <div class="dl-meta"><span>05:10</span><span>·</span><span>1 файл</span><span>·</span><span>4,6 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary">Анализировать</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+
+          <article class="card card-err" data-kind="redownload">
+            <div class="row-between">
+              <span class="torrent-title">Blade.Runner.2049.2017.Dual.Cut</span>
+              <span class="badge badge-err">Перезагрузка остановлена</span>
+            </div>
+            <div class="dl-meta"><span>04:40</span><span>·</span><code>из movie</code><span>·</span><span>2 файла</span><span>·</span><span>39,4 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="hint">В загрузке фильма обнаружено более одного видеофайла — требуется обычный анализ.</div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary" data-sw="scr:rd rd:movie_multi">Перезагрузка</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+        </div>
+
+        <!-- Аниме (хронология added_on DESC) -->
+        <div class="pn" data-g="dl" data-id="anime">
+          <article class="card card-warn" data-kind="redownload">
+            <div class="row-between">
+              <span class="torrent-title">Sousou no Frieren S01 [1-11]</span>
+              <span class="badge badge-warn">Похоже на перезагрузку</span>
+            </div>
+            <div class="dl-meta"><span>06:10</span><span>·</span><code>из ani-raw</code><span>·</span><span>42 файла</span><span>·</span><span>22,6 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="hint">Переупаковка (remux): 8 готовых серий будут пропущены, 3 — переупакованы (1 изменился размер, 2 новых).</div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary" data-sw="scr:rd rd:anime_ok">Перезагрузка</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+
+          <article class="card" data-kind="regular">
+            <div class="row-between">
+              <span class="torrent-title">Overlord IV</span>
+              <span class="badge badge-info">Переупаковывается…</span>
+            </div>
+            <div class="dl-meta"><span>05:30</span><span>·</span><code>из ani-raw</code><span>·</span><span>12 серий</span></div>
+            <div class="bar"><i style="width:58%"></i></div>
+            <div class="hint">Действия недоступны до завершения переупаковки.</div>
+          </article>
+
+          <article class="card card-warn" data-kind="redownload">
+            <div class="row-between">
+              <span class="torrent-title">Bocchi the Rock! S01 [1-12]</span>
+              <span class="badge badge-warn">Похоже на перезагрузку</span>
+            </div>
+            <div class="dl-meta"><span>04:50</span><span>·</span><code>из ani-ready</code><span>·</span><span>28 файлов</span><span>·</span><span>16,1 ГБ</span><span>·</span><span>100%</span></div>
+            <div class="hint">flat-rename: переименование на месте в категории <code>ani-ready</code> без повторного переноса.</div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary" data-sw="scr:rd rd:serial_ok">Перезагрузка</button>
+              <button class="btn btn-sm">Удалить…</button>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <div class="filterbar">
+        <div class="tabs">
+          <button class="tab-btn active" data-sw="dl:serial">Сериалы</button>
+          <button class="tab-btn" data-sw="dl:kino">Фильмы</button>
+          <button class="tab-btn" data-sw="dl:anime">Аниме</button>
+        </div>
+      </div>
+
+      <nav class="bottom-nav" aria-label="Основная навигация">
+        <button class="bn" type="button" data-sw="scr:ov">Обзор</button>
+        <button class="bn active" type="button" aria-current="page">Загрузки</button>
+        <button class="bn" type="button">История</button>
+        <button class="bn" type="button">Потеряшки</button>
+      </nav>
+    </section>
+
+    <!-- ================= 3. ПЕРЕЗАГРУЗКА (ЭКРАН 10, ВЛОЖЕННЫЙ) ================= -->
+    <section class="scr" data-g="scr" data-id="rd">
+      <div class="appbar">
+        <button class="back" data-sw="scr:dl">‹ Загрузки</button>
+        <div class="ttl">
+          <b>Перезагрузка</b>
+        </div>
+      </div>
+
+      <div class="scr-body">
+
+        <!-- 1) Сериал из целевой категории series (готово к ручному выбору) -->
+        <div class="pn on" data-g="rd" data-id="serial_ok">
+          <div class="card card-warn">
+            <div class="row-between">
+              <span class="torrent-title">Severance.S02.1080p.WEB-DL</span>
+              <span class="badge badge-warn">Ручной выбор</span>
+            </div>
+            <div class="hint">Связано с записью истории «Severance · S02» (прежней загрузки в qBittorrent нет). Загрузка уже в целевой категории <code>series</code> и завершена на 100% — файлы будут переименованы на месте.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Что изменилось</p>
+            <ul class="plain">
+              <li>Файлов: 8 → 10 (+2 новых)</li>
+              <li>Изменился размер: 1 файл</li>
+              <li>Без изменений: 7 файлов</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <p class="section-title">План обогащения</p>
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Название и сезон</div><div class="meta-val">Severance · S02</div></div>
+              <div class="meta-box"><div class="meta-label">Категория</div><div class="meta-val mono">series (сохраняется)</div></div>
+              <div class="meta-box"><div class="meta-label">Переименований</div><div class="meta-val">10 файлов</div></div>
+              <div class="meta-box"><div class="meta-label">Паттерн</div><div class="meta-val mono">%t.S%sE%e.%*</div></div>
+            </div>
+            <div class="mono-block">
+              <div>Severance - S02E01.mkv</div>
+              <div class="range-ellipsis">… ещё 8 серий подряд без пропусков …</div>
+              <div>Severance - S02E10.mkv</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Что сделать</p>
+            <div class="opt">
+              <b>Применить прежние исправления</b>
+              <div class="hint">Перенести название, сезон и паттерн из истории. После успеха прежняя запись истории обновится новым хешем.</div>
+              <div class="btn-row even">
+                <button class="btn" type="button">Пробный запуск (DryRun)</button>
+                <button class="btn" type="button">Применить</button>
+              </div>
+            </div>
+            <div class="opt">
+              <b>Разобрать как новую</b>
+              <div class="hint">Открыть обычный анализ с нуля, без переноса настроек из истории.</div>
+              <button class="btn" type="button">Открыть анализ</button>
+            </div>
+            <div class="opt">
+              <b>Ничего не делать</b>
+              <div class="hint">Оставить загрузку в списке без изменений в qBittorrent, на диске и в истории.</div>
+              <button class="btn" type="button" data-sw="scr:dl">Отказаться</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2) Аниме remux (инкрементальная переупаковка) -->
+        <div class="pn" data-g="rd" data-id="anime_ok">
+          <div class="card card-warn">
+            <div class="row-between">
+              <span class="torrent-title">Sousou no Frieren S01 [1-11]</span>
+              <span class="badge badge-warn">Ручной выбор</span>
+            </div>
+            <div class="hint">Связано с «Sousou no Frieren · S01» (переупаковка). Прежней загрузки в qBittorrent нет — запись истории обновится после успешного завершения сборки.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Что изменилось</p>
+            <ul class="plain">
+              <li>Файлов: 34 → 42 (+8 новых)</li>
+              <li>Изменился размер: 3 файла</li>
+              <li>Без изменений: 31 файл</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <p class="section-title">План обогащения</p>
+            <div class="meta-grid">
+              <div class="meta-box"><div class="meta-label">Название и сезон</div><div class="meta-val">Sousou no Frieren · S01</div></div>
+              <div class="meta-box"><div class="meta-label">Стратегия</div><div class="meta-val mono">remux (тег zamazano)</div></div>
+              <div class="meta-box"><div class="meta-label">Пропустить готовые</div><div class="meta-val">8 эпизодов</div></div>
+              <div class="meta-box"><div class="meta-label">Переупаковать</div><div class="meta-val">3 эпизода</div></div>
+            </div>
+            <div class="hint">Причины пересборки: 1 эпизод изменился по размеру исходных файлов, 2 эпизода новые.</div>
+            <div class="mono-block">
+              <span class="hint">Порядок групп озвучки:</span>
+              <span>1. StudioBand · 2. AniLibria</span>
+              <span class="hint" style="margin-top:4px;">Порядок групп субтитров:</span>
+              <span>1. Crunchyroll</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Что сделать</p>
+            <div class="opt">
+              <b>Применить прежние исправления</b>
+              <div class="hint">Пропустить неизменившиеся готовые MKV и запустить переупаковку только для новых и изменившихся эпизодов.</div>
+              <div class="btn-row even">
+                <button class="btn" type="button">Пробный запуск (DryRun)</button>
+                <button class="btn" type="button">Применить</button>
+              </div>
+            </div>
+            <div class="opt">
+              <b>Разобрать как новую</b>
+              <div class="hint">Открыть обычный анализ аниме с выбором групп и стратегии.</div>
+              <button class="btn" type="button">Открыть анализ</button>
+            </div>
+            <div class="opt">
+              <b>Ничего не делать</b>
+              <div class="hint">Оставить загрузку в списке без изменений.</div>
+              <button class="btn" type="button" data-sw="scr:dl dl:anime">Отказаться</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3) Живая старая загрузка (блокировка 1А для всех типов) -->
+        <div class="pn" data-g="rd" data-id="live_old">
+          <div class="card card-err" role="alert">
+            <div class="row-between">
+              <span class="torrent-title">Перенос остановлен</span>
+              <span class="badge badge-err">Прежняя загрузка активна</span>
+            </div>
+            <div class="hint">Прежняя связанная загрузка «The Bear · S03» всё ещё существует в qBittorrent (категория <code>series</code>). Чтобы избежать конфликта имён файлов и дубликатов, перенос исправлений запрещён в обоих режимах (авто и ручном).</div>
+            <div class="hint"><strong>Что можно сделать:</strong> удалите прежнюю загрузку в qBittorrent либо нажмите «Забыть» в её карточке истории, затем вернитесь сюда.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Что изменилось</p>
+            <ul class="plain">
+              <li>Файлов: 10 → 10</li>
+              <li>Изменился размер: 10 файлов</li>
+              <li>Без изменений: 0 файлов</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Доступные действия</p>
+            <div class="opt">
+              <b>Разобрать как новую</b>
+              <div class="hint">Открыть обычный анализ загрузки без переноса исправлений из прежней записи.</div>
+              <button class="btn" type="button">Открыть анализ</button>
+            </div>
+            <div class="opt">
+              <b>Ничего не делать</b>
+              <div class="hint">Оставить загрузку в списке; прежний торрент и история не затрагиваются.</div>
+              <button class="btn" type="button" data-sw="scr:dl">Отказаться</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4) Предохранитель: фильм с 2 видеофайлами (2А) -->
+        <div class="pn" data-g="rd" data-id="movie_multi">
+          <div class="card card-err" role="alert">
+            <div class="row-between">
+              <span class="torrent-title">Перенос остановлен</span>
+              <span class="badge badge-err">2 видеофайла фильма</span>
+            </div>
+            <div class="hint">В новой загрузке «Blade.Runner.2049.2017.Dual.Cut» обнаружено более одного видеофайла (2). Автоматический перенос для фильмов работает только при одном основном видеофайле — выберите основной файл в обычном анализе.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Доступные действия</p>
+            <div class="opt">
+              <b>Разобрать как новую</b>
+              <button class="btn" type="button">Открыть анализ</button>
+            </div>
+            <div class="opt">
+              <b>Ничего не делать</b>
+              <button class="btn" type="button" data-sw="scr:dl dl:kino">Отказаться</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 5) Предохранитель: отсутствует выбранная аниме-группа -->
+        <div class="pn" data-g="rd" data-id="no_group">
+          <div class="card card-err" role="alert">
+            <div class="row-between">
+              <span class="torrent-title">Перенос остановлен</span>
+              <span class="badge badge-err">Не хватает аниме-группы</span>
+            </div>
+            <div class="hint">Для нового эпизода E11 отсутствует ранее выбранная группа озвучки «StudioBand». Перенос остановлен без изменений, чтобы не собрать эпизод без нужной дорожки.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Доступные действия</p>
+            <div class="opt">
+              <b>Разобрать как новую</b>
+              <button class="btn" type="button">Открыть анализ</button>
+            </div>
+            <div class="opt">
+              <b>Ничего не делать</b>
+              <button class="btn" type="button" data-sw="scr:dl dl:anime">Отказаться</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 6) Предохранитель: недостаточное сходство -->
+        <div class="pn" data-g="rd" data-id="low_sim">
+          <div class="card card-warn" role="alert">
+            <div class="row-between">
+              <span class="torrent-title">Перезагрузка не подтверждена</span>
+              <span class="badge badge-warn">Мало сходства</span>
+            </div>
+            <div class="hint">Имя корневой папки совпадает с записью истории «Severance · S02», но исходный состав и размеры файлов различаются слишком сильно. Одного совпадения каталога категории или папки недостаточно.</div>
+          </div>
+
+          <div class="card">
+            <p class="section-title">Доступные действия</p>
+            <div class="opt">
+              <b>Разобрать как новую</b>
+              <button class="btn" type="button">Открыть анализ</button>
+            </div>
+            <div class="opt">
+              <b>Ничего не делать</b>
+              <button class="btn" type="button" data-sw="scr:dl">Отказаться</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 7) Не завершена (<100%) -->
+        <div class="pn" data-g="rd" data-id="incomplete">
+          <div class="card card-warn" role="status">
+            <div class="row-between">
+              <span class="torrent-title">Загрузка не завершена</span>
+              <span class="badge badge-warn">65%</span>
+            </div>
+            <div class="hint">Загрузка ещё скачивается или проверяется в qBittorrent. Применение перезагрузки (вручную и по расписанию) заблокировано до полного завершения скачивания.</div>
+          </div>
+
+          <div class="card">
+            <div class="opt">
+              <b>Вернуться к загрузкам</b>
+              <button class="btn" type="button" data-sw="scr:dl">Назад к списку</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 8) Ошибка qBittorrent -->
+        <div class="pn" data-g="rd" data-id="qb_err">
+          <div class="card card-err" role="alert">
+            <div class="row-between">
+              <span class="torrent-title">Не удалось проверить перезагрузку</span>
+              <span class="badge badge-err">Ошибка qBittorrent</span>
+            </div>
+            <div class="hint">qBittorrent недоступен (таймаут получения списка файлов). Проверка прервана без изменений в qBittorrent, на диске и в истории.</div>
+          </div>
+
+          <div class="card">
+            <div class="btn-row even">
+              <button class="btn" type="button" data-sw="rd:serial_ok">Повторить</button>
+              <button class="btn" type="button" data-sw="scr:dl">К загрузкам</button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<script>
+(function () {
+  var dlSubtitles = {
+    serial: 'Сериалы · новые сверху',
+    serial_clean: 'Сериалы · новые сверху',
+    kino: 'Фильмы · новые сверху',
+    anime: 'Аниме · новые сверху'
+  };
+  var dlFilterState = 'all';
+
+  function setGroup(group, id) {
+    document.querySelectorAll('[data-g="' + group + '"]').forEach(function (el) {
+      el.classList.toggle('on', el.dataset.id === id);
+    });
+  }
+
+  function refreshAdaptiveFilter(dlId) {
+    var filterBar = document.getElementById('adaptive-filter');
+    var panel = document.querySelector('[data-g="dl"][data-id="' + dlId + '"]');
+    if (!filterBar || !panel) return;
+    var hasRedownloads = panel.querySelector('[data-kind="redownload"]') !== null;
+    filterBar.classList.toggle('is-hidden', !hasRedownloads);
+    if (!hasRedownloads) dlFilterState = 'all';
+    filterBar.querySelectorAll('[data-flt]').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.flt === dlFilterState);
+    });
+    panel.querySelectorAll('.card[data-kind]').forEach(function (card) {
+      var hide = hasRedownloads && (
+        (dlFilterState === 'redownload' && card.dataset.kind !== 'redownload') ||
+        (dlFilterState === 'regular' && card.dataset.kind !== 'regular')
+      );
+      card.classList.toggle('hidden-by-filter', hide);
+    });
+  }
+
+  function applyToken(tok) {
+    var parts = tok.split(':');
+    var g = parts[0], id = parts[1];
+
+    if (g === 'scr') {
+      setGroup('scr', id);
+      setGroup('demo', id);
+      document.querySelectorAll('.switcher .sb-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.sw === 'scr:' + id);
+      });
+    } else if (g === 'ov') {
+      setGroup('ov-mode', id);
+      document.querySelectorAll('[data-g="demo"][data-id="ov"] .chip-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.sw === 'ov:' + id);
+      });
+    } else if (g === 'dl') {
+      dlFilterState = 'all';
+      setGroup('dl', id);
+      var sub = document.getElementById('dl-subtitle');
+      if (sub && dlSubtitles[id]) sub.textContent = dlSubtitles[id];
+      var tabTarget = id === 'serial_clean' ? 'dl:serial' : 'dl:' + id;
+      document.querySelectorAll('.filterbar .tab-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.sw === tabTarget);
+      });
+      document.querySelectorAll('[data-g="demo"][data-id="dl"] .chip-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.sw === 'dl:' + id);
+      });
+      refreshAdaptiveFilter(id);
+    } else if (g === 'rd') {
+      setGroup('rd', id);
+      document.querySelectorAll('[data-g="demo"][data-id="rd"] .chip-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.sw === 'rd:' + id);
+      });
+    }
+  }
+
+  document.addEventListener('click', function (e) {
+    var fltBtn = e.target.closest('[data-flt]');
+    if (fltBtn) {
+      dlFilterState = fltBtn.dataset.flt;
+      var activePanel = document.querySelector('[data-g="dl"].on');
+      if (activePanel) refreshAdaptiveFilter(activePanel.dataset.id);
+      return;
+    }
+    var btn = e.target.closest('[data-sw]');
+    if (!btn) return;
+    btn.dataset.sw.split(/\s+/).forEach(applyToken);
+  });
+})();
+</script>
+</body>
+</html>

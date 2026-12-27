@@ -95,3 +95,7 @@
   - встроенные формы постера и `nfo-файла` прямо на карточке `/history/{type}/{id}` (согласно [screen-map.md](../../design/screen-map.md) и мокапу [post-actions.html](../../design/mockups/post-actions.html));
   - вложенный экран «Правка названия» (`/history/{type}/{id}/edit`) с предпросмотром (`POST` пересчёт без побочных эффектов), кнопками «Пробный запуск (DryRun)» и «Применить» и экраном результата;
   - регистрация всех новых маршрутов в `scenarioRoutes()` (паритет `OverviewOnly` + `CrossOriginProtection` для мутирующих `POST`).
+
+## Planned Follow-up Updates
+
+- Провести детальное ревью стыка с жизненным циклом временной таблицы `anime_remux_episodes` (штатно очищаемой при публикации завершённой переупаковки в `PublishRemuxCompletion`) и перевести пост-действия завершённой переупаковки аниме (переименование и `nfo-файл` единственной серии) на постоянные данные опубликованной истории и реестр `external_files`. Зафиксировано также в `docs/steering/roadmap.md` (`Existing Spec Updates`).
