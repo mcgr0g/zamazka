@@ -22,6 +22,7 @@ const (
 var (
 	errNotRegular               = errors.New("not a regular file")
 	errExpectedText             = errors.New("expected a string")
+	errExpectedInteger          = errors.New("expected an integer")
 	errRequiredValue            = errors.New("required value is missing or empty")
 	errQBittorrentAddress       = errors.New("expected an http or https URL without userinfo, query, or fragment")
 	errAPIVersion               = errors.New("expected v2 or v3")
@@ -34,6 +35,7 @@ var (
 	errPositiveDuration         = errors.New("expected a positive duration")
 	errNonNegativeDuration      = errors.New("expected a non-negative duration")
 	errNonNegativeMinutes       = errors.New("expected a non-negative number of minutes")
+	errPositiveMinutes          = errors.New("expected a positive number of minutes")
 	errWebPortRange             = errors.New("expected a port between 1 and 65535")
 	errWebBasePath              = errors.New("expected empty, '/', or a safe ASCII path starting with '/'")
 )
@@ -100,6 +102,8 @@ func (e *LoadError) decodeReason() string {
 		return "expected a duration string such as 30s"
 	case errors.Is(e.Err, errExpectedText):
 		return errExpectedText.Error()
+	case errors.Is(e.Err, errExpectedInteger):
+		return errExpectedInteger.Error()
 	default:
 		return "incompatible setting type or format"
 	}
@@ -129,6 +133,8 @@ func (e *LoadError) validateReason() string {
 		return errNonNegativeDuration.Error()
 	case errors.Is(e.Err, errNonNegativeMinutes):
 		return errNonNegativeMinutes.Error()
+	case errors.Is(e.Err, errPositiveMinutes):
+		return errPositiveMinutes.Error()
 	case errors.Is(e.Err, errWebPortRange):
 		return errWebPortRange.Error()
 	case errors.Is(e.Err, errWebBasePath):

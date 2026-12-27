@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"errors"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,19 +24,20 @@ import (
 var defaultConfigFile []byte // Встраиваем дефолтный конфиг репозитория
 
 const (
-	minWebPort           = 1
-	maxWebPort           = 65535
-	dataDirEnv           = "DATA_DIR"
-	webPortEnv           = "WEB_PORT"
-	qbitAddressEnv       = "QBIT_ADDRESS"
-	qbitSSLIgnoreEnv     = "QBIT_SSL_IGNORE"
-	qbitUsernameEnv      = "QBIT_USERNAME"
-	qbitPasswordEnv      = "QBIT_PASSWORD"
-	extLookupEnabledEnv  = "EXT_LOOKUP_ENABLED"
-	extLookupProviderEnv = "EXT_LOOKUP_PROVIDER"
-	extLookupEndpointEnv = "EXT_LOOKUP_ENDPOINT"
-	extLookupTimeoutEnv  = "EXT_LOOKUP_TIMEOUT"
-	extLookupLanguageEnv = "EXT_LOOKUP_LANGUAGE"
+	minWebPort               = 1
+	maxWebPort               = 65535
+	defaultRedownloadScanMin = 5
+	dataDirEnv               = "DATA_DIR"
+	webPortEnv               = "WEB_PORT"
+	qbitAddressEnv           = "QBIT_ADDRESS"
+	qbitSSLIgnoreEnv         = "QBIT_SSL_IGNORE"
+	qbitUsernameEnv          = "QBIT_USERNAME"
+	qbitPasswordEnv          = "QBIT_PASSWORD"
+	extLookupEnabledEnv      = "EXT_LOOKUP_ENABLED"
+	extLookupProviderEnv     = "EXT_LOOKUP_PROVIDER"
+	extLookupEndpointEnv     = "EXT_LOOKUP_ENDPOINT"
+	extLookupTimeoutEnv      = "EXT_LOOKUP_TIMEOUT"
+	extLookupLanguageEnv     = "EXT_LOOKUP_LANGUAGE"
 )
 
 type Config struct {
@@ -66,6 +68,7 @@ type AnimeProcessingConfig struct {
 
 type RedownloadConfig struct {
 	Strategy domain.RedownloadStrategy
+	ScanMin  int
 }
 
 type ExternalLookupConfig struct {
@@ -192,6 +195,10 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 		return nil, err
 	}
 	cfg.Redownload.Strategy = domain.RedownloadStrategy(redownloadStrategy)
+	cfg.Redownload.ScanMin, err = decodeOptionalInt(v, source, "redownload.scan_min", defaultRedownloadScanMin)
+	if err != nil {
+		return nil, err
+	}
 	rawLookupTimeout, err := decodeString(v, keySource(source, envSources, "external_lookup.timeout"), "external_lookup.timeout")
 	if err != nil {
 		return nil, err
@@ -367,6 +374,37 @@ func decodeString(v *viper.Viper, source, key string) (string, error) {
 	return "", &LoadError{Stage: StageDecode, Source: source, Key: key, Err: errExpectedText}
 }
 
+func decodeOptionalInt(v *viper.Viper, source, key string, fallback int) (int, error) {
+	if !v.IsSet(key) {
+		return fallback, nil
+	}
+	switch val := v.Get(key).(type) {
+	case int:
+		return val, nil
+	case int32:
+		return int(val), nil
+	case int64:
+		if val > math.MaxInt || val < math.MinInt {
+			return 0, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: errExpectedInteger}
+		}
+		return int(val), nil
+	case uint:
+		if uint64(val) > math.MaxInt {
+			return 0, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: errExpectedInteger}
+		}
+		return int(val), nil
+	case uint32:
+		return int(val), nil
+	case uint64:
+		if val > math.MaxInt {
+			return 0, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: errExpectedInteger}
+		}
+		return int(val), nil
+	default:
+		return 0, &LoadError{Stage: StageDecode, Source: source, Key: key, Err: errExpectedInteger}
+	}
+}
+
 func decodeDuration(v *viper.Viper, source, key string) (time.Duration, error) {
 	text, err := decodeString(v, source, key)
 	if err != nil {
@@ -426,10 +464,8 @@ func (c *Config) validate(source string, envSources map[string]string, rawLookup
 	if strings.TrimSpace(c.AnimeProcessing.RemuxTag) != c.AnimeProcessing.RemuxTag || strings.Contains(c.AnimeProcessing.RemuxTag, ",") {
 		return &LoadError{Stage: StageValidate, Source: source, Key: "anime_processing.remux_tag", Err: errRemuxTag}
 	}
-	switch c.Redownload.Strategy {
-	case domain.RedownloadManual, domain.RedownloadAuto:
-	default:
-		return &LoadError{Stage: StageValidate, Source: source, Key: "redownload.strategy", Err: errRedownloadStrategy}
+	if err := c.validateRedownload(source); err != nil {
+		return err
 	}
 	if c.Web.Port < minWebPort || c.Web.Port > maxWebPort {
 		return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, "web.port"), Key: "web.port", Err: errWebPortRange}
@@ -438,6 +474,18 @@ func (c *Config) validate(source string, envSources map[string]string, rawLookup
 		return &LoadError{Stage: StageValidate, Source: source, Key: "web.base_path", Err: errWebBasePath}
 	}
 	c.evaluateExternalLookup(rawLookupTimeout)
+	return nil
+}
+
+func (c *Config) validateRedownload(source string) error {
+	switch c.Redownload.Strategy {
+	case domain.RedownloadManual, domain.RedownloadAuto:
+	default:
+		return &LoadError{Stage: StageValidate, Source: source, Key: "redownload.strategy", Err: errRedownloadStrategy}
+	}
+	if c.Redownload.ScanMin < 1 {
+		return &LoadError{Stage: StageValidate, Source: source, Key: "redownload.scan_min", Err: errPositiveMinutes}
+	}
 	return nil
 }
 

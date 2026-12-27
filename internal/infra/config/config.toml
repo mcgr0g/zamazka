@@ -31,6 +31,7 @@ remux_tag = "zamazano"
 
 [redownload]
 strategy = "manual" # "manual" | "auto"
+scan_min = 5
 
 [external_lookup]
 enabled = false

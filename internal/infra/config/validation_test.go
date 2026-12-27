@@ -280,6 +280,51 @@ func TestLoadRedownloadStrategies(t *testing.T) {
 	}
 }
 
+func TestLoadRedownloadScanMin(t *testing.T) {
+	sourceEnvironment(t)
+	t.Run("omitted defaults to 5", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil {
+			t.Fatalf("config without scan_min must load: %v", err)
+		}
+		if cfg.Redownload.ScanMin != defaultRedownloadScanMin {
+			t.Fatalf("redownload.scan_min = %d, want %d", cfg.Redownload.ScanMin, defaultRedownloadScanMin)
+		}
+	})
+	t.Run("explicit positive value", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig+"\nscan_min = 10\n")
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil {
+			t.Fatalf("config with scan_min=10 must load: %v", err)
+		}
+		if cfg.Redownload.ScanMin != 10 {
+			t.Fatalf("redownload.scan_min = %d, want 10", cfg.Redownload.ScanMin)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		value string
+		stage LoadStage
+	}{
+		{"zero", "0", StageValidate},
+		{"negative", "-1", StageValidate},
+		{"string", `"5"`, StageDecode},
+		{"bool", "true", StageDecode},
+	} {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationConfig+"\nscan_min = "+tc.value+"\n")
+			cfg, err := load(dir, absent, absent)
+			_ = requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: tc.stage, Source: filepath.Join(dir, "config.toml"), Key: "redownload.scan_min",
+			})
+		})
+	}
+}
+
 func clearExtLookupEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
@@ -646,8 +691,8 @@ func assertEmbeddedDefaults(t *testing.T, cfg *Config) {
 	if cfg.AnimeProcessing.Strategy != domain.StrategyFlatRename || cfg.AnimeProcessing.RemuxTag != "zamazano" {
 		t.Fatalf("embedded anime processing values do not match defaults: %#v", cfg.AnimeProcessing)
 	}
-	if cfg.Redownload.Strategy != domain.RedownloadManual {
-		t.Fatalf("embedded redownload strategy = %q, want %q", cfg.Redownload.Strategy, domain.RedownloadManual)
+	if cfg.Redownload.Strategy != domain.RedownloadManual || cfg.Redownload.ScanMin != defaultRedownloadScanMin {
+		t.Fatalf("embedded redownload values do not match defaults: %#v", cfg.Redownload)
 	}
 	if cfg.ExternalLookup.Enabled ||
 		cfg.ExternalLookup.Timeout != 5*time.Second ||

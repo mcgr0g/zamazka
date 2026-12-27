@@ -16,7 +16,7 @@
   - _Requirements: 4.3_
 
 - [ ] 2. Конфигурация, SQLite-хранилище и прикладной сервис перезагрузок
-- [ ] 2.1 (P) Добавить необязательный параметр `redownload.scan_min` в конфигурацию и синхронизировать документацию настроек
+- [x] 2.1 (P) Добавить необязательный параметр `redownload.scan_min` в конфигурацию и синхронизировать документацию настроек
   - Добавить `scan_min = 5` в `[redownload]` встроенного `internal/infra/config/config.toml` и поле `ScanMin int` (`mapstructure:"scan_min"`) в `RedownloadConfig` (`internal/infra/config/config.go`, `load_error.go`): подставлять значение по умолчанию `5` при отсутствии ключа в пользовательском файле и валидировать `>= 1` при явном задании (сохраняя фатальность неверного типа).
   - Покрыть кейсы отсутствия ключа, `0`/`-1` и положительного значения в `internal/infra/config/config_test.go` и `validation_test.go`, синхронизировать `docs/specs/configuration/requirements.md` и `docs/operations/configuration.md`, подтвердить `mise run task-check ./internal/infra/config`.
   - _Boundary: Config (internal/infra/config, config docs)_
