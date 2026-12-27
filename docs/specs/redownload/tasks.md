@@ -57,7 +57,7 @@
   - _Boundary: Anime Processing (internal/usecase/animeprocessing, guardCoordRepo stub)_
   - _Depends: 1.1, 1.2, 2.2, 3.1_
   - _Requirements: 4.2, 4.3, 4.4, 4.5, 5.4, 5.5_
-- [ ] 3.3 Добавить `AddedOn`, хронологическую сортировку и двухслойно защищённое удаление целевых перезагрузок (`qbittorrent/types`, `downloads`, `downloads_adapter`)
+- [x] 3.3 Добавить `AddedOn`, хронологическую сортировку и двухслойно защищённое удаление целевых перезагрузок (`qbittorrent/types`, `downloads`, `downloads_adapter`)
   - Добавить `AddedOn int64` (`json:"added_on"`) в `internal/infra/qbittorrent/types/downloads.go` и пробросить его в `cmd/zamazka/downloads_adapter.go` (обновив `downloads_adapter_test.go`).
   - Расширить `internal/usecase/downloads/service.go` и `errors.go`: поля `AddedOn` и `Category`, обогащённые категории в `Categories`, `IsCompletedHash` в `HistoryStore`, опциональный `SetTargetRedownloadChecker`, sentinel `ErrDeleteCompletedForbidden`, детерминированную сортировку `AddedOn DESC, Name ASC, Hash ASC` в `List` и двухслойную защиту `GetDeleteCandidate`/`Delete` (строгий запрет удаления хеша из завершённой истории всех трёх типов и допуск целевой категории только при подтверждённом `TargetRedownloadChecker`).
   - Покрыть unit-тестами `internal/usecase/downloads/service_test.go`, синхронизировать `docs/specs/download-list/requirements.md` и пройти `mise run task-check ./internal/infra/qbittorrent/types ./internal/usecase/downloads ./cmd/zamazka`.

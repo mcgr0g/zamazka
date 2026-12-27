@@ -38,6 +38,7 @@ func (a *qbDownloadsAdapter) ListByCategory(ctx context.Context, category string
 			SavePath: d.SavePath,
 			Size:     d.Size,
 			NumFiles: d.NumFiles,
+			AddedOn:  d.AddedOn,
 			State:    d.State,
 			Progress: d.Progress,
 			Tags:     parseQBTags(d.Tags),

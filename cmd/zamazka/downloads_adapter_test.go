@@ -52,8 +52,8 @@ func TestNewQBDownloadsAdapterNilReturnsNil(t *testing.T) {
 func TestQBDownloadsAdapterParsesTags(t *testing.T) {
 	adapter := newQBDownloadsAdapter(&stubQBClient{
 		downloads: []qbtypes.Download{
-			{Hash: "h1", Name: "Show", Tags: " subs , , zamazano ,  "},
-			{Hash: "h2", Name: "Empty", Tags: "   "},
+			{Hash: "h1", Name: "Show", AddedOn: 1700000100, Tags: " subs , , zamazano ,  "},
+			{Hash: "h2", Name: "Empty", AddedOn: 1700000200, Tags: "   "},
 		},
 	})
 
@@ -61,7 +61,9 @@ func TestQBDownloadsAdapterParsesTags(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 2)
 	require.Equal(t, []string{"subs", "zamazano"}, items[0].Tags)
+	require.Equal(t, int64(1700000100), items[0].AddedOn)
 	require.Nil(t, items[1].Tags)
+	require.Equal(t, int64(1700000200), items[1].AddedOn)
 }
 
 func TestQBDownloadsAdapterMapsErrors(t *testing.T) {

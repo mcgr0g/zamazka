@@ -37,16 +37,25 @@ func (f *fakeTorrentClient) Delete(_ context.Context, hash string, deleteFiles b
 }
 
 type fakeHistoryStore struct {
-	animeStates map[string]domain.AnimeHistoryState
-	artifacts   map[string][]domain.ExternalArtifact
-	owners      map[string]string
-	listErr     error
-	artErr      error
-	ownersErr   error
-	deleteErr   error
+	animeStates     map[string]domain.AnimeHistoryState
+	artifacts       map[string][]domain.ExternalArtifact
+	owners          map[string]string
+	completedHashes map[string]bool
+	listErr         error
+	artErr          error
+	ownersErr       error
+	completedErr    error
+	deleteErr       error
 
 	listCalls   [][]string
 	deleteCalls []historyDeleteCall
+}
+
+func (f *fakeHistoryStore) IsCompletedHash(_ context.Context, hash string) (bool, error) {
+	if f.completedErr != nil {
+		return false, f.completedErr
+	}
+	return f.completedHashes[hash], nil
 }
 
 func (f *fakeHistoryStore) ListExternalArtifacts(_ context.Context, _ domain.DownloadCategory, hash string) ([]domain.ExternalArtifact, error) {
@@ -759,5 +768,131 @@ func assertDeletePreservesTorrentAndDBOnCleanupError(t *testing.T) {
 	}
 	if len(client.deleteCalls) != 0 || len(history.deleteCalls) != 0 {
 		t.Fatalf("torrent and db records must be preserved when external cleanup fails")
+	}
+}
+
+func TestListSortsByAddedOnDescNameAscHashAsc(t *testing.T) {
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"sonarr": {
+				{Hash: "h2", Name: "Alpha", AddedOn: 100},
+				{Hash: "h1", Name: "Alpha", AddedOn: 100},
+				{Hash: "h3", Name: "Beta", AddedOn: 100},
+				{Hash: "h4", Name: "Newest", AddedOn: 200},
+			},
+		},
+	}
+	svc := downloads.NewService(client, &fakeHistoryStore{}, defaultOptions())
+
+	items, err := svc.List(t.Context(), domain.CategorySerial)
+	if err != nil {
+		t.Fatalf("List(serial): %v", err)
+	}
+	want := []string{"h4", "h1", "h2", "h3"}
+	if len(items) != len(want) {
+		t.Fatalf("got %d items, want %d", len(items), len(want))
+	}
+	for i, w := range want {
+		if items[i].Hash != w {
+			t.Fatalf("items[%d].Hash = %s, want %s", i, items[i].Hash, w)
+		}
+		if items[i].Category != "sonarr" {
+			t.Fatalf("items[%d].Category = %q, want sonarr", i, items[i].Category)
+		}
+	}
+}
+
+func TestDeleteTwoLayerProtectionForTargetRedownloads(t *testing.T) {
+	opts := downloads.Options{
+		Categories: downloads.Categories{
+			SeriesPending:  "sonarr",
+			SeriesEnriched: "series",
+			MoviePending:   "radarr",
+			MovieEnriched:  "movie",
+			AnimePending:   "ani-raw",
+			AnimeEnriched:  "ani-ready",
+		},
+	}
+
+	t.Run("completed hash is strictly forbidden", func(t *testing.T) {
+		assertCompletedHashDeleteForbidden(t, &opts)
+	})
+	t.Run("manual torrent in target category is rejected as not found", func(t *testing.T) {
+		assertManualTargetDeleteRejected(t, &opts)
+	})
+	t.Run("confirmed target redownload is deletable", func(t *testing.T) {
+		assertConfirmedTargetRedownloadDeletable(t, &opts)
+	})
+}
+
+func assertCompletedHashDeleteForbidden(t *testing.T, opts *downloads.Options) {
+	t.Helper()
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"series": {{Hash: "h-done", Name: "Done"}},
+		},
+	}
+	history := &fakeHistoryStore{completedHashes: map[string]bool{"h-done": true}}
+	svc := downloads.NewService(client, history, *opts)
+
+	if _, err := svc.GetDeleteCandidate(t.Context(), domain.CategorySerial, "h-done"); !errors.Is(err, downloads.ErrDeleteCompletedForbidden) {
+		t.Fatalf("GetDeleteCandidate err = %v, want ErrDeleteCompletedForbidden", err)
+	}
+	if err := svc.Delete(t.Context(), domain.CategorySerial, "h-done"); !errors.Is(err, downloads.ErrDeleteCompletedForbidden) {
+		t.Fatalf("Delete err = %v, want ErrDeleteCompletedForbidden", err)
+	}
+	if len(client.deleteCalls) != 0 || len(history.deleteCalls) != 0 {
+		t.Fatalf("must not mutate torrent or history for completed hash")
+	}
+}
+
+func assertManualTargetDeleteRejected(t *testing.T, opts *downloads.Options) {
+	t.Helper()
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"series": {{Hash: "h-manual", Name: "Manual"}},
+		},
+	}
+	svc := downloads.NewService(client, &fakeHistoryStore{}, *opts)
+	svc.SetTargetRedownloadChecker(func(context.Context, domain.DownloadCategory, string) (bool, error) {
+		return false, nil
+	})
+
+	if _, err := svc.GetDeleteCandidate(t.Context(), domain.CategorySerial, "h-manual"); !errors.Is(err, downloads.ErrDownloadNotFound) {
+		t.Fatalf("GetDeleteCandidate err = %v, want ErrDownloadNotFound", err)
+	}
+	if err := svc.Delete(t.Context(), domain.CategorySerial, "h-manual"); !errors.Is(err, downloads.ErrDownloadNotFound) {
+		t.Fatalf("Delete err = %v, want ErrDownloadNotFound", err)
+	}
+	if len(client.deleteCalls) != 0 {
+		t.Fatalf("must not delete manual torrent in target category")
+	}
+}
+
+func assertConfirmedTargetRedownloadDeletable(t *testing.T, opts *downloads.Options) {
+	t.Helper()
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"series": {{Hash: "h-rd", Name: "Severance", Category: "series", AddedOn: 500}},
+		},
+	}
+	history := &fakeHistoryStore{}
+	svc := downloads.NewService(client, history, *opts)
+	svc.SetTargetRedownloadChecker(func(_ context.Context, ct domain.DownloadCategory, hash string) (bool, error) {
+		return ct == domain.CategorySerial && hash == "h-rd", nil
+	})
+
+	cand, err := svc.GetDeleteCandidate(t.Context(), domain.CategorySerial, "h-rd")
+	if err != nil {
+		t.Fatalf("GetDeleteCandidate err = %v", err)
+	}
+	if cand.Category != "series" || cand.AddedOn != 500 {
+		t.Fatalf("unexpected candidate metadata: %+v", cand)
+	}
+	if err := svc.Delete(t.Context(), domain.CategorySerial, "h-rd"); err != nil {
+		t.Fatalf("Delete err = %v", err)
+	}
+	if len(client.deleteCalls) != 1 || client.deleteCalls[0].hash != "h-rd" || !client.deleteCalls[0].deleteFiles {
+		t.Fatalf("unexpected delete calls: %+v", client.deleteCalls)
 	}
 }

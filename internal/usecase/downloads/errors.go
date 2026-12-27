@@ -21,6 +21,10 @@ var (
 	// ErrDownloadNotFound означает, что загрузка не найдена в списке необработанных выбранного типа.
 	ErrDownloadNotFound = errors.New("download not found")
 
+	// ErrDeleteCompletedForbidden означает, что загрузка уже находится в завершённой истории
+	// и не может быть удалена через список необработанных загрузок.
+	ErrDeleteCompletedForbidden = errors.New("cannot delete download that is in completed history")
+
 	// ErrAnimeProcessingActive означает, что для аниме-загрузки сейчас выполняется фоновая переупаковка.
 	ErrAnimeProcessingActive = errors.New("anime processing is active")
 

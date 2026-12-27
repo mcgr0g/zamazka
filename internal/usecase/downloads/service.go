@@ -3,6 +3,7 @@ package downloads
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,11 +12,14 @@ import (
 
 const pendingHistoryCleanupTimeout = 5 * time.Second
 
-// Categories задаёт имена категорий qBittorrent для необработанных загрузок каждого типа контента.
+// Categories задаёт имена категорий qBittorrent для необработанных и обогащённых загрузок каждого типа контента.
 type Categories struct {
-	SeriesPending string
-	MoviePending  string
-	AnimePending  string
+	SeriesPending  string
+	SeriesEnriched string
+	MoviePending   string
+	MovieEnriched  string
+	AnimePending   string
+	AnimeEnriched  string
 }
 
 // Options задаёт конфигурационные параметры прикладного сервиса списков загрузок.
@@ -32,6 +36,7 @@ type Torrent struct {
 	SavePath string
 	Size     int64
 	NumFiles int
+	AddedOn  int64
 	State    string
 	Progress float64
 	Tags     []string
@@ -41,9 +46,11 @@ type Torrent struct {
 type Item struct {
 	Hash            string
 	Name            string
+	Category        string
 	ContentType     domain.DownloadCategory
 	Size            int64
 	NumFiles        int
+	AddedOn         int64
 	State           string
 	Progress        float64
 	AnimeStatus     domain.AnimeProcessingStatus
@@ -70,7 +77,12 @@ type HistoryStore interface {
 	ListExternalArtifacts(ctx context.Context, contentType domain.DownloadCategory, hash string) ([]domain.ExternalArtifact, error)
 	ListAnimeTargetPathOwners(ctx context.Context, excludeHash string) (map[string]string, error)
 	DeletePendingByHash(ctx context.Context, contentType domain.DownloadCategory, hash string) error
+	IsCompletedHash(ctx context.Context, hash string) (bool, error)
 }
+
+// TargetRedownloadChecker подтверждает, что незарегистрированный торрент в целевой категории
+// соответствует завершённой записи истории указанного типа контента.
+type TargetRedownloadChecker func(ctx context.Context, contentType domain.DownloadCategory, hash string) (bool, error)
 
 // ScopeCleaner проверяет и удаляет зарегистрированные внешние артефакты сбойного аниме
 // без строгой сверки FileIdentity, сохраняя защиту от отказов доступа, символических ссылок и выхода за корень.
@@ -86,11 +98,12 @@ type MutationGuard interface {
 
 // Service реализует сценарии получения списков необработанных загрузок и их безопасного удаления.
 type Service struct {
-	client  TorrentClient
-	history HistoryStore
-	cleaner ScopeCleaner
-	guard   MutationGuard
-	opts    Options
+	client           TorrentClient
+	history          HistoryStore
+	cleaner          ScopeCleaner
+	guard            MutationGuard
+	targetRedownload TargetRedownloadChecker
+	opts             Options
 }
 
 // SetScopeCleaner подключает безопасное удаление внешних артефактов сбойного аниме на диске.
@@ -103,6 +116,12 @@ func (s *Service) SetMutationGuard(guard MutationGuard) {
 	s.guard = guard
 }
 
+// SetTargetRedownloadChecker подключает проверку обнаруженных перезагрузок из целевых категорий
+// (второй слой защиты удаления незарегистрированных раздач вне категории ожидания).
+func (s *Service) SetTargetRedownloadChecker(checker TargetRedownloadChecker) {
+	s.targetRedownload = checker
+}
+
 func (s *Service) lockMutation(ctx context.Context, hash string) (func(), error) {
 	if s.guard == nil {
 		return func() {}, nil
@@ -111,10 +130,15 @@ func (s *Service) lockMutation(ctx context.Context, hash string) (func(), error)
 }
 
 // NewService создаёт прикладной сервис списков загрузок.
+//
+//nolint:gocritic // hugeParam: контракт публичного конструктора сервиса принимает Options по значению
 func NewService(client TorrentClient, history HistoryStore, opts Options) *Service {
 	opts.Categories.SeriesPending = strings.TrimSpace(opts.Categories.SeriesPending)
+	opts.Categories.SeriesEnriched = strings.TrimSpace(opts.Categories.SeriesEnriched)
 	opts.Categories.MoviePending = strings.TrimSpace(opts.Categories.MoviePending)
+	opts.Categories.MovieEnriched = strings.TrimSpace(opts.Categories.MovieEnriched)
 	opts.Categories.AnimePending = strings.TrimSpace(opts.Categories.AnimePending)
+	opts.Categories.AnimeEnriched = strings.TrimSpace(opts.Categories.AnimeEnriched)
 	opts.RemuxTag = strings.TrimSpace(opts.RemuxTag)
 
 	return &Service{
@@ -152,19 +176,27 @@ func (s *Service) List(ctx context.Context, contentType domain.DownloadCategory)
 			items = append(items, Item{
 				Hash:        t.Hash,
 				Name:        t.Name,
+				Category:    firstNonEmptyCategory(t.Category, category),
 				ContentType: contentType,
 				Size:        t.Size,
 				NumFiles:    t.NumFiles,
+				AddedOn:     t.AddedOn,
 				State:       t.State,
 				Progress:    t.Progress,
 				CanAnalyze:  true,
 				CanDelete:   true,
 			})
 		}
+		sortItems(items)
 		return items, nil
 	}
 
-	return s.buildAnimeItems(ctx, torrents)
+	items, err := s.buildAnimeItems(ctx, torrents, category)
+	if err != nil {
+		return nil, err
+	}
+	sortItems(items)
+	return items, nil
 }
 
 // GetDeleteCandidate проверяет, что загрузка принадлежит выбранному типу и доступна для удаления.
@@ -175,12 +207,23 @@ func (s *Service) GetDeleteCandidate(ctx context.Context, contentType domain.Dow
 }
 
 func (s *Service) getDeleteCandidate(ctx context.Context, contentType domain.DownloadCategory, hash string) (Item, artifactSummary, error) {
-	if _, err := s.categoryFor(contentType); err != nil {
+	pendingCat, err := s.categoryFor(contentType)
+	if err != nil {
 		return Item{}, artifactSummary{}, err
 	}
 	hash = strings.TrimSpace(hash)
 	if hash == "" {
 		return Item{}, artifactSummary{}, ErrDownloadNotFound
+	}
+
+	if s.history != nil {
+		completed, chkErr := s.history.IsCompletedHash(ctx, hash)
+		if chkErr != nil {
+			return Item{}, artifactSummary{}, fmt.Errorf("check completed history hash: %w", chkErr)
+		}
+		if completed {
+			return Item{}, artifactSummary{}, ErrDeleteCompletedForbidden
+		}
 	}
 
 	items, err := s.List(ctx, contentType)
@@ -209,6 +252,48 @@ func (s *Service) getDeleteCandidate(ctx context.Context, contentType domain.Dow
 		return *item, summary, nil
 	}
 
+	return s.findTargetRedownloadCandidate(ctx, contentType, pendingCat, hash)
+}
+
+func (s *Service) findTargetRedownloadCandidate(
+	ctx context.Context,
+	contentType domain.DownloadCategory,
+	pendingCat, hash string,
+) (Item, artifactSummary, error) {
+	enrichedCat := s.enrichedCategoryFor(contentType)
+	if enrichedCat == "" || enrichedCat == pendingCat || s.targetRedownload == nil {
+		return Item{}, artifactSummary{}, ErrDownloadNotFound
+	}
+	ok, err := s.targetRedownload(ctx, contentType, hash)
+	if err != nil {
+		return Item{}, artifactSummary{}, err
+	}
+	if !ok {
+		return Item{}, artifactSummary{}, ErrDownloadNotFound
+	}
+	torrents, err := s.client.ListByCategory(ctx, enrichedCat)
+	if err != nil {
+		return Item{}, artifactSummary{}, fmt.Errorf("list target downloads for %s: %w", contentType, err)
+	}
+	for i := range torrents {
+		t := &torrents[i]
+		if strings.TrimSpace(t.Hash) != hash {
+			continue
+		}
+		return Item{
+			Hash:        t.Hash,
+			Name:        t.Name,
+			Category:    firstNonEmptyCategory(t.Category, enrichedCat),
+			ContentType: contentType,
+			Size:        t.Size,
+			NumFiles:    t.NumFiles,
+			AddedOn:     t.AddedOn,
+			State:       t.State,
+			Progress:    t.Progress,
+			CanAnalyze:  true,
+			CanDelete:   true,
+		}, artifactSummary{}, nil
+	}
 	return Item{}, artifactSummary{}, ErrDownloadNotFound
 }
 
@@ -292,7 +377,20 @@ func (s *Service) categoryFor(contentType domain.DownloadCategory) (string, erro
 	}
 }
 
-func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent) ([]Item, error) {
+func (s *Service) enrichedCategoryFor(contentType domain.DownloadCategory) string {
+	switch contentType {
+	case domain.CategorySerial:
+		return s.opts.Categories.SeriesEnriched
+	case domain.CategoryKino:
+		return s.opts.Categories.MovieEnriched
+	case domain.CategoryAnime:
+		return s.opts.Categories.AnimeEnriched
+	default:
+		return ""
+	}
+}
+
+func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent, fallbackCategory string) ([]Item, error) {
 	hashes := make([]string, 0, len(torrents))
 	for i := range torrents {
 		hashes = append(hashes, torrents[i].Hash)
@@ -311,7 +409,7 @@ func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent) ([]It
 	for i := range torrents {
 		t := &torrents[i]
 		st, hasState := states[t.Hash]
-		item, keep := s.buildAnimeItem(t, st, hasState)
+		item, keep := s.buildAnimeItem(t, fallbackCategory, st, hasState)
 		if keep {
 			items = append(items, item)
 		}
@@ -320,13 +418,15 @@ func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent) ([]It
 	return items, nil
 }
 
-func (s *Service) buildAnimeItem(t *Torrent, st domain.AnimeHistoryState, hasState bool) (Item, bool) {
+func (s *Service) buildAnimeItem(t *Torrent, fallbackCategory string, st domain.AnimeHistoryState, hasState bool) (Item, bool) {
 	item := Item{
 		Hash:        t.Hash,
 		Name:        t.Name,
+		Category:    firstNonEmptyCategory(t.Category, fallbackCategory),
 		ContentType: domain.CategoryAnime,
 		Size:        t.Size,
 		NumFiles:    t.NumFiles,
+		AddedOn:     t.AddedOn,
 		State:       t.State,
 		Progress:    t.Progress,
 		CanAnalyze:  true,
@@ -386,4 +486,23 @@ func (s *Service) buildAnimeItem(t *Torrent, st domain.AnimeHistoryState, hasSta
 
 func (s *Service) hasRemuxTag(tags []string) bool {
 	return domain.HasRemuxTag(tags, s.opts.RemuxTag)
+}
+
+func firstNonEmptyCategory(raw, fallback string) string {
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func sortItems(items []Item) {
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].AddedOn != items[j].AddedOn {
+			return items[i].AddedOn > items[j].AddedOn
+		}
+		if items[i].Name != items[j].Name {
+			return items[i].Name < items[j].Name
+		}
+		return items[i].Hash < items[j].Hash
+	})
 }

@@ -9,6 +9,7 @@ type Download struct {
 	ContentPath string  `json:"content_path"`
 	Size        int64   `json:"size"`
 	NumFiles    int     `json:"num_files"`
+	AddedOn     int64   `json:"added_on"`
 	State       string  `json:"state"`
 	Progress    float64 `json:"progress"`
 	AutoTMM     bool    `json:"auto_tmm"`
