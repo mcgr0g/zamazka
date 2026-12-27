@@ -73,7 +73,7 @@
   - _Requirements: 1.1, 1.2, 1.5, 3.4, 4.2, 4.3, 5.1, 5.3_
 
 - [ ] 4. Серверный Web UI: «Обзор», «Загрузки» и экран 10 «Перезагрузка»
-- [ ] 4.1 Отобразить интервал проверки по расписанию на экране «Обзор» при `strategy = "auto"`
+- [x] 4.1 Отобразить интервал проверки по расписанию на экране «Обзор» при `strategy = "auto"`
   - Добавить `RedownloadScanMin int` в `internal/usecase/environment/info.go` и пробросить его в `cmd/zamazka/welcome_info.go` (с тестами `welcome_info_test.go`).
   - Обновить `internal/web/welcome.go` и `internal/web/templates/welcome.html`: показывать строку «Проверка по расписанию: каждые N мин» в блоке «Дополнительные настройки» только при `strategy == auto`.
   - Синхронизировать `docs/specs/welcome/requirements.md`, покрыть тестами `internal/web/welcome_test.go` и пройти `mise run task-check ./internal/usecase/environment ./internal/web ./cmd/zamazka`.

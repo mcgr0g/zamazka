@@ -60,6 +60,7 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 		},
 		Redownload: config.RedownloadConfig{
 			Strategy: domain.RedownloadAuto,
+			ScanMin:  7,
 		},
 		//nolint:gosec // G101: тестовые учётные данные для проверки редактирования URL
 		ExternalLookup: config.ExternalLookupConfig{
@@ -83,6 +84,7 @@ func TestBuildWelcomeInfoProjectsSettingsAndSanitizesAddress(t *testing.T) {
 	require.Equal(t, domain.StrategyRemux, info.AnimeStrategy)
 	require.Equal(t, "zamazano", info.AnimeRemuxTag)
 	require.Equal(t, domain.RedownloadAuto, info.RedownloadStrategy)
+	require.Equal(t, 7, info.RedownloadScanMin)
 	require.True(t, info.ExternalLookupEnabled)
 	require.Equal(t, domain.ExternalLookupReady, info.ExternalLookupStatus)
 	require.Equal(t, domain.ExternalLookupMisconfigNone, info.ExternalLookupMisconfigReason)

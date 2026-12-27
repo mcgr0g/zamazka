@@ -40,6 +40,7 @@ type Info struct {
 	AnimeStrategy                 domain.AnimeStrategy
 	AnimeRemuxTag                 string
 	RedownloadStrategy            domain.RedownloadStrategy
+	RedownloadScanMin             int
 	ExternalLookupEnabled         bool
 	ExternalLookupStatus          domain.ExternalLookupStatusKind
 	ExternalLookupMisconfigReason domain.ExternalLookupMisconfigReason

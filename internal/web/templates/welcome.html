@@ -164,6 +164,12 @@
               <th scope="row">Стратегия перезагрузки</th>
               <td><code class="break-value">{{.RedownloadStrategy}}</code></td>
             </tr>
+            {{- if .ShowRedownloadSchedule}}
+            <tr>
+              <th scope="row">Проверка по расписанию</th>
+              <td><code class="break-value">{{.RedownloadScheduleLabel}}</code></td>
+            </tr>
+            {{- end}}
             <tr>
               <th scope="row">Внешний поиск названия</th>
               <td>

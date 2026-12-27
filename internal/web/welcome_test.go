@@ -181,6 +181,27 @@ func TestWelcomeTemplateTLSRemuxEmptyCategoryAndRootPrefix(t *testing.T) {
 	require.Equal(t, 1, strings.Count(raw, "movies-pending"))
 }
 
+func TestWelcomeTemplateRedownloadSchedule(t *testing.T) {
+	t.Run("manual hides schedule row", func(t *testing.T) {
+		info := sampleWelcomeInfo()
+		info.RedownloadStrategy = domain.RedownloadManual
+		info.RedownloadScanMin = 5
+
+		raw, _ := renderWelcomeDoc(t, "", &info, false)
+		require.NotContains(t, raw, "Проверка по расписанию")
+	})
+
+	t.Run("auto displays schedule interval", func(t *testing.T) {
+		info := sampleWelcomeInfo()
+		info.RedownloadStrategy = domain.RedownloadAuto
+		info.RedownloadScanMin = 10
+
+		raw, _ := renderWelcomeDoc(t, "", &info, false)
+		require.Contains(t, raw, "Проверка по расписанию")
+		require.Contains(t, raw, "каждые 10 мин")
+	})
+}
+
 func TestWelcomeTemplateConnectionStatesAndConfigWriteFailure(t *testing.T) {
 	t.Run("failed connection shows reason and keeps settings", func(t *testing.T) {
 		info := sampleWelcomeInfo()

@@ -3,6 +3,7 @@ package web
 import (
 	_ "embed"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -64,6 +65,8 @@ type welcomeViewData struct {
 	AnimeStrategy                 string
 	AnimeRemuxTag                 string
 	RedownloadStrategy            string
+	ShowRedownloadSchedule        bool
+	RedownloadScheduleLabel       string
 	ExternalLookupEnabled         bool
 	ExternalLookupLabel           string
 	ExternalLookupTagClass        string
@@ -140,6 +143,10 @@ func buildWelcomeViewDataWithPaths(
 		AnimeStrategy:      formatAnimeStrategy(info.AnimeStrategy),
 		AnimeRemuxTag:      nonEmptyOr(info.AnimeRemuxTag, emptyValueLabel),
 		RedownloadStrategy: formatRedownloadStrategy(info.RedownloadStrategy),
+	}
+	if info.RedownloadStrategy == domain.RedownloadAuto && info.RedownloadScanMin > 0 {
+		data.ShowRedownloadSchedule = true
+		data.RedownloadScheduleLabel = fmt.Sprintf("каждые %d мин", info.RedownloadScanMin)
 	}
 
 	applyExternalLookupConfig(&data, info, false)

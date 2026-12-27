@@ -57,6 +57,7 @@ func buildWelcomeInfo(version string, cfg *config.Config, conn startupConnection
 		info.AnimeStrategy = cfg.AnimeProcessing.Strategy
 		info.AnimeRemuxTag = cfg.AnimeProcessing.RemuxTag
 		info.RedownloadStrategy = cfg.Redownload.Strategy
+		info.RedownloadScanMin = cfg.Redownload.ScanMin
 		status := cfg.ExternalLookup.Status
 		if status == "" {
 			if cfg.ExternalLookup.Enabled {
