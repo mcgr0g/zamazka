@@ -15,7 +15,7 @@
   - _Depends: 1.1_
   - _Requirements: 4.3_
 
-- [ ] 2. Конфигурация, SQLite-хранилище и прикладной сервис перезагрузок
+- [x] 2. Конфигурация, SQLite-хранилище и прикладной сервис перезагрузок
 - [x] 2.1 (P) Добавить необязательный параметр `redownload.scan_min` в конфигурацию и синхронизировать документацию настроек
   - Добавить `scan_min = 5` в `[redownload]` встроенного `internal/infra/config/config.toml` и поле `ScanMin int` (`mapstructure:"scan_min"`) в `RedownloadConfig` (`internal/infra/config/config.go`, `load_error.go`): подставлять значение по умолчанию `5` при отсутствии ключа в пользовательском файле и валидировать `>= 1` при явном задании (сохраняя фатальность неверного типа).
   - Покрыть кейсы отсутствия ключа, `0`/`-1` и положительного значения в `internal/infra/config/config_test.go` и `validation_test.go`, синхронизировать `docs/specs/configuration/requirements.md` и `docs/operations/configuration.md`, подтвердить `mise run task-check ./internal/infra/config`.
@@ -35,7 +35,7 @@
   - _Boundary: Redownload Planner (internal/usecase/redownload/interface.go, planner*)_
   - _Depends: 1.1, 1.2_
   - _Requirements: 2.2, 2.3, 4.1, 4.2, 4.3, 5.5_
-- [ ] 2.4 Реализовать прикладной сервис перезагрузок и расписание `auto` (`internal/usecase/redownload/service.go`)
+- [x] 2.4 Реализовать прикладной сервис перезагрузок и расписание `auto` (`internal/usecase/redownload/service.go`)
   - Реализовать `internal/usecase/redownload/service.go`: `EvaluateSection` для категорий ожидания и целевых категорий с кросс-типовым исключением `ListCompletedHashes` и тихим пропуском несовпавших/ручных/забытых/незавершённых раздач целевой категории, `IsTargetRedownload`, `Inspect`, `Apply` (повторная проверка 100% готовности, сходства, отсутствия `oldHash`, перекрытия `remux`, `FilesFingerprint` и `DryRun`), `ScanAuto` по обеим категориям с защитой от зацикливания `(hash, filesFingerprint)` и `StartBackground`/`Wait`.
   - Покрыть unit-тестами `internal/usecase/redownload/service_test.go` (живая старая загрузка в `manual` и `auto`, ошибки qBittorrent без мутаций, целевые категории и тихий пропуск ручных/забытых, `ScanAuto` + сброс анти-зацикливания при смене отпечатка, гонки под `-race`) и пройти `mise run task-check ./internal/usecase/redownload`.
   - _Boundary: Redownload Service (internal/usecase/redownload/service*)_
