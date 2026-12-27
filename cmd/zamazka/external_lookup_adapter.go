@@ -19,7 +19,7 @@ func newQBExternalLookupAdapter(client qbtypes.Client) *qbExternalLookupAdapter 
 		return nil
 	}
 	return &qbExternalLookupAdapter{
-		base: newQBAnalysisClient(client, ""),
+		base: newQBAnalysisClient(client, "", "", nil),
 	}
 }
 

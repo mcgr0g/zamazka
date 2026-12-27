@@ -14,16 +14,28 @@ import (
 	"zamazka/internal/usecase/seriesanalysis"
 )
 
+type completedHashChecker interface {
+	IsCompletedHash(ctx context.Context, hash string) (bool, error)
+}
+
 // qbAnalysisClient инкапсулирует общую read-only логику чтения раздачи и её файлов из qBittorrent.
 type qbAnalysisClient struct {
 	client          qbtypes.Client
 	pendingCategory string
+	targetCategory  string
+	completed       completedHashChecker
 }
 
-func newQBAnalysisClient(client qbtypes.Client, pendingCategory string) qbAnalysisClient {
+func newQBAnalysisClient(
+	client qbtypes.Client,
+	pendingCategory, targetCategory string,
+	completed completedHashChecker,
+) qbAnalysisClient {
 	return qbAnalysisClient{
 		client:          client,
 		pendingCategory: strings.TrimSpace(pendingCategory),
+		targetCategory:  strings.TrimSpace(targetCategory),
+		completed:       completed,
 	}
 }
 
@@ -32,19 +44,42 @@ func (c qbAnalysisClient) getDownload(ctx context.Context, hash string) (qbtypes
 		return qbtypes.Download{}, domain.ErrAnalysisQBittorrentUnavailable
 	}
 
+	targetHash := strings.TrimSpace(hash)
 	items, err := c.client.GetDownloads(ctx, c.pendingCategory)
 	if err != nil {
 		return qbtypes.Download{}, mapQBAnalysisError(err)
 	}
+	if found, ok := findDownloadByHash(items, targetHash); ok {
+		return found, nil
+	}
 
-	targetHash := strings.TrimSpace(hash)
-	for i := range items {
-		if items[i].Hash == targetHash {
-			return items[i], nil
+	if c.targetCategory != "" && c.targetCategory != c.pendingCategory && c.completed != nil {
+		done, chkErr := c.completed.IsCompletedHash(ctx, targetHash)
+		if chkErr != nil {
+			return qbtypes.Download{}, fmt.Errorf("check completed history hash: %w", chkErr)
+		}
+		if done {
+			return qbtypes.Download{}, domain.ErrAnalysisDownloadNotFound
+		}
+		targetItems, targetErr := c.client.GetDownloads(ctx, c.targetCategory)
+		if targetErr != nil {
+			return qbtypes.Download{}, mapQBAnalysisError(targetErr)
+		}
+		if found, ok := findDownloadByHash(targetItems, targetHash); ok {
+			return found, nil
 		}
 	}
 
 	return qbtypes.Download{}, domain.ErrAnalysisDownloadNotFound
+}
+
+func findDownloadByHash(items []qbtypes.Download, targetHash string) (qbtypes.Download, bool) {
+	for i := range items {
+		if items[i].Hash == targetHash {
+			return items[i], true
+		}
+	}
+	return qbtypes.Download{}, false
 }
 
 func (c qbAnalysisClient) getFiles(ctx context.Context, hash string) ([]qbtypes.File, error) {
@@ -116,9 +151,13 @@ type qbMovieAnalysisAdapter struct {
 	base qbAnalysisClient
 }
 
-func newQBMovieAnalysisAdapter(client qbtypes.Client, movieCategory string) movieanalysis.TorrentReader {
+func newQBMovieAnalysisAdapter(
+	client qbtypes.Client,
+	pendingCategory, targetCategory string,
+	completed completedHashChecker,
+) movieanalysis.TorrentReader {
 	return &qbMovieAnalysisAdapter{
-		base: newQBAnalysisClient(client, movieCategory),
+		base: newQBAnalysisClient(client, pendingCategory, targetCategory, completed),
 	}
 }
 
@@ -150,9 +189,13 @@ type qbSeriesAnalysisAdapter struct {
 	base qbAnalysisClient
 }
 
-func newQBSeriesAnalysisAdapter(client qbtypes.Client, seriesCategory string) seriesanalysis.TorrentReader {
+func newQBSeriesAnalysisAdapter(
+	client qbtypes.Client,
+	pendingCategory, targetCategory string,
+	completed completedHashChecker,
+) seriesanalysis.TorrentReader {
 	return &qbSeriesAnalysisAdapter{
-		base: newQBAnalysisClient(client, seriesCategory),
+		base: newQBAnalysisClient(client, pendingCategory, targetCategory, completed),
 	}
 }
 
@@ -185,10 +228,15 @@ type qbAnimeAnalysisAdapter struct {
 	base qbAnalysisClient
 }
 
-// newQBAnimeAnalysisAdapter создаёт read-only адаптер чтения аниме-раздач для настроенной категории.
-func newQBAnimeAnalysisAdapter(client qbtypes.Client, animeCategory string) animeanalysis.TorrentReader {
+// newQBAnimeAnalysisAdapter создаёт read-only адаптер чтения аниме-раздач для категории ожидания
+// и (для незавершённых в истории перезагрузок) целевой категории.
+func newQBAnimeAnalysisAdapter(
+	client qbtypes.Client,
+	pendingCategory, targetCategory string,
+	completed completedHashChecker,
+) animeanalysis.TorrentReader {
 	return &qbAnimeAnalysisAdapter{
-		base: newQBAnalysisClient(client, animeCategory),
+		base: newQBAnalysisClient(client, pendingCategory, targetCategory, completed),
 	}
 }
 

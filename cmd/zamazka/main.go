@@ -228,15 +228,15 @@ func runConnected(
 	animeParser := newAnimeParserFromConfig(cfg)
 
 	movieAnalysisSvc := movieanalysis.NewService(
-		newQBMovieAnalysisAdapter(qbClient, cfg.QBittorrent.CategoryMoviePending),
+		newQBMovieAnalysisAdapter(qbClient, cfg.QBittorrent.CategoryMoviePending, cfg.QBittorrent.CategoryMovieEnriched, repo),
 		movieParser,
 	)
 	seriesAnalysisSvc := seriesanalysis.NewService(
-		newQBSeriesAnalysisAdapter(qbClient, cfg.QBittorrent.CategorySeriesPending),
+		newQBSeriesAnalysisAdapter(qbClient, cfg.QBittorrent.CategorySeriesPending, cfg.QBittorrent.CategorySeriesEnriched, repo),
 		seriesParser,
 	)
 	animeAnalysisSvc := animeanalysis.NewService(
-		newQBAnimeAnalysisAdapter(qbClient, cfg.QBittorrent.CategoryAnimePending),
+		newQBAnimeAnalysisAdapter(qbClient, cfg.QBittorrent.CategoryAnimePending, cfg.QBittorrent.CategoryAnimeEnriched, repo),
 		repo,
 		mkvChecker,
 		animeParser,

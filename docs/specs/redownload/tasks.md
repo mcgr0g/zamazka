@@ -42,7 +42,7 @@
   - _Depends: 2.3_
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 2.1, 2.3, 2.4, 3.2, 3.3, 3.4, 4.4, 4.5, 5.1, 5.2, 5.5_
 
-- [ ] 3. Расширение смежных сервисов (`applyprocessing`, `animeprocessing`, `downloads`) и адаптеров `cmd/zamazka`
+- [x] 3. Расширение смежных сервисов (`applyprocessing`, `animeprocessing`, `downloads`) и адаптеров `cmd/zamazka`
 - [x] 3.1 Расширить `applyprocessing`: работа на месте в целевой категории, `ReplaceHistory` и очистка устаревших `external_files`
   - Расширить `internal/usecase/applyprocessing/interface.go`, `service.go` и `sync_apply.go`: добавить локальный потребительский интерфейс `ScopeCleaner` (по образцу `animeprocessing.ScopeCleaner`, без импорта `internal/infra/historyfs`) и метод `SetScopeCleaner`; допустить `dl.Category == spec.targetCategory` при `!IsCompletedHash(ctx, spec.hash)` с пропуском `SetCategory` и `waitForTorrentMove`; добавить `lockMutationPair` (детерминированная двойная блокировка по `min/max` хешу), вызов `ReplaceCompletedKinoHash`/`ReplaceCompletedSerialHash` при `ReplaceHistory != nil` и очистку возвращённых устаревших собственных `external_files` через `ScopeCleaner` с нефатальным предупреждением при ошибке уборки.
   - Атомарно обновить тестовый стаб `guardCoordRepo` в `cmd/zamazka/torrent_mutation_guard_test.go` под расширенный `applyprocessing.HistoryStore` (сохраняя сборку `./...`).
@@ -64,7 +64,7 @@
   - _Boundary: Downloads & QBT Types (internal/infra/qbittorrent/types, internal/usecase/downloads, cmd/zamazka/downloads_adapter*, download-list requirements)_
   - _Depends: 2.2, 3.2_
   - _Requirements: 5.3, 5.6_
-- [ ] 3.4 Реализовать адаптеры `redownload_adapter.go` и поддержать целевые категории в `analysis_adapter.go`
+- [x] 3.4 Реализовать адаптеры `redownload_adapter.go` и поддержать целевые категории в `analysis_adapter.go`
   - Создать `cmd/zamazka/redownload_adapter.go` (`qbRedownloadAdapter` с пробросом `AddedOn` и классификацией ошибок через `safeQBHistoryError` и `%w`, `applyRedownloadAdapter` поверх `applyprocessing.Service`) и покрыть табличными тестами `cmd/zamazka/redownload_adapter_test.go`.
   - Расширить `cmd/zamazka/analysis_adapter.go` (`qbAnalysisClient` с `targetCategory` и `CompletedHashChecker`): искать сначала в `pendingCategory`, затем в `targetCategory` только при `!IsCompletedHash(ctx, hash)`; атомарно обновить вызовы конструкторов в `cmd/zamazka/main.go` и `cmd/zamazka/external_lookup_adapter.go` (передавая `"", nil` для сохранения кросс-категорийного поиска без шимов совместимости) и покрыть тестами `cmd/zamazka/analysis_adapter_test.go`.
   - Пройти `mise run task-check ./cmd/zamazka`.

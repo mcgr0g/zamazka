@@ -89,19 +89,19 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 	t.Run("nil client returns ErrAnalysisQBittorrentUnavailable for movie, series, and anime", func(t *testing.T) {
 		t.Parallel()
 
-		movieAdapter := newQBMovieAnalysisAdapter(nil, "radarr")
+		movieAdapter := newQBMovieAnalysisAdapter(nil, "radarr", "movie", nil)
 		_, err := movieAdapter.GetDownload(ctx, "h1")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 		_, err = movieAdapter.GetFiles(ctx, "h1")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 
-		seriesAdapter := newQBSeriesAnalysisAdapter(nil, "sonarr")
+		seriesAdapter := newQBSeriesAnalysisAdapter(nil, "sonarr", "series", nil)
 		_, err = seriesAdapter.GetDownload(ctx, "h2")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 		_, err = seriesAdapter.GetFiles(ctx, "h2")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 
-		animeAdapter := newQBAnimeAnalysisAdapter(nil, "ani-raw")
+		animeAdapter := newQBAnimeAnalysisAdapter(nil, "ani-raw", "ani-ready", nil)
 		_, err = animeAdapter.GetDownload(ctx, "h3")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 		_, err = animeAdapter.GetFiles(ctx, "h3")
@@ -130,7 +130,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 						return nil, tc.err
 					},
 					filesErr: tc.err,
-				}, "radarr")
+				}, "radarr", "", nil)
 				_, err := movieAdapter.GetDownload(ctx, "h1")
 				require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 				_, err = movieAdapter.GetFiles(ctx, "h1")
@@ -141,7 +141,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 						return nil, tc.err
 					},
 					filesErr: tc.err,
-				}, "sonarr")
+				}, "sonarr", "", nil)
 				_, err = seriesAdapter.GetDownload(ctx, "h2")
 				require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 				_, err = seriesAdapter.GetFiles(ctx, "h2")
@@ -153,7 +153,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 					},
 					filesErr: tc.err,
 				}
-				animeAdapter := newQBAnimeAnalysisAdapter(animeClient, "ani-raw")
+				animeAdapter := newQBAnimeAnalysisAdapter(animeClient, "ani-raw", "", nil)
 				_, err = animeAdapter.GetDownload(ctx, "h3")
 				require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 				_, err = animeAdapter.GetFiles(ctx, "h3")
@@ -169,7 +169,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 		movieAdapter := newQBMovieAnalysisAdapter(&fakeQBAnalysisClient{
 			downloads: []qbtypes.Download{{Hash: "other", Name: "Other", Category: "radarr"}},
 			filesErr:  errors.New("API error 404: Not Found"),
-		}, "radarr")
+		}, "radarr", "", nil)
 		_, err := movieAdapter.GetDownload(ctx, "missing")
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 		_, err = movieAdapter.GetFiles(ctx, "missing")
@@ -183,7 +183,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 		movieAdapter := newQBMovieAnalysisAdapter(&fakeQBAnalysisClient{
 			downloadsFn: func(context.Context, string) ([]qbtypes.Download, error) { return nil, rawErr },
 			filesErr:    rawErr,
-		}, "radarr")
+		}, "radarr", "", nil)
 		_, err := movieAdapter.GetDownload(ctx, "h1")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentRejected)
 		require.NotContains(t, err.Error(), "secret internal body")
@@ -195,7 +195,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 		seriesAdapter := newQBSeriesAnalysisAdapter(&fakeQBAnalysisClient{
 			downloads: []qbtypes.Download{{Hash: "other", Name: "Other", Category: "sonarr"}},
 			filesErr:  errors.New("API error 404: Not Found"),
-		}, "sonarr")
+		}, "sonarr", "", nil)
 		_, err = seriesAdapter.GetDownload(ctx, "missing")
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 		_, err = seriesAdapter.GetFiles(ctx, "missing")
@@ -205,7 +205,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 			downloads: []qbtypes.Download{{Hash: "other", Name: "Other", Category: "ani-raw"}},
 			filesErr:  errors.New("API error 404: Not Found"),
 		}
-		animeAdapter := newQBAnimeAnalysisAdapter(animeClient, "ani-raw")
+		animeAdapter := newQBAnimeAnalysisAdapter(animeClient, "ani-raw", "", nil)
 		_, err = animeAdapter.GetDownload(ctx, "missing")
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 		_, err = animeAdapter.GetFiles(ctx, "missing")
@@ -226,7 +226,7 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 			downloads: []qbtypes.Download{{Hash: "h1", Name: "Dune (2021)", Category: "radarr", Size: 2048}},
 			files:     []qbtypes.File{{Name: "Dune (2021).mkv", Size: 2048}},
 		}
-		adapter := newQBMovieAnalysisAdapter(client, " radarr ")
+		adapter := newQBMovieAnalysisAdapter(client, " radarr ", "", nil)
 
 		dl, err := adapter.GetDownload(ctx, " h1 ")
 		require.NoError(t, err)
@@ -261,7 +261,7 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 				{Name: "Frieren/02.mkv", Size: 2048},
 			},
 		}
-		adapter := newQBSeriesAnalysisAdapter(client, " sonarr ")
+		adapter := newQBSeriesAnalysisAdapter(client, " sonarr ", "", nil)
 
 		dl, err := adapter.GetDownload(ctx, " s1 ")
 		require.NoError(t, err)
@@ -304,7 +304,7 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 				{Name: "Dungeon Meshi/Rus Sub/01.ass", Size: 128},
 			},
 		}
-		adapter := newQBAnimeAnalysisAdapter(client, " ani-raw ")
+		adapter := newQBAnimeAnalysisAdapter(client, " ani-raw ", "", nil)
 
 		dl, err := adapter.GetDownload(ctx, " a1 ")
 		require.NoError(t, err)
@@ -331,7 +331,7 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 	t.Run("anime adapter resolves target category save path and maps errors", func(t *testing.T) {
 		t.Parallel()
 
-		nilAdapter := newQBAnimeAnalysisAdapter(nil, "ani-raw")
+		nilAdapter := newQBAnimeAnalysisAdapter(nil, "ani-raw", "", nil)
 		_, err := nilAdapter.GetCategorySavePath(ctx, "ani-ready")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
 
@@ -341,7 +341,7 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 				"empty-path": {Name: "empty-path", SavePath: "   "},
 			},
 		}
-		adapter := newQBAnimeAnalysisAdapter(client, "ani-raw")
+		adapter := newQBAnimeAnalysisAdapter(client, "ani-raw", "", nil)
 
 		savePath, err := adapter.GetCategorySavePath(ctx, " ani-ready ")
 		require.NoError(t, err)
@@ -359,5 +359,67 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 		client.categoriesErr = &qbtypes.ConnectionError{Kind: qbtypes.ConnectionNetwork}
 		_, err = adapter.GetCategorySavePath(ctx, "ani-ready")
 		require.ErrorIs(t, err, domain.ErrAnalysisQBittorrentUnavailable)
+	})
+}
+
+type stubCompletedHashChecker struct {
+	done bool
+	err  error
+}
+
+func (s stubCompletedHashChecker) IsCompletedHash(context.Context, string) (bool, error) {
+	return s.done, s.err
+}
+
+func TestQBAnalysisAdapter_TargetCategoryFallback(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	makeClient := func() (*fakeQBAnalysisClient, *[]string) {
+		var queried []string
+		client := &fakeQBAnalysisClient{
+			downloadsFn: func(_ context.Context, cat string) ([]qbtypes.Download, error) {
+				queried = append(queried, cat)
+				if cat == "series" {
+					return []qbtypes.Download{{Hash: "h-target", Name: "Severance", Category: "series"}}, nil
+				}
+				return nil, nil
+			},
+		}
+		return client, &queried
+	}
+
+	t.Run("allows unregistered torrent in target category", func(t *testing.T) {
+		client, queried := makeClient()
+		adapter := newQBSeriesAnalysisAdapter(client, "sonarr", "series", stubCompletedHashChecker{done: false})
+		dl, err := adapter.GetDownload(ctx, "h-target")
+		require.NoError(t, err)
+		require.Equal(t, "series", dl.Category)
+		require.Equal(t, []string{"sonarr", "series"}, *queried)
+	})
+
+	t.Run("rejects completed torrent in target category without querying target", func(t *testing.T) {
+		client, queried := makeClient()
+		adapter := newQBSeriesAnalysisAdapter(client, "sonarr", "series", stubCompletedHashChecker{done: true})
+		_, err := adapter.GetDownload(ctx, "h-target")
+		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
+		require.Equal(t, []string{"sonarr"}, *queried)
+	})
+
+	t.Run("refuses target category fallback when checker is nil", func(t *testing.T) {
+		client, queried := makeClient()
+		adapter := newQBSeriesAnalysisAdapter(client, "sonarr", "series", nil)
+		_, err := adapter.GetDownload(ctx, "h-target")
+		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
+		require.Equal(t, []string{"sonarr"}, *queried)
+	})
+
+	t.Run("propagates checker error", func(t *testing.T) {
+		client, queried := makeClient()
+		wantErr := errors.New("db offline")
+		adapter := newQBSeriesAnalysisAdapter(client, "sonarr", "series", stubCompletedHashChecker{err: wantErr})
+		_, err := adapter.GetDownload(ctx, "h-target")
+		require.ErrorIs(t, err, wantErr)
+		require.Equal(t, []string{"sonarr"}, *queried)
 	})
 }
