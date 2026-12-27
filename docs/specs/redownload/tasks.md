@@ -1,0 +1,111 @@
+# Implementation Plan
+
+- [ ] 1. Доменные контракты перезагрузки, сопоставление и оценка переиспользования `remux`
+- [ ] 1.1 Определить доменные контракты перезагрузки, `ReplaceHistory`, предикат готовности и логику сопоставления файлов
+  - Создать `internal/domain/redownload.go` с типами перезагрузки (`HistoryReplaceTarget`, `RedownloadChangeKind`, `RedownloadMatchStatus`, `RedownloadBlockReason` включая `BlockRemuxTargetOverlap`, `RedownloadFileDiff`, `TargetRedownloadItem`, `RedownloadSectionResult`), предикатом `IsDownloadCompleteForRedownload` (белый список завершённых состояний qBittorrent 5 при `Progress >= 1.0`) и sentinel-ошибками `ErrRedownload*`, передавая многопольные входные структуры по указателю `*T`.
+  - Добавить опциональное поле `ReplaceHistory *HistoryReplaceTarget` (`json:"replace_history,omitempty"`) в `internal/domain/dto_movie_analysis.go`, `dto_series_analysis.go`, `dto_anime_analysis.go`, `dto_apply_processing.go`, `dto_anime_processing.go` и `processing_history.go`.
+  - Реализовать `internal/domain/redownload_match.go` (`EvaluateRedownloadMatch`): нормализация путей с отсечением меняющейся корневой папки, классификация трёх видов изменений (`size_changed`, `files_added`, `files_renamed`) и `identical_files`, отклонение совпадения только по общему каталогу категории или имени папки и обработка неоднозначности (`BlockAmbiguousMatch`).
+  - Подтвердить unit-тестами `internal/domain/redownload_match_test.go` и прохождением `mise run task-check ./internal/domain`.
+  - _Boundary: Domain (internal/domain)_
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.6, 2.1, 4.4, 5.5_
+- [ ] 1.2 Реализовать чистую оценку переиспользования эпизодов `remux` с проверкой размеров исходных файлов
+  - Создать `internal/domain/redownload_remux.go` (`EvaluateRemuxRedownloadReuse`): сопоставление композиции эпизода по внутренним путям (с отсечением меняющейся корневой папки), сверка порядка/языка/группы дорожек, шрифтов, точных размеров исходных видео/дорожек/шрифтов (по старому и новому `InputSnapshot`) и расчётного целевого пути в актуальной целевой категории.
+  - Покрыть unit-тестами `internal/domain/redownload_remux_test.go` (пропуск неизменившегося эпизода, обязательная пересборка при смене размера исходного файла того же имени, смена порядка дорожек/шрифтов, смена целевого пути) и подтвердить `mise run task-check ./internal/domain`.
+  - _Boundary: Domain (internal/domain)_
+  - _Depends: 1.1_
+  - _Requirements: 4.3_
+
+- [ ] 2. Конфигурация, SQLite-хранилище и прикладной сервис перезагрузок
+- [ ] 2.1 (P) Добавить необязательный параметр `redownload.scan_min` в конфигурацию и синхронизировать документацию настроек
+  - Добавить `scan_min = 5` в `[redownload]` встроенного `internal/infra/config/config.toml` и поле `ScanMin int` (`mapstructure:"scan_min"`) в `RedownloadConfig` (`internal/infra/config/config.go`, `load_error.go`): подставлять значение по умолчанию `5` при отсутствии ключа в пользовательском файле и валидировать `>= 1` при явном задании (сохраняя фатальность неверного типа).
+  - Покрыть кейсы отсутствия ключа, `0`/`-1` и положительного значения в `internal/infra/config/config_test.go` и `validation_test.go`, синхронизировать `docs/specs/configuration/requirements.md` и `docs/operations/configuration.md`, подтвердить `mise run task-check ./internal/infra/config`.
+  - _Boundary: Config (internal/infra/config, config docs)_
+  - _Requirements: 3.1_
+- [ ] 2.2 (P) Реализовать SQLite-хранилище перезагрузок, кросс-типовой учёт завершённых хешей и замену хеша в `PublishRemuxCompletion`
+  - Обновить частичные индексы `idx_*_orphaned_path` в `internal/infra/db/migrations/001_init.up.sql` на завершённые записи (без фильтра `orphaned = 0`), удалить неиспользуемые `FindSerialByPath`, `FindKinoByPath`, `FindAnimeByPath` из `internal/infra/db/repository.go` и обновить затронутые тесты (`db_test.go`, `repository_downloads_test.go`, `processing_history_test.go`).
+  - Создать `internal/infra/db/redownload.go`: `ListCompletedForRedownload` (включая `orphaned = 1`, декодируя `InputSnapshot`, `EnrichmentFact`, метаданные и `external_files`), `ListCompletedHashes` (`UNION` по завершённым записям `kino`, `serial`, `anime`), `IsCompletedHash` (`EXISTS` по трём таблицам) и транзакционные `ReplaceCompletedKinoHash`, `ReplaceCompletedSerialHash`, `ReplaceCompletedFlatRenameHash` (сверка `(id, old_hash, expected_revision)`, замена `torrent_hash`, сброс `orphaned = 0`, перепривязка актуальных `external_files` и возврат устаревших собственных артефактов как `[]domain.HistoryScope`).
+  - Расширить `remuxFinalizationStage`, `StageRemuxCompletion`, `GetRemuxFinalization`, `ListRemuxFinalizations` и `PublishRemuxCompletion` в `internal/infra/db/processing_history.go` для сохранения/восстановления и двухфазной замены хеша при `ReplaceHistory != nil` (перенос в существующую строку `id`, удаление временной строки `new_hash`, перепривязка `external_files`, очистка `anime_remux_episodes`).
+  - Подтвердить интеграционными SQLite-тестами `internal/infra/db/redownload_test.go` (включая восстановление стадии с `ReplaceHistory`), синхронизировать `docs/system/data-model.md` и пройти `mise run task-check ./internal/infra/db`.
+  - _Boundary: Database (internal/infra/db, data-model.md)_
+  - _Depends: 1.1_
+  - _Requirements: 1.2, 4.1, 4.4, 4.5, 5.1, 5.3_
+- [ ] 2.3 (P) Реализовать контракты и планировщик перезагрузок `internal/usecase/redownload` (`interface.go`, `planner.go`)
+  - Создать `internal/usecase/redownload/interface.go` (минимальные потребительские интерфейсы `TorrentReader`, `HistoryStore`, `PlanApplier`, `MKVChecker`, `MutationGuard` и `Options` без импорта `internal/infra/*`) и `planner.go`: сборка `MovieRenamePlan`, `SeriesRenamePlan` и `AnimeEnrichmentPlan` (`flat_rename` и `remux`) с переносом актуальных исправлений из истории (включая `post-actions` и упорядоченные `VoiceGroups`/`SubtitleGroups`), проверкой предохранителей (`BlockMovieMultipleVideos`, `BlockPatternMismatch`, `BlockMissingAnimeGroup`, `BlockRemuxTargetOverlap`) и оценкой переиспользования эпизодов через `domain.EvaluateRemuxRedownloadReuse` + `MKVChecker`.
+  - Покрыть unit-тестами `internal/usecase/redownload/planner_test.go` (сериал с `custom_pattern`, фильм с 1 и 2 видеофайлами, аниме `flat_rename` и `remux`, перекрытие с `ani-ready`, отсутствие выбранной аниме-группы) и пройти `mise run task-check ./internal/usecase/redownload`.
+  - _Boundary: Redownload Planner (internal/usecase/redownload/interface.go, planner*)_
+  - _Depends: 1.1, 1.2_
+  - _Requirements: 2.2, 2.3, 4.1, 4.2, 4.3, 5.5_
+- [ ] 2.4 Реализовать прикладной сервис перезагрузок и расписание `auto` (`internal/usecase/redownload/service.go`)
+  - Реализовать `internal/usecase/redownload/service.go`: `EvaluateSection` для категорий ожидания и целевых категорий с кросс-типовым исключением `ListCompletedHashes` и тихим пропуском несовпавших/ручных/забытых/незавершённых раздач целевой категории, `IsTargetRedownload`, `Inspect`, `Apply` (повторная проверка 100% готовности, сходства, отсутствия `oldHash`, перекрытия `remux`, `FilesFingerprint` и `DryRun`), `ScanAuto` по обеим категориям с защитой от зацикливания `(hash, filesFingerprint)` и `StartBackground`/`Wait`.
+  - Покрыть unit-тестами `internal/usecase/redownload/service_test.go` (живая старая загрузка в `manual` и `auto`, ошибки qBittorrent без мутаций, целевые категории и тихий пропуск ручных/забытых, `ScanAuto` + сброс анти-зацикливания при смене отпечатка, гонки под `-race`) и пройти `mise run task-check ./internal/usecase/redownload`.
+  - _Boundary: Redownload Service (internal/usecase/redownload/service*)_
+  - _Depends: 2.3_
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 2.1, 2.3, 2.4, 3.2, 3.3, 3.4, 4.4, 4.5, 5.1, 5.2, 5.5_
+
+- [ ] 3. Расширение смежных сервисов (`applyprocessing`, `animeprocessing`, `downloads`) и адаптеров `cmd/zamazka`
+- [ ] 3.1 Расширить `applyprocessing`: работа на месте в целевой категории, `ReplaceHistory` и очистка устаревших `external_files`
+  - Расширить `internal/usecase/applyprocessing/interface.go`, `service.go` и `sync_apply.go`: добавить локальный потребительский интерфейс `ScopeCleaner` (по образцу `animeprocessing.ScopeCleaner`, без импорта `internal/infra/historyfs`) и метод `SetScopeCleaner`; допустить `dl.Category == spec.targetCategory` при `!IsCompletedHash(ctx, spec.hash)` с пропуском `SetCategory` и `waitForTorrentMove`; добавить `lockMutationPair` (детерминированная двойная блокировка по `min/max` хешу), вызов `ReplaceCompletedKinoHash`/`ReplaceCompletedSerialHash` при `ReplaceHistory != nil` и очистку возвращённых устаревших собственных `external_files` через `ScopeCleaner` с нефатальным предупреждением при ошибке уборки.
+  - Атомарно обновить тестовый стаб `guardCoordRepo` в `cmd/zamazka/torrent_mutation_guard_test.go` под расширенный `applyprocessing.HistoryStore` (сохраняя сборку `./...`).
+  - Покрыть unit-тестами `internal/usecase/applyprocessing/service_test.go` (работа на месте без `SetCategory`, запрет повторного применения завершённого хеша, замена хеша, очистка устаревших `external_files` при смене имени папки) и пройти `mise run task-check ./internal/usecase/applyprocessing ./cmd/zamazka`.
+  - _Boundary: Apply Processing (internal/usecase/applyprocessing, guardCoordRepo stub)_
+  - _Depends: 1.1, 2.2_
+  - _Requirements: 4.2, 4.4, 4.5, 5.4_
+- [ ] 3.2 Расширить `animeprocessing`: работа на месте `flat_rename`, двухфазный `remux` с `ReplaceHistory` и проверкой размеров
+  - Расширить `internal/usecase/animeprocessing/interface.go`, `service.go`, `flat_rename.go` и `remux.go`: в `flat_rename.go` пропускать `SetCategory` и `waitForTorrentMove` при `dl.Category == s.opts.EnrichedCategory && !IsCompletedHash(ctx, hash)`, поддержать `ReplaceHistory` (`lockMutationPair`, `ReplaceCompletedFlatRenameHash` и очистка устаревших собственных `external_files` через существующий `s.cleaner`); в `remux.go` и `service.go` сохранить `validateDistinctTargetDir`, использовать `lockMutationPair` (включая `recoverStageWithLock` и `RetryAnimeRemuxWithVerifier` при `stage.ReplaceHistory != nil`), пробросить `ReplaceHistory` в `RemuxCompletion`, исключить `ReplaceHistory.OldHash` из `foreignByKey` (загружая его `external_files` как собственные) и сверять размеры исходных файлов в `evaluateRemuxReuse` через `domain.EvaluateRemuxRedownloadReuse`.
+  - Атомарно обновить тестовый стаб `guardCoordRepo` в `cmd/zamazka/torrent_mutation_guard_test.go` под расширенный `animeprocessing.HistoryStore`.
+  - Покрыть unit-тестами `internal/usecase/animeprocessing/service_test.go` (работа на месте `flat_rename`, переиспользование MKV с проверкой размеров, отсутствие ложного `ErrAnimeProcTargetPathConflict` для `OldHash`, блокировка `validateDistinctTargetDir`, двухфазная публикация и восстановление стадии) и пройти `mise run task-check ./internal/usecase/animeprocessing ./cmd/zamazka`.
+  - _Boundary: Anime Processing (internal/usecase/animeprocessing, guardCoordRepo stub)_
+  - _Depends: 1.1, 1.2, 2.2, 3.1_
+  - _Requirements: 4.2, 4.3, 4.4, 4.5, 5.4, 5.5_
+- [ ] 3.3 Добавить `AddedOn`, хронологическую сортировку и двухслойно защищённое удаление целевых перезагрузок (`qbittorrent/types`, `downloads`, `downloads_adapter`)
+  - Добавить `AddedOn int64` (`json:"added_on"`) в `internal/infra/qbittorrent/types/downloads.go` и пробросить его в `cmd/zamazka/downloads_adapter.go` (обновив `downloads_adapter_test.go`).
+  - Расширить `internal/usecase/downloads/service.go` и `errors.go`: поля `AddedOn` и `Category`, обогащённые категории в `Categories`, `IsCompletedHash` в `HistoryStore`, опциональный `SetTargetRedownloadChecker`, sentinel `ErrDeleteCompletedForbidden`, детерминированную сортировку `AddedOn DESC, Name ASC, Hash ASC` в `List` и двухслойную защиту `GetDeleteCandidate`/`Delete` (строгий запрет удаления хеша из завершённой истории всех трёх типов и допуск целевой категории только при подтверждённом `TargetRedownloadChecker`).
+  - Покрыть unit-тестами `internal/usecase/downloads/service_test.go`, синхронизировать `docs/specs/download-list/requirements.md` и пройти `mise run task-check ./internal/infra/qbittorrent/types ./internal/usecase/downloads ./cmd/zamazka`.
+  - _Boundary: Downloads & QBT Types (internal/infra/qbittorrent/types, internal/usecase/downloads, cmd/zamazka/downloads_adapter*, download-list requirements)_
+  - _Depends: 2.2, 3.2_
+  - _Requirements: 5.3, 5.6_
+- [ ] 3.4 Реализовать адаптеры `redownload_adapter.go` и поддержать целевые категории в `analysis_adapter.go`
+  - Создать `cmd/zamazka/redownload_adapter.go` (`qbRedownloadAdapter` с пробросом `AddedOn` и классификацией ошибок через `safeQBHistoryError` и `%w`, `applyRedownloadAdapter` поверх `applyprocessing.Service`) и покрыть табличными тестами `cmd/zamazka/redownload_adapter_test.go`.
+  - Расширить `cmd/zamazka/analysis_adapter.go` (`qbAnalysisClient` с `targetCategory` и `CompletedHashChecker`): искать сначала в `pendingCategory`, затем в `targetCategory` только при `!IsCompletedHash(ctx, hash)`; атомарно обновить вызовы конструкторов в `cmd/zamazka/main.go` и `cmd/zamazka/external_lookup_adapter.go` (передавая `"", nil` для сохранения кросс-категорийного поиска без шимов совместимости) и покрыть тестами `cmd/zamazka/analysis_adapter_test.go`.
+  - Пройти `mise run task-check ./cmd/zamazka`.
+  - _Boundary: Cmd Redownload & Analysis Adapters (cmd/zamazka/redownload_adapter*, analysis_adapter*, external_lookup_adapter.go, constructor calls in main.go)_
+  - _Depends: 1.1, 2.2, 2.4, 3.3_
+  - _Requirements: 1.1, 1.2, 1.5, 3.4, 4.2, 4.3, 5.1, 5.3_
+
+- [ ] 4. Серверный Web UI: «Обзор», «Загрузки» и экран 10 «Перезагрузка»
+- [ ] 4.1 Отобразить интервал проверки по расписанию на экране «Обзор» при `strategy = "auto"`
+  - Добавить `RedownloadScanMin int` в `internal/usecase/environment/info.go` и пробросить его в `cmd/zamazka/welcome_info.go` (с тестами `welcome_info_test.go`).
+  - Обновить `internal/web/welcome.go` и `internal/web/templates/welcome.html`: показывать строку «Проверка по расписанию: каждые N мин» в блоке «Дополнительные настройки» только при `strategy == auto`.
+  - Синхронизировать `docs/specs/welcome/requirements.md`, покрыть тестами `internal/web/welcome_test.go` и пройти `mise run task-check ./internal/usecase/environment ./internal/web ./cmd/zamazka`.
+  - _Boundary: Overview UI (internal/usecase/environment, cmd/zamazka/welcome_info*, internal/web/welcome*, welcome requirements)_
+  - _Depends: 2.1, 3.4_
+  - _Requirements: 3.1_
+- [ ] 4.2 Обновить экран «Загрузки»: слияние с целевыми перезагрузками, хронология `AddedOn DESC`, адаптивный фильтр и защита удаления
+  - Добавить потребительский интерфейс `RedownloadService` и поле `Redownload` в `web.Dependencies` (`internal/web/handler.go`).
+  - Обновить `internal/web/downloads.go` и `internal/web/templates/downloads.html`: слияние раздач ожидания и `TargetItems` из `EvaluateSection`, сортировка `AddedOn DESC, Name ASC, Hash ASC`, подзаголовок `{{.ContentTypeLabel}} · новые сверху`, адаптивный серверный фильтр `Все · Перезагрузки · Обычные` (`?type=<t>&filter=all|redownload|regular`, скрыт при `RedownloadCount == 0`, без JS), маркеры перезагрузки/блокировки, метка категории `из <category>`, кнопка `Перезагрузка` и симметричная кнопка `Удалить…`, а также обработка `downloads.ErrDeleteCompletedForbidden` как `HTTP 409 Conflict`.
+  - Покрыть HTTP- и DOM-тестами (`goquery`) в `internal/web/downloads_test.go` и пройти `mise run task-check ./internal/web`.
+  - _Boundary: Web UI Downloads (internal/web/handler.go, downloads*, templates/downloads.html)_
+  - _Depends: 2.4, 3.3, 4.1_
+  - _Requirements: 1.1, 3.3, 5.2, 5.3, 5.6_
+- [ ] 4.3 Реализовать вложенный экран 10 «Перезагрузка», `POST /redownload/apply`, связку `DryRun → Применить` и паритет `OverviewOnly`
+  - Зарегистрировать `GET /redownload` и `POST /redownload/apply` (`useCSRF: true`) в `scenarioRoutes()` (`internal/web/handler.go`).
+  - Создать `internal/web/redownload.go` и `internal/web/templates/redownload.html` (без нижнего меню, с кнопкой «‹ Загрузки», машинным diff файлов, компактным планом обогащения и тремя равноправными блоками выбора либо состоянием предохранителя/ошибки, строго по согласованному мокапу `docs/design/mockups/redownload.html`).
+  - Обновить `internal/web/apply_processing.go` и `anime_processing.go`, чтобы `DryRun` из перезагрузки передавал `ApplyActionURL = {prefix}/redownload/apply` и скрытые поля `replace_history` (для `apply_result.html`: `type`, `hash`, `old_id`, `old_hash`, `expected_revision`; для `anime_result.html`, где `type`/`hash`/`strategy` уже присутствуют в форме: `old_id`, `old_hash`, `expected_revision`, `plan_json` без дублирования).
+  - Покрыть HTTP-, DOM- (`goquery`), CSRF- и паритет-тестами `internal/web/redownload_test.go` и `overview_only_test.go` (все 8 состояний экрана 10, `DryRun → Применить`, `HTTP 409` при конфликте снимка/ревизии, `503` в `OverviewOnly`) и пройти `mise run task-check ./internal/web`.
+  - _Boundary: Web UI Redownload (internal/web/handler.go, redownload*, apply_processing.go, anime_processing.go, overview_only_test.go)_
+  - _Depends: 4.2_
+  - _Requirements: 1.1, 1.5, 1.6, 2.1, 2.2, 2.3, 2.4, 3.3, 3.4, 3.5, 4.5, 5.5_
+
+- [ ] 5. Сборка приложения, сквозные и браузерные тесты и закрытие спецификации
+- [ ] 5.1 Подключить `redownload.Service`, очистку устаревших `external_files`, защиту удаления и цикл проверки по расписанию в `cmd/zamazka/main.go`
+  - В `cmd/zamazka/main.go` собрать `redownload.Service`, передать обогащённые категории и `SetTargetRedownloadChecker(redownloadSvc.IsTargetRedownload)` в `downloads.NewService`, подключить `historyfs.New()` к `applyprocessing` (`SetScopeCleaner`), передать `Redownload` в `web.Dependencies`, запускать `StartBackground(ctx)` при `cfg.Redownload.Strategy == domain.RedownloadAuto` и регистрировать `defer waitRedownloadScanner(redownloadSvc, appLogger)` до `store.Close()`.
+  - Покрыть `cmd/zamazka/startup_lifecycle_test.go` (старт и graceful shutdown цикла при `auto` до закрытия БД, отсутствие запуска при `manual` и `OverviewOnly`) и пройти `mise run task-check ./cmd/zamazka`.
+  - _Boundary: Composition Root (cmd/zamazka/main.go, startup_lifecycle_test.go)_
+  - _Depends: 2.1, 2.2, 2.4, 3.1, 3.2, 3.3, 3.4, 4.1, 4.2, 4.3_
+  - _Requirements: 1.5, 3.1, 3.2, 4.4, 5.1, 5.2, 5.3_
+- [ ] 5.2 Добавить сквозные интеграционные и браузерный smoke-тест (`ZAMAZKA_BROWSER_TEST=1`) и синхронизировать проектную документацию
+  - Создать `cmd/zamazka/redownload_browser_test.go`: in-process интеграционные тесты (перезагрузка сериала с обновлением потеряшки и без запуска сканера потеряшек; перезагрузка в целевой категории `series` с пропуском `SetCategory` и очисткой устаревших собственных `external_files` при смене корневой папки `[1-8]` → `[1-9]`; инкрементальная переупаковка `anime remux` с пропуском неизменившегося эпизода, пересборкой изменённого по размеру и блокировкой `BlockRemuxTargetOverlap`; цикл по расписанию `auto` по обеим категориям; защищённое удаление `409`/`404`/успех) и браузерный smoke-тест `TestRedownloadBuiltBinaryBrowserSmoke` под `ZAMAZKA_BROWSER_TEST=1` (удаление/ротация `LOG_FILE` до старта, ожидание уникального селектора целевого экрана после кликов: «Обзор» → «Загрузки» с фильтром `Все · Перезагрузки · Обычные` → экран 10 → `DryRun` → «Применить»).
+  - Синхронизировать `Current State` в `docs/specs/redownload/brief.md`, `docs/system/context.md`, `docs/steering/structure.md`, `docs/steering/tech.md`, отметить `[x] redownload` в `docs/steering/roadmap.md`, перевести `docs/specs/redownload/spec.json` в `phase: "implemented"`, прогнать `mise run check` и некешированный `mise exec -- go test -race -count=1 ./...`.
+  - _Boundary: Integration & Verification (cmd/zamazka/redownload_browser_test.go, project docs)_
+  - _Depends: 5.1_
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 2.1, 2.2, 2.3, 2.4, 3.1, 3.2, 3.3, 3.4, 3.5, 4.1, 4.2, 4.3, 4.4, 4.5, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6_
