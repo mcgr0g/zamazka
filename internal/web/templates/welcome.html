@@ -66,6 +66,15 @@
           <p class="mt-2 is-size-7">{{.ConnectionNote}}</p>
         </div>
 
+        {{- if .ShowOverviewOnlyNotice}}
+        <div class="notification is-info is-light" role="status">
+          <p><strong>Режим «Только Обзор»:</strong> {{.OverviewOnlyNotice}}</p>
+          {{- if .OverviewOnlyDetail}}
+          <p class="mt-2 is-size-7"><strong>Причина:</strong> {{.OverviewOnlyDetail}}</p>
+          {{- end}}
+        </div>
+        {{- end}}
+
         {{- if .HasConfigWriteFailure}}
         <div class="notification is-warning" role="alert">
           <p><strong>Предупреждение о записи конфигурации:</strong> {{.ConfigWriteFailure}}</p>

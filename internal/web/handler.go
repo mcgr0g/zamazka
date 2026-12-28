@@ -131,10 +131,24 @@ type RedownloadService interface {
 	Apply(ctx context.Context, req *domain.RedownloadApplyRequest) (*domain.RedownloadApplyOutcome, error)
 }
 
+// OverviewOnlyReason задаёт фактическую причину работы Web UI в режиме «Только Обзор».
+type OverviewOnlyReason string
+
+const (
+	// OverviewOnlyReasonNone — режим «Только Обзор» не активирован.
+	OverviewOnlyReasonNone OverviewOnlyReason = ""
+	// OverviewOnlyReasonQBittorrentFailed — не удался начальный вход в qBittorrent.
+	OverviewOnlyReasonQBittorrentFailed OverviewOnlyReason = "qbittorrent_failed"
+	// OverviewOnlyReasonRestricted — режим «Только Обзор» включён явно или для ограниченного запуска с неполными зависимостями.
+	OverviewOnlyReasonRestricted OverviewOnlyReason = "restricted"
+)
+
 // Dependencies содержит зависимости веб-слоя, передаваемые при сборке HTTP-обработчика.
 type Dependencies struct {
 	Overview           environment.Info
 	OverviewOnly       bool
+	OverviewOnlyReason OverviewOnlyReason
+	OverviewOnlyDetail string
 	CategoryPaths      CategoryPathsReader
 	ExternalLookup     ExternalLookupService
 	Downloads          DownloadsService
@@ -180,6 +194,8 @@ type appHandler struct {
 	prefix             string
 	overview           environment.Info
 	overviewOnly       bool
+	overviewOnlyReason OverviewOnlyReason
+	overviewOnlyDetail string
 	categoryPaths      CategoryPathsReader
 	externalLookup     ExternalLookupService
 	downloads          DownloadsService
@@ -265,10 +281,13 @@ func newHandler(basePath string, deps *Dependencies, pages *pageTemplates) (http
 		log = slog.Default()
 	}
 
+	overviewOnly, overviewOnlyReason, overviewOnlyDetail := resolveOverviewOnlyState(deps)
 	h := &appHandler{
 		prefix:             prefix,
 		overview:           deps.Overview,
-		overviewOnly:       deps.OverviewOnly || deps.Overview.ConnectionStatus == environment.ConnectionFailed,
+		overviewOnly:       overviewOnly,
+		overviewOnlyReason: overviewOnlyReason,
+		overviewOnlyDetail: overviewOnlyDetail,
 		categoryPaths:      deps.CategoryPaths,
 		externalLookup:     deps.ExternalLookup,
 		downloads:          deps.Downloads,
@@ -414,6 +433,26 @@ func (h *appHandler) registerOverviewOnlyRoutes(mux *http.ServeMux, routes []sce
 	}
 }
 
+func resolveOverviewOnlyState(deps *Dependencies) (active bool, reason OverviewOnlyReason, detail string) {
+	active = deps.OverviewOnly || deps.OverviewOnlyReason != OverviewOnlyReasonNone || deps.Overview.ConnectionStatus == environment.ConnectionFailed
+	if !active {
+		return false, OverviewOnlyReasonNone, ""
+	}
+	reason = deps.OverviewOnlyReason
+	if reason == OverviewOnlyReasonNone {
+		if deps.Overview.ConnectionStatus == environment.ConnectionFailed {
+			reason = OverviewOnlyReasonQBittorrentFailed
+		} else {
+			reason = OverviewOnlyReasonRestricted
+		}
+	}
+	detail = strings.TrimSpace(deps.OverviewOnlyDetail)
+	if detail == "" && reason == OverviewOnlyReasonQBittorrentFailed {
+		detail = strings.TrimSpace(deps.Overview.ConnectionFailure)
+	}
+	return true, reason, detail
+}
+
 func (h *appHandler) handleOverviewOnlyUnavailable(w http.ResponseWriter, r *http.Request) {
 	if h.pages == nil || h.pages.handoffUnavailable == nil {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
@@ -425,11 +464,20 @@ func (h *appHandler) handleOverviewOnlyUnavailable(w http.ResponseWriter, r *htt
 		BackLabel:     "Вернуться к обзору",
 		HeaderTitle:   "Только Обзор",
 		Heading:       "Раздел недоступен в режиме «Только Обзор»",
-		Message:       "Начальный вход в qBittorrent не удался. Остальные сценарии отключены до перезапуска приложения после восстановления подключения.",
 	}
-	if h.overview.ConnectionFailure != "" {
-		data.DetailLabel = "Причина отказа"
-		data.DetailValue = h.overview.ConnectionFailure
+	switch h.overviewOnlyReason {
+	case OverviewOnlyReasonQBittorrentFailed:
+		data.Message = "Начальный вход в qBittorrent не удался. Остальные сценарии отключены до перезапуска приложения после восстановления подключения."
+		if h.overviewOnlyDetail != "" {
+			data.DetailLabel = "Причина отказа"
+			data.DetailValue = h.overviewOnlyDetail
+		}
+	default:
+		data.Message = "Приложение работает в режиме «Только Обзор». Остальные сценарии отключены для текущего запуска."
+		if h.overviewOnlyDetail != "" {
+			data.DetailLabel = "Причина"
+			data.DetailValue = h.overviewOnlyDetail
+		}
 	}
 	h.renderTemplate(w, r, http.StatusServiceUnavailable, h.pages.handoffUnavailable, data, "handoff_unavailable")
 }

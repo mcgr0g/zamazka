@@ -319,6 +319,9 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 			if tc.connStatus == environment.ConnectionFailed {
 				require.Contains(t, ovRec.Body.String(), "перезапуск")
 				require.Contains(t, ovRec.Body.String(), "qBittorrent network connection failed")
+				require.NotContains(t, ovRec.Body.String(), "Режим «Только Обзор»:")
+			} else {
+				require.Contains(t, ovRec.Body.String(), "Режим «Только Обзор»:")
 			}
 
 			cssRec := doWelcomeRequest(t, h, http.MethodGet, prefix+"/static/bulma.min.css")
@@ -383,10 +386,19 @@ func TestOverviewOnlyMode_HidesNavigationAndRejectsAllOtherRoutesWith503WithoutC
 				if route.method == http.MethodHead {
 					require.Empty(t, rec.Body.Bytes(), "%s %s", route.method, route.path)
 				} else {
-					require.Contains(t, rec.Body.String(), "Только Обзор", "%s %s", route.method, route.path)
-					require.Contains(t, rec.Body.String(), `href="`+prefix+`/"`, "%s %s", route.method, route.path)
-					require.Contains(t, rec.Body.String(), "Вернуться к обзору", "%s %s", route.method, route.path)
-					require.NotContains(t, rec.Body.String(), "Вернуться к загрузкам", "%s %s", route.method, route.path)
+					body := rec.Body.String()
+					require.Contains(t, body, "Только Обзор", "%s %s", route.method, route.path)
+					require.Contains(t, body, `href="`+prefix+`/"`, "%s %s", route.method, route.path)
+					require.Contains(t, body, "Вернуться к обзору", "%s %s", route.method, route.path)
+					require.NotContains(t, body, "Вернуться к загрузкам", "%s %s", route.method, route.path)
+					if tc.connStatus == environment.ConnectionFailed {
+						require.Contains(t, body, "Начальный вход в qBittorrent не удался", "%s %s", route.method, route.path)
+						require.Contains(t, body, "qBittorrent network connection failed", "%s %s", route.method, route.path)
+					} else {
+						require.Contains(t, body, "Приложение работает в режиме «Только Обзор»", "%s %s", route.method, route.path)
+						require.NotContains(t, body, "Начальный вход в qBittorrent не удался", "%s %s", route.method, route.path)
+						require.NotContains(t, body, "qBittorrent network connection failed", "%s %s", route.method, route.path)
+					}
 				}
 			}
 		})
@@ -549,4 +561,79 @@ func TestOverviewOnlyMode_AllowsExternalLookupHealthCheck(t *testing.T) {
 	h.ServeHTTP(csrfRec, req)
 	require.Equal(t, http.StatusForbidden, csrfRec.Code)
 	require.Equal(t, 1, lookupSvc.healthCalls)
+}
+
+func TestOverviewOnlyMode_SeparatesDiagnosticsByReason(t *testing.T) {
+	t.Run("qbittorrent failed shows login failure reason without duplicate info notice", func(t *testing.T) {
+		info := sampleWelcomeInfo()
+		info.ConnectionStatus = environment.ConnectionFailed
+		info.ConnectionFailure = "qBittorrent authentication failed"
+
+		h, err := NewHandler("/zamazka", Dependencies{
+			Overview:           info,
+			OverviewOnlyReason: OverviewOnlyReasonQBittorrentFailed,
+		})
+		require.NoError(t, err)
+
+		ovRec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, ovRec.Code)
+		require.Contains(t, ovRec.Body.String(), "qBittorrent authentication failed")
+		require.NotContains(t, ovRec.Body.String(), "Режим «Только Обзор»:")
+
+		unavailRec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/downloads")
+		require.Equal(t, http.StatusServiceUnavailable, unavailRec.Code)
+		require.Contains(t, unavailRec.Body.String(), "Начальный вход в qBittorrent не удался")
+		require.Contains(t, unavailRec.Body.String(), "Причина отказа: qBittorrent authentication failed")
+	})
+
+	t.Run("explicit OverviewOnly with connected qBittorrent shows neutral message without detail", func(t *testing.T) {
+		info := sampleWelcomeInfo()
+		info.ConnectionStatus = environment.ConnectionConnected
+		info.ConnectionFailure = "stale failure should not leak"
+
+		h, err := NewHandler("/zamazka", Dependencies{
+			Overview:     info,
+			OverviewOnly: true,
+		})
+		require.NoError(t, err)
+
+		ovRec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, ovRec.Code)
+		require.Contains(t, ovRec.Body.String(), "Режим «Только Обзор»:")
+		require.NotContains(t, ovRec.Body.String(), "stale failure should not leak")
+
+		unavailRec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/downloads")
+		require.Equal(t, http.StatusServiceUnavailable, unavailRec.Code)
+		body := unavailRec.Body.String()
+		require.Contains(t, body, "Приложение работает в режиме «Только Обзор»")
+		require.NotContains(t, body, "Причина:")
+		require.NotContains(t, body, "Начальный вход в qBittorrent не удался")
+		require.NotContains(t, body, "stale failure should not leak")
+	})
+
+	t.Run("restricted reason activates mode and escapes custom detail", func(t *testing.T) {
+		info := sampleWelcomeInfo()
+		info.ConnectionStatus = environment.ConnectionConnected
+
+		h, err := NewHandler("/zamazka", Dependencies{
+			Overview:           info,
+			OverviewOnlyReason: OverviewOnlyReasonRestricted,
+			OverviewOnlyDetail: "Локальный запуск <test>",
+		})
+		require.NoError(t, err)
+
+		ovRec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/")
+		require.Equal(t, http.StatusOK, ovRec.Code)
+		require.Contains(t, ovRec.Body.String(), "Режим «Только Обзор»:")
+		require.Contains(t, ovRec.Body.String(), "Локальный запуск &lt;test&gt;")
+		require.NotContains(t, ovRec.Body.String(), "Локальный запуск <test>")
+
+		unavailRec := doWelcomeRequest(t, h, http.MethodGet, "/zamazka/downloads")
+		require.Equal(t, http.StatusServiceUnavailable, unavailRec.Code)
+		body := unavailRec.Body.String()
+		require.Contains(t, body, "Приложение работает в режиме «Только Обзор»")
+		require.Contains(t, body, "Причина: Локальный запуск &lt;test&gt;")
+		require.NotContains(t, body, "Локальный запуск <test>")
+		require.NotContains(t, body, "Начальный вход в qBittorrent не удался")
+	})
 }

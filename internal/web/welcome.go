@@ -58,6 +58,9 @@ type welcomeViewData struct {
 	ConnectionNote                string
 	HasConnectionFailure          bool
 	ConnectionFailure             string
+	ShowOverviewOnlyNotice        bool
+	OverviewOnlyNotice            string
+	OverviewOnlyDetail            string
 	HasConfigWriteFailure         bool
 	ConfigWriteFailure            string
 	HasAnimeCategoryOverlap       bool
@@ -247,6 +250,11 @@ func (h *appHandler) renderOverview(w http.ResponseWriter, r *http.Request, heal
 	showNav := !h.overviewOnly && (h.downloads != nil || h.history != nil || h.orphansService != nil)
 	paths, pathsOK := h.loadWelcomeCategoryPaths(r)
 	data := buildWelcomeViewDataWithPaths(h.prefix, &h.overview, showNav, paths, pathsOK, h.categoryPaths != nil)
+	if h.overviewOnly && h.overviewOnlyReason != OverviewOnlyReasonQBittorrentFailed {
+		data.ShowOverviewOnlyNotice = true
+		data.OverviewOnlyNotice = "Остальные сценарии отключены для текущего запуска; доступны только обзор состояния и действующих настроек."
+		data.OverviewOnlyDetail = h.overviewOnlyDetail
+	}
 	applyExternalLookupConfig(&data, &h.overview, h.externalLookup != nil)
 	if healthUnavailable {
 		data.HasExternalLookupHealthResult = true

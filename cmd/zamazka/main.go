@@ -188,10 +188,11 @@ func run(ctx context.Context) error {
 		// При неудачном стартовом входе включается режим «Только Обзор»:
 		// фоновые задачи, восстановление финализации и остальные сценарии не запускаются.
 		return startWebUI(ctx, cfg.Web, web.Dependencies{
-			Overview:       info,
-			OverviewOnly:   true,
-			ExternalLookup: buildExternalLookupService(cfg, nil, nil, appLogger),
-			Logger:         logger.New("web"),
+			Overview:           info,
+			OverviewOnly:       true,
+			OverviewOnlyReason: web.OverviewOnlyReasonQBittorrentFailed,
+			ExternalLookup:     buildExternalLookupService(cfg, nil, nil, appLogger),
+			Logger:             logger.New("web"),
 		}, appLogger)
 	}
 
