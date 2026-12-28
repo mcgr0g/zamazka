@@ -310,10 +310,10 @@ flowchart TD
 #### `internal/domain/redownload_remux.go`
 - `EvaluateRemuxRedownloadReuse(in *RemuxRedownloadReuseInput) map[int]RemuxEpisodeReuseDecision`.
 - Сравнивает эпизод нового `AnimeEnrichmentPlan` с прежним эпизодом из `oldPlan` (`plan_json`) и фактическими артефактами `external_files`:
+  - ищет готовый артефакт `ArtifactRemuxEpisode` по расчётному целевому пути `newTargetPath` в актуальной целевой категории (`BuildAnimeRemuxEpisodeTargetPath`) и определяет соответствующий исходный эпизод в неизменяемом `oldPlan` по `ExternalArtifact.SourcePath` (что позволяет переиспользовать MKV после переименования названия, сезона или номера серии в `post-actions`); при отсутствии `SourcePath` консервативно сверяет `EpisodeNumber` и равенство `oldTargetPath == newTargetPath`;
   - нормализует пути видео, упорядоченных дорожек (с сохранением порядка, типа, языка ISO 639-2 и группы) и отсортированных шрифтов к внутренним путям (без меняющейся корневой папки);
   - проверяет точное совпадение **размеров исходных файлов** видео, каждой дорожки и каждого шрифта (по старому и новому `InputSnapshot`);
-  - проверяет совпадение расчётного целевого пути в актуальной целевой категории (`BuildAnimeRemuxEpisodeTargetPath`);
-  - возвращает признак `FingerprintAndSizesMatch` и ожидаемый размер готового MKV из `external_files.Identity.Size` (для последующей read-only проверки `CheckMKV`).
+  - возвращает признак `FingerprintAndSizesOK` и ожидаемый размер готового MKV из `external_files.Identity.Size` (для последующей read-only проверки `CheckMKV`).
 
 ### Application Layer
 

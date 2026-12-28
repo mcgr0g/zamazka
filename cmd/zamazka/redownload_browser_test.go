@@ -790,6 +790,179 @@ func TestRedownloadIntegrationAnimeRemuxIncrementalAndTargetOverlap(t *testing.T
 	})
 }
 
+func TestRedownloadIntegrationAnimeRemuxAfterPostActionsRename(t *testing.T) {
+	dirs := makeRDE2EDirs(t)
+	h := newRDE2EHarness(t, domain.RedownloadManual, dirs)
+	ctx := t.Context()
+
+	rawDir := dirs[rdE2EAnimePending]
+	readyDir := dirs[rdE2EAnimeEnriched]
+	renamedDir := filepath.Join(readyDir, "Sousou no Frieren", "Season 02")
+	require.NoError(t, os.MkdirAll(renamedDir, 0o750))
+
+	ep1Target := filepath.Join(renamedDir, "Sousou no Frieren - S02E01.mkv")
+	ep2Target := filepath.Join(renamedDir, "Sousou no Frieren - S02E02.mkv")
+	ep1Original := makeRDE2EMKVBytes("episode-1-renamed-intact")
+	ep2Original := makeRDE2EMKVBytes("episode-2-renamed-old")
+	require.NoError(t, os.WriteFile(ep1Target, ep1Original, 0o600))
+	require.NoError(t, os.WriteFile(ep2Target, ep2Original, 0o600))
+
+	captureScope := domain.HistoryScope{
+		Root: readyDir,
+		Paths: []domain.HistoryPath{
+			{Path: ep1Target, Kind: domain.ArtifactRemuxEpisode},
+			{Path: ep2Target, Kind: domain.ArtifactRemuxEpisode},
+		},
+		PrivateDirs: []string{renamedDir},
+	}
+	evidence, err := historyfs.New().Capture(ctx, &captureScope)
+	require.NoError(t, err)
+	require.Len(t, evidence.Items, 2)
+
+	seedRDE2ERemuxAnimePostRenamed(t, h.repo, rawDir, readyDir, renamedDir, ep1Target, ep2Target, evidence.Items)
+	writeRDE2EAnimeSources(t, rawDir)
+
+	h.qb.downloads = []qbtypes.Download{{
+		Hash: "new-anime-hash", Name: "Frieren [1-3]", Category: rdE2EAnimePending,
+		SavePath: rawDir, ContentPath: filepath.Join(rawDir, "Frieren [1-3]"),
+		Progress: 1.0, State: rdE2EStateUploading, NumFiles: 6, Size: 3500,
+	}}
+	h.qb.filesByHash["new-anime-hash"] = []qbtypes.File{
+		{Name: "Frieren [1-3]/Frieren - 01 [1080p].mkv", Size: 1000},
+		{Name: "Frieren [1-3]/RUS Sound/StudioBand/Frieren - 01 [1080p].mka", Size: 100},
+		{Name: "Frieren [1-3]/Frieren - 02 [1080p].mkv", Size: 1200},
+		{Name: "Frieren [1-3]/RUS Sound/StudioBand/Frieren - 02 [1080p].mka", Size: 100},
+		{Name: "Frieren [1-3]/Frieren - 03 [1080p].mkv", Size: 1000},
+		{Name: "Frieren [1-3]/RUS Sound/StudioBand/Frieren - 03 [1080p].mka", Size: 100},
+	}
+
+	eval, err := h.redownloadSvc.Inspect(ctx, domain.CategoryAnime, "new-anime-hash")
+	require.NoError(t, err)
+	require.Equal(t, domain.RedownloadStatusReady, eval.Status)
+	require.Equal(t, 1, eval.RemuxReuseCount)
+	require.Equal(t, 2, eval.RemuxBuildCount)
+	require.Equal(t, 1, eval.RemuxSizeChanged)
+	require.Equal(t, 1, eval.RemuxNewEpisodes)
+
+	_, err = h.redownloadSvc.Apply(ctx, &domain.RedownloadApplyRequest{
+		ContentType:      domain.CategoryAnime,
+		TorrentHash:      "new-anime-hash",
+		OldID:            "a-remux-orig",
+		OldHash:          "old-anime-hash",
+		ExpectedRevision: eval.Candidate.Revision,
+	})
+	require.NoError(t, err)
+	h.animeProcSvc.Wait()
+
+	require.Equal(t, []string{"Sousou no Frieren - S02E02.mkv", "Sousou no Frieren - S02E03.mkv"}, h.remuxRunner.targets())
+	//nolint:gosec // G304: тестовый файл MKV внутри t.TempDir()
+	gotEP1, err := os.ReadFile(ep1Target)
+	require.NoError(t, err)
+	require.Equal(t, ep1Original, gotEP1)
+
+	completed, err := h.repo.ListCompleted(ctx, domain.CategoryAnime)
+	require.NoError(t, err)
+	require.Len(t, completed, 1)
+	require.Equal(t, "a-remux-orig", completed[0].Key.ID)
+	require.Equal(t, "new-anime-hash", completed[0].TorrentHash)
+
+	var epRows int
+	require.NoError(t, h.store.QueryRowContext(ctx, `SELECT COUNT(*) FROM anime_remux_episodes`).Scan(&epRows))
+	require.Zero(t, epRows)
+}
+
+func seedRDE2ERemuxAnimePostRenamed(
+	t *testing.T,
+	repo *db.Repository,
+	rawDir, readyDir, renamedDir, ep1Target, ep2Target string,
+	evidence []domain.HistoryPathEvidence,
+) {
+	t.Helper()
+	const (
+		ep1Src = "Frieren [1-2]/Frieren - 01 [1080p].mkv"
+		ep2Src = "Frieren [1-2]/Frieren - 02 [1080p].mkv"
+	)
+	oldSnap := domain.BuildInputSnapshot("old-anime-hash", []domain.InputSnapshotFile{
+		{Path: ep1Src, Size: 1000},
+		{Path: "Frieren [1-2]/RUS Sound/StudioBand/Frieren - 01 [1080p].mka", Size: 100},
+		{Path: ep2Src, Size: 1000},
+		{Path: "Frieren [1-2]/RUS Sound/StudioBand/Frieren - 02 [1080p].mka", Size: 100},
+	}, rdE2EParserVersion, rdE2EConfigVersion)
+	oldPlan := domain.AnimeEnrichmentPlan{
+		TorrentHash:            "old-anime-hash",
+		Title:                  "Frieren",
+		SeasonCode:             "S01",
+		Mode:                   domain.ModeManual,
+		DefaultStrategy:        domain.StrategyRemux,
+		SelectedStrategy:       domain.StrategyRemux,
+		MatchedPattern:         "%t - %e %*",
+		SelectedVoiceGroups:    []string{"StudioBand"},
+		SelectedSubtitleGroups: []string{},
+		Episodes: []domain.AnimeEpisodePlan{
+			{
+				EpisodeNumber: 1, EpisodeCode: "E01", VideoSourcePath: ep1Src,
+				BaseTargetName: "Frieren - S01E01", RemuxTargetName: "Frieren - S01E01.mkv",
+				Tracks: []domain.AnimeEpisodeTrackPlan{
+					{Kind: domain.AnimeTrackKindAudio, Group: "StudioBand", Language: "ru", SourcePath: "Frieren [1-2]/RUS Sound/StudioBand/Frieren - 01 [1080p].mka"},
+				},
+			},
+			{
+				EpisodeNumber: 2, EpisodeCode: "E02", VideoSourcePath: ep2Src,
+				BaseTargetName: "Frieren - S01E02", RemuxTargetName: "Frieren - S01E02.mkv",
+				Tracks: []domain.AnimeEpisodeTrackPlan{
+					{Kind: domain.AnimeTrackKindAudio, Group: "StudioBand", Language: "ru", SourcePath: "Frieren [1-2]/RUS Sound/StudioBand/Frieren - 02 [1080p].mka"},
+				},
+			},
+		},
+		Snapshot: oldSnap,
+	}
+	planBytes, err := json.Marshal(oldPlan)
+	require.NoError(t, err)
+
+	row := &domain.Anime{
+		ID:               "a-remux-orig",
+		TorrentHash:      "old-anime-hash",
+		Title:            "Sousou no Frieren",
+		Season:           2,
+		Strategy:         string(domain.StrategyRemux),
+		Mode:             "manual",
+		ProcessingStatus: string(domain.StatusCompleted),
+		Applied:          true,
+		Orphaned:         true,
+		SavePath:         rawDir,
+		TargetPath:       renamedDir,
+		VoiceGroups:      []string{"StudioBand"},
+		PlanJSON:         string(planBytes),
+		PlanDigest:       domain.ComputePlanDigest(planBytes),
+	}
+	fact := &domain.EnrichmentFact{
+		CompletedAt: time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC),
+		Category:    rdE2EAnimeEnriched,
+		Steps:       []string{"remux episodes", "post-action rename"},
+		SourcePath:  rawDir,
+		TargetPath:  renamedDir,
+		Summary:     domain.HistorySummaryData{Title: "Sousou no Frieren", Subtitle: "S02", BasePath: renamedDir, EpisodeCount: 2},
+		Files: []domain.HistoryFactFile{
+			{Kind: domain.ArtifactRemuxEpisode, Path: ep1Target, SourcePath: ep1Src, Identity: evidence[0].Identity},
+			{Kind: domain.ArtifactRemuxEpisode, Path: ep2Target, SourcePath: ep2Src, Identity: evidence[1].Identity},
+		},
+		Scopes: []domain.HistoryScope{{
+			Root: readyDir,
+			Paths: []domain.HistoryPath{
+				{Path: ep1Target, Kind: domain.ArtifactRemuxEpisode, Identity: evidence[0].Identity},
+				{Path: ep2Target, Kind: domain.ArtifactRemuxEpisode, Identity: evidence[1].Identity},
+			},
+			PrivateDirs: []string{renamedDir},
+		}},
+	}
+	artifacts := []domain.ExternalArtifact{
+		{ContentType: domain.CategoryAnime, TorrentHash: "old-anime-hash", Kind: domain.ArtifactRemuxEpisode, FilePath: ep1Target, SourcePath: ep1Src, Identity: evidence[0].Identity},
+		{ContentType: domain.CategoryAnime, TorrentHash: "old-anime-hash", Kind: domain.ArtifactRemuxEpisode, FilePath: ep2Target, SourcePath: ep2Src, Identity: evidence[1].Identity},
+	}
+	_, err = repo.SaveCompletedFlatRename(t.Context(), row, fact, artifacts)
+	require.NoError(t, err)
+}
+
 func seedRDE2ERemuxAnime(
 	t *testing.T,
 	repo *db.Repository,

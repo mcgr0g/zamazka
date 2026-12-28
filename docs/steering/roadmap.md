@@ -11,9 +11,7 @@
 
 ## Existing Spec Updates
 
-Активные уточнения к реализованным спецификациям:
-
-- [ ] redownload -- Учитывать переименование/перенос `remux` из `post-actions` при оценке переиспользования MKV в `EvaluateRemuxRedownloadReuse` (по актуальным `external_files` и `SourcePath`, а не только по неизменным `Title`/`SeasonCode` в `plan_json`). Dependencies: redownload, post-actions
+Активных уточнений к реализованным спецификациям нет.
 
 ## Specs (dependency order)
 

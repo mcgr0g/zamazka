@@ -51,14 +51,17 @@ type remuxReuseContext struct {
 	newSizes               map[string]int64
 	oldFonts               []remuxFontSpec
 	newFonts               []remuxFontSpec
-	oldEpisodes            map[int]*AnimeEpisodePlan
+	oldEpisodesByNum       map[int]*AnimeEpisodePlan
+	oldEpisodesBySource    map[string]*AnimeEpisodePlan
+	oldEpisodesByInner     map[string]*AnimeEpisodePlan
 	artifactsByPath        map[string]ExternalArtifact
 }
 
 // EvaluateRemuxRedownloadReuse проверяет, какие эпизоды новой перезагрузки аниме можно
 // безопасно переиспользовать без повторного запуска mkvmerge, сравнивая постоянные данные
 // прежнего плана, состав и порядок дорожек/шрифтов, точные размеры исходных файлов
-// из InputSnapshot и наличие учтённого готового MKV в external_files.
+// из InputSnapshot и наличие учтённого готового MKV в external_files (включая файлы,
+// переименованные или перенесённые через post-actions, при совпадении SourcePath).
 func EvaluateRemuxRedownloadReuse(in *RemuxRedownloadReuseInput) map[int]RemuxEpisodeReuseDecision {
 	if in == nil || in.NewPlan == nil {
 		return map[int]RemuxEpisodeReuseDecision{}
@@ -83,7 +86,9 @@ func buildRemuxReuseContext(in *RemuxRedownloadReuseInput) *remuxReuseContext {
 		newRoot:                newRoot,
 		newSizes:               newSizes,
 		newFonts:               buildSortedFontSpecs(in.NewPlan.FontFiles, newRoot, newSizes),
-		oldEpisodes:            make(map[int]*AnimeEpisodePlan),
+		oldEpisodesByNum:       make(map[int]*AnimeEpisodePlan),
+		oldEpisodesBySource:    make(map[string]*AnimeEpisodePlan),
+		oldEpisodesByInner:     make(map[string]*AnimeEpisodePlan),
 		artifactsByPath:        indexRemuxEpisodeArtifacts(in.OldArtifacts),
 	}
 
@@ -93,7 +98,13 @@ func buildRemuxReuseContext(in *RemuxRedownloadReuseInput) *remuxReuseContext {
 		ctx.oldFonts = buildSortedFontSpecs(in.OldPlan.FontFiles, ctx.oldRoot, ctx.oldSizes)
 		for i := range in.OldPlan.Episodes {
 			ep := &in.OldPlan.Episodes[i]
-			ctx.oldEpisodes[ep.EpisodeNumber] = ep
+			ctx.oldEpisodesByNum[ep.EpisodeNumber] = ep
+			if normSrc := NormalizeSnapshotPath(ep.VideoSourcePath); normSrc != "" {
+				ctx.oldEpisodesBySource[normSrc] = ep
+				if inner := stripRootPrefix(normSrc, ctx.oldRoot); inner != "" {
+					ctx.oldEpisodesByInner[inner] = ep
+				}
+			}
 		}
 	}
 	return ctx
@@ -109,21 +120,20 @@ func evaluateSingleRemuxEpisode(ctx *remuxReuseContext, newEp *AnimeEpisodePlan)
 	}
 	decision.TargetFilePath = newTargetPath
 
-	oldEp, ok := ctx.oldEpisodes[newEp.EpisodeNumber]
-	if !ok || ctx.oldPlan == nil {
+	if ctx.oldPlan == nil {
 		decision.Reason = remuxReuseReasonNewEpisode
 		return decision
 	}
 
-	oldTargetPath, err := BuildAnimeRemuxEpisodeTargetPath(ctx.targetCategorySavePath, ctx.oldPlan.Title, ctx.oldPlan.SeasonCode, oldEp)
-	if err != nil || normalizeRemuxPathKey(oldTargetPath) != normalizeRemuxPathKey(newTargetPath) {
-		decision.Reason = remuxReuseReasonTargetPathChanged
+	oldArtifact, hasArtifact := ctx.artifactsByPath[normalizeRemuxPathKey(newTargetPath)]
+	if !hasArtifact {
+		decision.Reason = classifyMissingTargetArtifact(ctx, newEp, newTargetPath)
 		return decision
 	}
 
-	oldArtifact, ok := ctx.artifactsByPath[normalizeRemuxPathKey(newTargetPath)]
-	if !ok {
-		decision.Reason = remuxReuseReasonArtifactMissing
+	oldEp, reason := resolveOldEpisodeForArtifact(ctx, newEp, newTargetPath, &oldArtifact)
+	if reason != "" {
+		decision.Reason = reason
 		return decision
 	}
 
@@ -143,13 +153,49 @@ func evaluateSingleRemuxEpisode(ctx *remuxReuseContext, newEp *AnimeEpisodePlan)
 	return decision
 }
 
-func remuxEpisodeCompositionEqual(ctx *remuxReuseContext, oldEp, newEp *AnimeEpisodePlan) bool {
-	oldTargetName, oldErr := ResolveAnimeRemuxEpisodeTargetName(oldEp)
-	newTargetName, newErr := ResolveAnimeRemuxEpisodeTargetName(newEp)
-	if oldErr != nil || newErr != nil || oldTargetName != newTargetName {
-		return false
+func classifyMissingTargetArtifact(ctx *remuxReuseContext, newEp *AnimeEpisodePlan, newTargetPath string) string {
+	oldEp := ctx.oldEpisodesByNum[newEp.EpisodeNumber]
+	if oldEp == nil {
+		inner := stripRootPrefix(NormalizeSnapshotPath(newEp.VideoSourcePath), ctx.newRoot)
+		if inner != "" {
+			oldEp = ctx.oldEpisodesByInner[inner]
+		}
 	}
+	if oldEp == nil {
+		return remuxReuseReasonNewEpisode
+	}
+	oldTargetPath, err := BuildAnimeRemuxEpisodeTargetPath(ctx.targetCategorySavePath, ctx.oldPlan.Title, ctx.oldPlan.SeasonCode, oldEp)
+	if err != nil || normalizeRemuxPathKey(oldTargetPath) != normalizeRemuxPathKey(newTargetPath) {
+		return remuxReuseReasonTargetPathChanged
+	}
+	return remuxReuseReasonArtifactMissing
+}
 
+func resolveOldEpisodeForArtifact(
+	ctx *remuxReuseContext,
+	newEp *AnimeEpisodePlan,
+	newTargetPath string,
+	oldArtifact *ExternalArtifact,
+) (oldEp *AnimeEpisodePlan, invalidReason string) {
+	if normSrc := NormalizeSnapshotPath(oldArtifact.SourcePath); normSrc != "" {
+		found := ctx.oldEpisodesBySource[normSrc]
+		if found == nil {
+			return nil, remuxReuseReasonCompositionChanged
+		}
+		return found, ""
+	}
+	found := ctx.oldEpisodesByNum[newEp.EpisodeNumber]
+	if found == nil {
+		return nil, remuxReuseReasonNewEpisode
+	}
+	oldTargetPath, err := BuildAnimeRemuxEpisodeTargetPath(ctx.targetCategorySavePath, ctx.oldPlan.Title, ctx.oldPlan.SeasonCode, found)
+	if err != nil || normalizeRemuxPathKey(oldTargetPath) != normalizeRemuxPathKey(newTargetPath) {
+		return nil, remuxReuseReasonTargetPathChanged
+	}
+	return found, ""
+}
+
+func remuxEpisodeCompositionEqual(ctx *remuxReuseContext, oldEp, newEp *AnimeEpisodePlan) bool {
 	oldVideo := stripRootPrefix(NormalizeSnapshotPath(oldEp.VideoSourcePath), ctx.oldRoot)
 	newVideo := stripRootPrefix(NormalizeSnapshotPath(newEp.VideoSourcePath), ctx.newRoot)
 	if oldVideo == "" || oldVideo != newVideo {
