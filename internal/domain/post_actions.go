@@ -233,26 +233,23 @@ type PostActionRecord struct {
 	Strategy      AnimeStrategy
 	PlanJSON      string
 	PlanDigest    string
-	RemuxEpisodes []AnimeCompletedEpisodeRecord
 }
 
 // PostActionDBUpdate описывает атомарное обновление завершённой записи после пост-действия.
 type PostActionDBUpdate struct {
-	Key                  HistoryKey
-	ExpectedRevision     HistoryRevision
-	NewRevision          HistoryRevision
-	Title                string
-	Year                 string
-	Season               int
-	Mode                 string
-	CustomPattern        string
-	PosterURL            string
-	TargetPath           string
-	Fact                 EnrichmentFact
-	UpsertArtifacts      []ExternalArtifact
-	RemoveArtifactPaths  []string
-	ReplaceRemuxEpisodes bool
-	RemuxEpisodes        []AnimeCompletedEpisodeRecord
+	Key                 HistoryKey
+	ExpectedRevision    HistoryRevision
+	NewRevision         HistoryRevision
+	Title               string
+	Year                string
+	Season              int
+	Mode                string
+	CustomPattern       string
+	PosterURL           string
+	TargetPath          string
+	Fact                EnrichmentFact
+	UpsertArtifacts     []ExternalArtifact
+	RemoveArtifactPaths []string
 }
 
 // Sentinel-ошибки пост-действий. Объявлены в домене, чтобы Web UI мог различать их

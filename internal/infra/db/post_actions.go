@@ -124,60 +124,12 @@ func (r *Repository) GetCompletedForPostActions(ctx context.Context, key domain.
 		PlanJSON:      raw.planJSON.String,
 		PlanDigest:    raw.planDigest.String,
 	}
-
-	if key.ContentType == domain.CategoryAnime && rec.Strategy == domain.StrategyRemux {
-		episodes, epErr := r.listRemuxEpisodes(ctx, raw.hash)
-		if epErr != nil {
-			return nil, epErr
-		}
-		rec.RemuxEpisodes = episodes
-	}
 	return rec, nil
 }
 
-func (r *Repository) listRemuxEpisodes(ctx context.Context, hash string) ([]domain.AnimeCompletedEpisodeRecord, error) {
-	rows, err := r.store.QueryContext(ctx, `SELECT episode_number, target_name, target_file_path, video_path,
-		audio_paths_json, subtitle_paths_json, font_paths_json, build_fingerprint, file_size
-		FROM anime_remux_episodes
-		WHERE torrent_hash = ?
-		ORDER BY episode_number ASC`, hash,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list remux episodes for post-actions: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var episodes []domain.AnimeCompletedEpisodeRecord
-	for rows.Next() {
-		var ep domain.AnimeCompletedEpisodeRecord
-		var audioJSON, subtitleJSON, fontJSON string
-		if scanErr := rows.Scan(
-			&ep.EpisodeNumber,
-			&ep.TargetName,
-			&ep.TargetFilePath,
-			&ep.VideoPath,
-			&audioJSON,
-			&subtitleJSON,
-			&fontJSON,
-			&ep.BuildFingerprint,
-			&ep.FileSize,
-		); scanErr != nil {
-			return nil, fmt.Errorf("failed to scan remux episode for post-actions: %w", scanErr)
-		}
-		if decodeErr := unmarshalRemuxEpisodePaths(ep.EpisodeNumber, audioJSON, subtitleJSON, fontJSON, &ep); decodeErr != nil {
-			return nil, decodeErr
-		}
-		episodes = append(episodes, ep)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to iterate remux episodes for post-actions: %w", err)
-	}
-	return episodes, nil
-}
-
 // UpdateCompletedPostActions атомарно проверяет ревизию завершённой записи,
-// обновляет метаданные, опубликованный факт, дельту external_files и (при необходимости)
-// контрольные точки anime_remux_episodes. Поля plan_json и plan_digest не изменяются.
+// обновляет метаданные, опубликованный факт и дельту external_files.
+// Поля plan_json и plan_digest не изменяются; временная таблица anime_remux_episodes не затрагивается.
 func (r *Repository) UpdateCompletedPostActions(ctx context.Context, update *domain.PostActionDBUpdate) error {
 	if update == nil || !update.Key.Valid() || update.ExpectedRevision.Empty() || update.NewRevision.Empty() {
 		return fmt.Errorf("%w: update requires valid key, expected revision, and new revision", domain.ErrPostActionInvalidRequest)
@@ -206,11 +158,6 @@ func (r *Repository) UpdateCompletedPostActions(ctx context.Context, update *dom
 	}
 	if deltaErr := applyExternalArtifactDeltaTx(ctx, tx, update.Key.ContentType, hash, update.RemoveArtifactPaths, update.UpsertArtifacts); deltaErr != nil {
 		return deltaErr
-	}
-	if update.Key.ContentType == domain.CategoryAnime && update.ReplaceRemuxEpisodes {
-		if epErr := replaceRemuxEpisodesTx(ctx, tx, hash, update.RemuxEpisodes); epErr != nil {
-			return epErr
-		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -338,41 +285,6 @@ func applyExternalArtifactDeltaTx(
 			art.Identity.Size, art.Identity.ModTimeUnixNano,
 		); err != nil {
 			return fmt.Errorf("failed to upsert external artifact %q: %w", art.FilePath, err)
-		}
-	}
-	return nil
-}
-
-func replaceRemuxEpisodesTx(
-	ctx context.Context,
-	tx *sql.Tx,
-	hash string,
-	episodes []domain.AnimeCompletedEpisodeRecord,
-) error {
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM anime_remux_episodes WHERE torrent_hash = ?`, hash,
-	); err != nil {
-		return fmt.Errorf("failed to clear remux episodes: %w", err)
-	}
-	for i := range episodes {
-		ep := &episodes[i]
-		audioJSON, err := marshalStringSlice("audio_paths_json", ep.AudioPaths)
-		if err != nil {
-			return err
-		}
-		subtitleJSON, err := marshalStringSlice("subtitle_paths_json", ep.SubtitlePaths)
-		if err != nil {
-			return err
-		}
-		fontJSON, err := marshalStringSlice("font_paths_json", ep.FontPaths)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, upsertRemuxEpisodeQuery,
-			hash, ep.EpisodeNumber, ep.TargetName, ep.TargetFilePath, ep.VideoPath,
-			audioJSON, subtitleJSON, fontJSON, ep.BuildFingerprint, ep.FileSize,
-		); err != nil {
-			return fmt.Errorf("failed to insert remux episode %d: %w", ep.EpisodeNumber, err)
 		}
 	}
 	return nil

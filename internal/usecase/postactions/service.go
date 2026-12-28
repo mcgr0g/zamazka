@@ -2,6 +2,7 @@ package postactions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"zamazka/internal/domain"
@@ -312,25 +314,136 @@ func resolveRemuxMediaRoot(rec *domain.PostActionRecord) string {
 	return filepath.Clean(grandParent)
 }
 
-func collectRemuxEpisodePaths(rec *domain.PostActionRecord) []string {
-	if len(rec.RemuxEpisodes) > 0 {
-		paths := make([]string, 0, len(rec.RemuxEpisodes))
-		for i := range rec.RemuxEpisodes {
-			if p := strings.TrimSpace(rec.RemuxEpisodes[i].TargetFilePath); p != "" {
-				paths = append(paths, filepath.Clean(p))
-			}
-		}
-		if len(paths) > 0 {
-			return paths
+type resolvedRemuxEpisode struct {
+	episodeNum    int
+	hasEpisodeNum bool
+	currentPath   string
+	sourcePath    string
+}
+
+type remuxSourceLookups struct {
+	factByPath   map[string]string
+	renameByPath map[string]string
+	renameByBase map[string]string
+	planEpBySrc  map[string]int
+	planSrcByEp  map[int]string
+}
+
+func buildRemuxSourceLookups(rec *domain.PostActionRecord) remuxSourceLookups {
+	lookups := remuxSourceLookups{
+		factByPath:   make(map[string]string),
+		renameByPath: make(map[string]string),
+		renameByBase: make(map[string]string),
+		planEpBySrc:  make(map[string]int),
+		planSrcByEp:  make(map[int]string),
+	}
+	for i := range rec.Completed.Fact.Files {
+		f := &rec.Completed.Fact.Files[i]
+		if f.Kind == domain.ArtifactRemuxEpisode && strings.TrimSpace(f.SourcePath) != "" && strings.TrimSpace(f.Path) != "" {
+			lookups.factByPath[normalizePathKey(f.Path)] = strings.TrimSpace(f.SourcePath)
 		}
 	}
+	for i := range rec.Completed.Fact.Renames {
+		rn := &rec.Completed.Fact.Renames[i]
+		src := strings.TrimSpace(rn.SourceName)
+		tgt := strings.TrimSpace(rn.TargetName)
+		if src == "" || tgt == "" {
+			continue
+		}
+		lookups.renameByPath[normalizePathKey(tgt)] = src
+		lookups.renameByBase[strings.ToLower(filepath.Base(tgt))] = src
+	}
+	if strings.TrimSpace(rec.PlanJSON) != "" {
+		var ap domain.AnimeEnrichmentPlan
+		if json.Unmarshal([]byte(rec.PlanJSON), &ap) == nil {
+			for i := range ap.Episodes {
+				ep := &ap.Episodes[i]
+				if normSrc := domain.NormalizeSnapshotPath(ep.VideoSourcePath); normSrc != "" {
+					lookups.planEpBySrc[normSrc] = ep.EpisodeNumber
+				}
+				if strings.TrimSpace(ep.VideoSourcePath) != "" {
+					lookups.planSrcByEp[ep.EpisodeNumber] = strings.TrimSpace(ep.VideoSourcePath)
+				}
+			}
+		}
+	}
+	return lookups
+}
 
-	var paths []string
+func resolveRemuxEpisodeSource(art *domain.ExternalArtifact, currentPath string, lookups *remuxSourceLookups) string {
+	if src := strings.TrimSpace(art.SourcePath); src != "" {
+		return src
+	}
+	pathKey := normalizePathKey(currentPath)
+	if src := lookups.factByPath[pathKey]; src != "" {
+		return src
+	}
+	if src := lookups.renameByPath[pathKey]; src != "" {
+		return src
+	}
+	return lookups.renameByBase[strings.ToLower(filepath.Base(currentPath))]
+}
+
+func resolveRemuxEpisodes(rec *domain.PostActionRecord) []resolvedRemuxEpisode {
+	if rec == nil {
+		return nil
+	}
+	var episodeArtifacts []domain.ExternalArtifact
 	for i := range rec.Completed.Artifacts {
 		art := &rec.Completed.Artifacts[i]
 		if art.Kind == domain.ArtifactRemuxEpisode && strings.TrimSpace(art.FilePath) != "" {
-			paths = append(paths, filepath.Clean(art.FilePath))
+			episodeArtifacts = append(episodeArtifacts, *art)
 		}
+	}
+	if len(episodeArtifacts) == 0 {
+		return nil
+	}
+
+	lookups := buildRemuxSourceLookups(rec)
+	episodes := make([]resolvedRemuxEpisode, 0, len(episodeArtifacts))
+	for i := range episodeArtifacts {
+		art := &episodeArtifacts[i]
+		currentPath := filepath.Clean(strings.TrimSpace(art.FilePath))
+		sourcePath := resolveRemuxEpisodeSource(art, currentPath, &lookups)
+
+		epNum, hasEpNum := extractEpisodeNumberFromName(filepath.Base(currentPath))
+		if !hasEpNum && sourcePath != "" {
+			if plannedNum, ok := lookups.planEpBySrc[domain.NormalizeSnapshotPath(sourcePath)]; ok {
+				epNum = plannedNum
+				hasEpNum = true
+			}
+		}
+		if sourcePath == "" && hasEpNum {
+			sourcePath = lookups.planSrcByEp[epNum]
+		}
+		episodes = append(episodes, resolvedRemuxEpisode{
+			episodeNum:    epNum,
+			hasEpisodeNum: hasEpNum,
+			currentPath:   currentPath,
+			sourcePath:    sourcePath,
+		})
+	}
+
+	sort.Slice(episodes, func(i, j int) bool {
+		if episodes[i].hasEpisodeNum != episodes[j].hasEpisodeNum {
+			return episodes[i].hasEpisodeNum
+		}
+		if episodes[i].episodeNum != episodes[j].episodeNum {
+			return episodes[i].episodeNum < episodes[j].episodeNum
+		}
+		return normalizePathKey(episodes[i].currentPath) < normalizePathKey(episodes[j].currentPath)
+	})
+	return episodes
+}
+
+func collectRemuxEpisodePaths(rec *domain.PostActionRecord) []string {
+	episodes := resolveRemuxEpisodes(rec)
+	if len(episodes) == 0 {
+		return nil
+	}
+	paths := make([]string, 0, len(episodes))
+	for i := range episodes {
+		paths = append(paths, episodes[i].currentPath)
 	}
 	return paths
 }

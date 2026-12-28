@@ -227,7 +227,7 @@ func TestPostActionsSerialGetUpdateAndArtifactDelta(t *testing.T) {
 	require.Equal(t, nfoID, byPath["/downloads/Old Show/New Show - S01E01.nfo"].Identity)
 }
 
-func TestPostActionsAnimeFlatRenameAndRemuxEpisodes(t *testing.T) {
+func TestPostActionsAnimeFlatRenameAndRemux(t *testing.T) {
 	repo := openTestRepository(t)
 	ctx := t.Context()
 
@@ -245,7 +245,6 @@ func TestPostActionsAnimeFlatRenameAndRemuxEpisodes(t *testing.T) {
 	flatRec, err := repo.GetCompletedForPostActions(ctx, flatKey)
 	require.NoError(t, err)
 	require.Equal(t, domain.StrategyFlatRename, flatRec.Strategy)
-	require.Empty(t, flatRec.RemuxEpisodes)
 
 	flatUpdated := flatRec.Completed.Fact
 	flatUpdated.Summary.Title = "New Flat"
@@ -273,7 +272,7 @@ func TestPostActionsAnimeFlatRenameAndRemuxEpisodes(t *testing.T) {
 	require.Equal(t, flat.PlanDigest, flatAfter.PlanDigest)
 	require.Equal(t, "raw-01.mkv", flatAfter.Completed.Fact.Renames[0].SourceName)
 
-	// Remux
+	// Remux: реальный жизненный цикл — чекпоинты записываются до публикации и очищаются PublishRemuxCompletion.
 	remux := testAnimeRow("anime-remux-pa", "hash-remux-pa", "Old Remux", string(domain.StrategyRemux))
 	remux.Season = 1
 	remux.TargetPath = "/media/anime/Old Remux/Season 01"
@@ -281,23 +280,6 @@ func TestPostActionsAnimeFlatRenameAndRemuxEpisodes(t *testing.T) {
 	remux.PlanDigest = "sha256:plan-remux"
 	require.NoError(t, repo.SaveAnime(ctx, remux))
 
-	remuxFact := testHistoryFact("Old Remux")
-	remuxFact.Summary.Strategy = domain.StrategyRemux
-	remuxFact.TargetPath = remux.TargetPath
-	remuxFact.Renames = []domain.HistoryRename{
-		{SourceName: "src/ep01.mkv", TargetName: "Old Remux - S01E01.mkv"},
-		{SourceName: "src/ep02.mkv", TargetName: "Old Remux - S01E02.mkv"},
-	}
-	stageID, err := repo.StageRemuxCompletion(ctx, &domain.RemuxCompletion{
-		TorrentHash: remux.TorrentHash,
-		Tag:         "zamazano",
-		Fact:        *remuxFact,
-	})
-	require.NoError(t, err)
-	remuxKey, err := repo.PublishRemuxCompletion(ctx, stageID, domain.RemuxTagAssigned)
-	require.NoError(t, err)
-
-	// Засеваем контрольные точки, чтобы проверить чтение и замену anime_remux_episodes.
 	require.NoError(t, repo.UpsertRemuxEpisode(ctx, remux.TorrentHash, domain.AnimeCompletedEpisodeRecord{
 		EpisodeNumber:    1,
 		TargetName:       "Old Remux - S01E01.mkv",
@@ -318,33 +300,71 @@ func TestPostActionsAnimeFlatRenameAndRemuxEpisodes(t *testing.T) {
 		FileSize:         2000,
 	}))
 
+	remuxFact := testHistoryFact("Old Remux")
+	remuxFact.Summary.Strategy = domain.StrategyRemux
+	remuxFact.TargetPath = remux.TargetPath
+	remuxFact.Renames = []domain.HistoryRename{
+		{SourceName: "src/ep01.mkv", TargetName: "Old Remux - S01E01.mkv"},
+		{SourceName: "src/ep02.mkv", TargetName: "Old Remux - S01E02.mkv"},
+	}
+	remuxFact.Files = []domain.HistoryFactFile{
+		{
+			Kind:       domain.ArtifactRemuxEpisode,
+			Path:       "/media/anime/Old Remux/Season 01/Old Remux - S01E01.mkv",
+			SourcePath: "src/ep01.mkv",
+			Identity:   domain.FileIdentity{Size: 1000, ModTimeUnixNano: 100},
+		},
+		{
+			Kind:       domain.ArtifactRemuxEpisode,
+			Path:       "/media/anime/Old Remux/Season 01/Old Remux - S01E02.mkv",
+			SourcePath: "src/ep02.mkv",
+			Identity:   domain.FileIdentity{Size: 2000, ModTimeUnixNano: 200},
+		},
+	}
+	stageID, err := repo.StageRemuxCompletion(ctx, &domain.RemuxCompletion{
+		TorrentHash: remux.TorrentHash,
+		Tag:         "zamazano",
+		Fact:        *remuxFact,
+	})
+	require.NoError(t, err)
+	remuxKey, err := repo.PublishRemuxCompletion(ctx, stageID, domain.RemuxTagAssigned)
+	require.NoError(t, err)
+
+	var epCount int
+	require.NoError(t, repo.store.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM anime_remux_episodes WHERE torrent_hash = ?`, remux.TorrentHash,
+	).Scan(&epCount))
+	require.Zero(t, epCount)
+
 	remuxRec, err := repo.GetCompletedForPostActions(ctx, remuxKey)
 	require.NoError(t, err)
 	require.Equal(t, domain.StrategyRemux, remuxRec.Strategy)
-	require.Len(t, remuxRec.RemuxEpisodes, 2)
-	require.Equal(t, []string{"src/ep01.mka"}, remuxRec.RemuxEpisodes[0].AudioPaths)
+	require.Len(t, remuxRec.Completed.Artifacts, 2)
+	require.Equal(t, "src/ep01.mkv", remuxRec.Completed.Artifacts[0].SourcePath)
 
-	// При ReplaceRemuxEpisodes = false существующие строки не затрагиваются.
+	// Обновление постера не затрагивает anime_remux_episodes.
 	err = repo.UpdateCompletedPostActions(ctx, &domain.PostActionDBUpdate{
-		Key:                  remuxKey,
-		ExpectedRevision:     remuxRec.Completed.Summary.Revision,
-		NewRevision:          domain.HistoryRevision("rev-remux-poster"),
-		Title:                remuxRec.Title,
-		Season:               remuxRec.Season,
-		Mode:                 remuxRec.Mode,
-		CustomPattern:        remuxRec.CustomPattern,
-		PosterURL:            "https://example.com/remux.jpg",
-		TargetPath:           remuxRec.TargetPath,
-		Fact:                 remuxRec.Completed.Fact,
-		ReplaceRemuxEpisodes: false,
+		Key:              remuxKey,
+		ExpectedRevision: remuxRec.Completed.Summary.Revision,
+		NewRevision:      domain.HistoryRevision("rev-remux-poster"),
+		Title:            remuxRec.Title,
+		Season:           remuxRec.Season,
+		Mode:             remuxRec.Mode,
+		CustomPattern:    remuxRec.CustomPattern,
+		PosterURL:        "https://example.com/remux.jpg",
+		TargetPath:       remuxRec.TargetPath,
+		Fact:             remuxRec.Completed.Fact,
 	})
 	require.NoError(t, err)
 
 	afterPoster, err := repo.GetCompletedForPostActions(ctx, remuxKey)
 	require.NoError(t, err)
-	require.Len(t, afterPoster.RemuxEpisodes, 2)
+	require.NoError(t, repo.store.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM anime_remux_episodes WHERE torrent_hash = ?`, remux.TorrentHash,
+	).Scan(&epCount))
+	require.Zero(t, epCount)
 
-	// При ReplaceRemuxEpisodes = true строки заменяются на новый набор.
+	// Переименование обновляет метаданные и external_files, не создавая строк в anime_remux_episodes.
 	remuxUpdated := afterPoster.Completed.Fact
 	remuxUpdated.TargetPath = "/media/anime/New Remux/Season 02"
 	remuxUpdated.Summary.Title = "New Remux"
@@ -352,27 +372,27 @@ func TestPostActionsAnimeFlatRenameAndRemuxEpisodes(t *testing.T) {
 		{SourceName: "src/ep01.mkv", TargetName: "New Remux - S02E01.mkv"},
 	}
 	err = repo.UpdateCompletedPostActions(ctx, &domain.PostActionDBUpdate{
-		Key:                  remuxKey,
-		ExpectedRevision:     afterPoster.Completed.Summary.Revision,
-		NewRevision:          domain.HistoryRevision("rev-remux-2"),
-		Title:                "New Remux",
-		Season:               2,
-		Mode:                 "manual",
-		CustomPattern:        `ep(?P<ep>\d+)`,
-		PosterURL:            "https://example.com/remux.jpg",
-		TargetPath:           "/media/anime/New Remux/Season 02",
-		Fact:                 remuxUpdated,
-		ReplaceRemuxEpisodes: true,
-		RemuxEpisodes: []domain.AnimeCompletedEpisodeRecord{{
-			EpisodeNumber:    1,
-			TargetName:       "New Remux - S02E01.mkv",
-			TargetFilePath:   "/media/anime/New Remux/Season 02/New Remux - S02E01.mkv",
-			VideoPath:        "src/ep01.mkv",
-			AudioPaths:       []string{"src/ep01.mka"},
-			SubtitlePaths:    []string{"src/ep01.ass"},
-			FontPaths:        []string{"src/fonts/font.ttf"},
-			BuildFingerprint: "fp-1-new",
-			FileSize:         1000,
+		Key:              remuxKey,
+		ExpectedRevision: afterPoster.Completed.Summary.Revision,
+		NewRevision:      domain.HistoryRevision("rev-remux-2"),
+		Title:            "New Remux",
+		Season:           2,
+		Mode:             "manual",
+		CustomPattern:    `ep(?P<ep>\d+)`,
+		PosterURL:        "https://example.com/remux.jpg",
+		TargetPath:       "/media/anime/New Remux/Season 02",
+		Fact:             remuxUpdated,
+		RemoveArtifactPaths: []string{
+			"/media/anime/Old Remux/Season 01/Old Remux - S01E01.mkv",
+			"/media/anime/Old Remux/Season 01/Old Remux - S01E02.mkv",
+		},
+		UpsertArtifacts: []domain.ExternalArtifact{{
+			ContentType: domain.CategoryAnime,
+			TorrentHash: remux.TorrentHash,
+			Kind:        domain.ArtifactRemuxEpisode,
+			FilePath:    "/media/anime/New Remux/Season 02/New Remux - S02E01.mkv",
+			SourcePath:  "src/ep01.mkv",
+			Identity:    domain.FileIdentity{Size: 1000, ModTimeUnixNano: 100},
 		}},
 	})
 	require.NoError(t, err)
@@ -385,10 +405,14 @@ func TestPostActionsAnimeFlatRenameAndRemuxEpisodes(t *testing.T) {
 	require.Equal(t, remux.PlanJSON, remuxAfter.PlanJSON)
 	require.Equal(t, remux.PlanDigest, remuxAfter.PlanDigest)
 	require.Equal(t, "src/ep01.mkv", remuxAfter.Completed.Fact.Renames[0].SourceName)
-	require.Len(t, remuxAfter.RemuxEpisodes, 1)
-	require.Equal(t, "New Remux - S02E01.mkv", remuxAfter.RemuxEpisodes[0].TargetName)
-	require.Equal(t, "fp-1-new", remuxAfter.RemuxEpisodes[0].BuildFingerprint)
-	require.Equal(t, []string{"src/fonts/font.ttf"}, remuxAfter.RemuxEpisodes[0].FontPaths)
+	require.Len(t, remuxAfter.Completed.Artifacts, 1)
+	require.Equal(t, "/media/anime/New Remux/Season 02/New Remux - S02E01.mkv", remuxAfter.Completed.Artifacts[0].FilePath)
+	require.Equal(t, "src/ep01.mkv", remuxAfter.Completed.Artifacts[0].SourcePath)
+
+	require.NoError(t, repo.store.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM anime_remux_episodes WHERE torrent_hash = ?`, remux.TorrentHash,
+	).Scan(&epCount))
+	require.Zero(t, epCount)
 }
 
 func TestPostActionsRevisionConflictAndValidation(t *testing.T) {
@@ -443,13 +467,6 @@ func TestPostActionsRevisionConflictAndValidation(t *testing.T) {
 		Kind:        domain.ArtifactRemuxEpisode,
 		FilePath:    "/media/anime/Original/ep1.mkv",
 	}))
-	require.NoError(t, repo.UpsertRemuxEpisode(ctx, row.TorrentHash, domain.AnimeCompletedEpisodeRecord{
-		EpisodeNumber:    1,
-		TargetName:       "ep1.mkv",
-		TargetFilePath:   "/media/anime/Original/ep1.mkv",
-		VideoPath:        "raw/ep1.mkv",
-		BuildFingerprint: "fp-orig",
-	}))
 
 	before, err := repo.GetCompletedForPostActions(ctx, key)
 	require.NoError(t, err)
@@ -469,8 +486,6 @@ func TestPostActionsRevisionConflictAndValidation(t *testing.T) {
 			Kind:        domain.ArtifactPosterFile,
 			FilePath:    "/media/anime/Original/poster.jpg",
 		}},
-		ReplaceRemuxEpisodes: true,
-		RemuxEpisodes:        nil,
 	})
 	require.ErrorIs(t, err, domain.ErrHistoryRevisionConflict)
 
@@ -481,8 +496,12 @@ func TestPostActionsRevisionConflictAndValidation(t *testing.T) {
 	require.Equal(t, 1, after.Season)
 	require.Equal(t, "", after.PosterURL)
 	require.Equal(t, before.Completed.Artifacts, after.Completed.Artifacts)
-	require.Len(t, after.RemuxEpisodes, 1)
-	require.Equal(t, "fp-orig", after.RemuxEpisodes[0].BuildFingerprint)
+
+	var epCount int
+	require.NoError(t, repo.store.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM anime_remux_episodes WHERE torrent_hash = ?`, row.TorrentHash,
+	).Scan(&epCount))
+	require.Zero(t, epCount)
 }
 
 func TestListForeignExternalPaths(t *testing.T) {

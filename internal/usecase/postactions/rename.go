@@ -26,7 +26,10 @@ const (
 	yearDigitCount = 4
 )
 
-var fallbackEpisodeCodeRe = regexp.MustCompile(`(?i)(?:S\d+)?E(\d+)`)
+var (
+	seasonEpisodeCodeRe   = regexp.MustCompile(`(?i)S\d+E(\d+)`)
+	fallbackEpisodeCodeRe = regexp.MustCompile(`(?i)(?:S\d+)?E(\d+)`)
+)
 
 // LoadEditForm загружает форму правки названия/паттерна с проверкой доступности и исходными именами.
 func (s *Service) LoadEditForm(ctx context.Context, key domain.HistoryKey) (*domain.PostActionEditView, error) {
@@ -153,6 +156,11 @@ func (s *Service) applyRenameDryRun(ctx context.Context, req *domain.PostActionR
 	}, nil
 }
 
+type plannedRemuxEpisode struct {
+	episodeNum     int
+	targetFilePath string
+}
+
 type computedRenamePlan struct {
 	title                  string
 	subtitle               string
@@ -174,7 +182,7 @@ type computedRenamePlan struct {
 	willRecreateNFO        bool
 	newNFOPath             string
 	newNFOEpisodeNum       int
-	remuxEpisodes          []domain.AnimeCompletedEpisodeRecord
+	plannedRemuxEpisodes   []plannedRemuxEpisode
 	hasChanges             bool
 	warnings               []string
 	updatedRenames         []domain.HistoryRename
@@ -783,29 +791,18 @@ func (s *Service) planAnimeRemuxRename(
 		return nil, fmt.Errorf("%w: remux target directory overlaps source save path", domain.ErrPostActionTargetConflict)
 	}
 
-	if len(rec.RemuxEpisodes) == 0 {
+	episodes := resolveRemuxEpisodes(rec)
+	if len(episodes) == 0 {
 		return nil, fmt.Errorf("%w: remux episodes missing", domain.ErrPostActionRemuxMissing)
 	}
 
-	planTracksByVideo := loadPlanTracksByVideo(rec.PlanJSON)
-	newEpNums := make([]int, len(rec.RemuxEpisodes))
-	origVideos := make([]string, len(rec.RemuxEpisodes))
-	for i := range rec.RemuxEpisodes {
-		newEpNums[i] = rec.RemuxEpisodes[i].EpisodeNumber
-		origVideos[i] = rec.RemuxEpisodes[i].VideoPath
-	}
-	if patternChanged {
-		parsedMap, parseErr := s.parseAnimeVideosByPattern(origVideos, pattern)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		for i := range rec.RemuxEpisodes {
-			newEpNums[i] = parsedMap[domain.NormalizeSnapshotPath(rec.RemuxEpisodes[i].VideoPath)]
-		}
+	newEpNums, err := s.resolveRemuxEpisodeNumbers(episodes, pattern, patternChanged)
+	if err != nil {
+		return nil, err
 	}
 
 	dirWillMove := !pathsEqual(currentTargetDir, newTargetDir)
-	planned, updatedRenames, updatedEpisodes, err := buildRemuxEpisodeMoves(rec, title, seasonNum, newTargetDir, newEpNums, planTracksByVideo)
+	planned, updatedRenames, plannedRemux, err := buildRemuxEpisodeMoves(episodes, title, seasonNum, newTargetDir, newEpNums)
 	if err != nil {
 		return nil, err
 	}
@@ -818,38 +815,71 @@ func (s *Service) planAnimeRemuxRename(
 	}
 
 	return &computedRenamePlan{
-		title:            title,
-		subtitle:         seasonCode,
-		seasonNum:        seasonNum,
-		seasonCode:       seasonCode,
-		pattern:          pattern,
-		mode:             mode,
-		currentTargetDir: currentTargetDir,
-		newTargetDir:     newTargetDir,
-		dirWillMove:      dirWillMove,
-		isRemux:          true,
-		mediaRoot:        mediaRoot,
-		plannedRenames:   planned,
-		updatedRenames:   updatedRenames,
-		remuxEpisodes:    updatedEpisodes,
+		title:                title,
+		subtitle:             seasonCode,
+		seasonNum:            seasonNum,
+		seasonCode:           seasonCode,
+		pattern:              pattern,
+		mode:                 mode,
+		currentTargetDir:     currentTargetDir,
+		newTargetDir:         newTargetDir,
+		dirWillMove:          dirWillMove,
+		isRemux:              true,
+		mediaRoot:            mediaRoot,
+		plannedRenames:       planned,
+		updatedRenames:       updatedRenames,
+		plannedRemuxEpisodes: plannedRemux,
 	}, nil
 }
 
+func (s *Service) resolveRemuxEpisodeNumbers(
+	episodes []resolvedRemuxEpisode,
+	pattern string,
+	patternChanged bool,
+) ([]int, error) {
+	newEpNums := make([]int, len(episodes))
+	origVideos := make([]string, len(episodes))
+	for i := range episodes {
+		newEpNums[i] = episodes[i].episodeNum
+		origVideos[i] = episodes[i].sourcePath
+	}
+	if !patternChanged {
+		for i := range episodes {
+			if !episodes[i].hasEpisodeNum {
+				return nil, fmt.Errorf("%w: cannot determine episode number for remux file %q", domain.ErrPostActionRemuxMissing, filepath.Base(episodes[i].currentPath))
+			}
+		}
+		return newEpNums, nil
+	}
+	for i := range origVideos {
+		if origVideos[i] == "" {
+			return nil, fmt.Errorf("%w: original video path missing for remux episode", domain.ErrPostActionRemuxMissing)
+		}
+	}
+	parsedMap, parseErr := s.parseAnimeVideosByPattern(origVideos, pattern)
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	for i := range episodes {
+		newEpNums[i] = parsedMap[domain.NormalizeSnapshotPath(episodes[i].sourcePath)]
+	}
+	return newEpNums, nil
+}
+
 func buildRemuxEpisodeMoves(
-	rec *domain.PostActionRecord,
+	episodes []resolvedRemuxEpisode,
 	title string,
 	seasonNum int,
 	newTargetDir string,
 	newEpNums []int,
-	planTracksByVideo map[string][]domain.AnimeEpisodeTrackPlan,
-) ([]domain.PostActionPlannedRename, []domain.HistoryRename, []domain.AnimeCompletedEpisodeRecord, error) {
+) ([]domain.PostActionPlannedRename, []domain.HistoryRename, []plannedRemuxEpisode, error) {
 	seasonStr := strconv.Itoa(seasonNum)
-	planned := make([]domain.PostActionPlannedRename, 0, len(rec.RemuxEpisodes))
-	updatedRenames := make([]domain.HistoryRename, 0, len(rec.RemuxEpisodes))
-	updatedEpisodes := make([]domain.AnimeCompletedEpisodeRecord, 0, len(rec.RemuxEpisodes))
+	planned := make([]domain.PostActionPlannedRename, 0, len(episodes))
+	updatedRenames := make([]domain.HistoryRename, 0, len(episodes))
+	plannedRemux := make([]plannedRemuxEpisode, 0, len(episodes))
 
-	for i := range rec.RemuxEpisodes {
-		ep := rec.RemuxEpisodes[i]
+	for i := range episodes {
+		ep := episodes[i]
 		epNum := newEpNums[i]
 		targetName, ok := mediaparse.FormatAnimeRemuxTargetName(title, seasonStr, strconv.Itoa(epNum))
 		if !ok {
@@ -857,24 +887,22 @@ func buildRemuxEpisodeMoves(
 		}
 		targetAbs := filepath.Join(newTargetDir, targetName)
 		planned = append(planned, domain.PostActionPlannedRename{
-			SourcePath:  ep.VideoPath,
-			CurrentPath: filepath.Clean(ep.TargetFilePath),
+			SourcePath:  ep.sourcePath,
+			CurrentPath: ep.currentPath,
 			TargetPath:  targetAbs,
 			Kind:        string(domain.ArtifactRemuxEpisode),
 			EpisodeCode: fmt.Sprintf("E%02d", epNum),
 		})
 		updatedRenames = append(updatedRenames, domain.HistoryRename{
-			SourceName: ep.VideoPath,
+			SourceName: firstNonEmpty(ep.sourcePath, ep.currentPath),
 			TargetName: targetAbs,
 		})
-		tracks := planTracksByVideo[domain.NormalizeSnapshotPath(ep.VideoPath)]
-		ep.EpisodeNumber = epNum
-		ep.TargetName = targetName
-		ep.TargetFilePath = targetAbs
-		ep.BuildFingerprint = domain.BuildEpisodeFingerprint(targetName, ep.VideoPath, tracks, ep.FontPaths)
-		updatedEpisodes = append(updatedEpisodes, ep)
+		plannedRemux = append(plannedRemux, plannedRemuxEpisode{
+			episodeNum:     epNum,
+			targetFilePath: targetAbs,
+		})
 	}
-	return planned, updatedRenames, updatedEpisodes, nil
+	return planned, updatedRenames, plannedRemux, nil
 }
 
 func buildRemuxAssetMoves(rec *domain.PostActionRecord, newTargetDir string) ([]domain.PostActionPlannedRename, []domain.HistoryRename) {
@@ -1072,10 +1100,10 @@ func hasRenamePlanChanges(rec *domain.PostActionRecord, plan *computedRenamePlan
 
 func resolvePlannedSingleEpisodeForNFO(rec *domain.PostActionRecord, plan *computedRenamePlan) (videoAbs string, epNum int, err error) {
 	if plan.isRemux {
-		if len(plan.remuxEpisodes) != 1 {
-			return "", 0, fmt.Errorf("%w: cannot recreate nfo for %d remux episodes", domain.ErrPostActionNFONotEligible, len(plan.remuxEpisodes))
+		if len(plan.plannedRemuxEpisodes) != 1 {
+			return "", 0, fmt.Errorf("%w: cannot recreate nfo for %d remux episodes", domain.ErrPostActionNFONotEligible, len(plan.plannedRemuxEpisodes))
 		}
-		return plan.remuxEpisodes[0].TargetFilePath, plan.remuxEpisodes[0].EpisodeNumber, nil
+		return plan.plannedRemuxEpisodes[0].targetFilePath, plan.plannedRemuxEpisodes[0].episodeNum, nil
 	}
 
 	cleanSave := filepath.Clean(rec.SavePath)
@@ -1718,21 +1746,19 @@ func buildRenameDBUpdate(
 	}
 
 	return &domain.PostActionDBUpdate{
-		Key:                  key,
-		ExpectedRevision:     rec.Completed.Summary.Revision,
-		NewRevision:          newRev,
-		Title:                plan.title,
-		Year:                 plan.year,
-		Season:               plan.seasonNum,
-		Mode:                 plan.mode,
-		CustomPattern:        plan.pattern,
-		PosterURL:            rec.PosterURL,
-		TargetPath:           targetPathCol,
-		Fact:                 fact,
-		UpsertArtifacts:      upserts,
-		RemoveArtifactPaths:  removePaths,
-		ReplaceRemuxEpisodes: plan.isRemux,
-		RemuxEpisodes:        plan.remuxEpisodes,
+		Key:                 key,
+		ExpectedRevision:    rec.Completed.Summary.Revision,
+		NewRevision:         newRev,
+		Title:               plan.title,
+		Year:                plan.year,
+		Season:              plan.seasonNum,
+		Mode:                plan.mode,
+		CustomPattern:       plan.pattern,
+		PosterURL:           rec.PosterURL,
+		TargetPath:          targetPathCol,
+		Fact:                fact,
+		UpsertArtifacts:     upserts,
+		RemoveArtifactPaths: removePaths,
 	}
 }
 
@@ -1899,22 +1925,6 @@ func updateRemuxScopePrivateDirs(scopes []domain.HistoryScope, mediaRoot string,
 	return out
 }
 
-func loadPlanTracksByVideo(planJSON string) map[string][]domain.AnimeEpisodeTrackPlan {
-	out := make(map[string][]domain.AnimeEpisodeTrackPlan)
-	if strings.TrimSpace(planJSON) == "" {
-		return out
-	}
-	var ap domain.AnimeEnrichmentPlan
-	if err := json.Unmarshal([]byte(planJSON), &ap); err != nil {
-		return out
-	}
-	for i := range ap.Episodes {
-		ep := &ap.Episodes[i]
-		out[domain.NormalizeSnapshotPath(ep.VideoSourcePath)] = ep.Tracks
-	}
-	return out
-}
-
 func extractSerialSeasonLabel(rec *domain.PostActionRecord) string {
 	if strings.TrimSpace(rec.PlanJSON) != "" {
 		var sp domain.SeriesRenamePlan
@@ -1964,7 +1974,14 @@ func extractSourceNames(renames []domain.HistoryRename) []string {
 }
 
 func extractEpisodeNumberFromName(name string) (int, bool) {
-	m := fallbackEpisodeCodeRe.FindStringSubmatch(path.Base(normalizeSlashPath(name)))
+	base := path.Base(normalizeSlashPath(name))
+	if matches := seasonEpisodeCodeRe.FindAllStringSubmatch(base, -1); len(matches) > 0 {
+		n, err := strconv.Atoi(matches[len(matches)-1][1])
+		if err == nil && n >= 0 {
+			return n, true
+		}
+	}
+	m := fallbackEpisodeCodeRe.FindStringSubmatch(base)
 	if len(m) < 2 {
 		return 0, false
 	}

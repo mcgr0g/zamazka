@@ -97,10 +97,6 @@ func (r *fakeRepo) UpdateCompletedPostActions(_ context.Context, update *domain.
 		}
 	}
 	rec.Completed.Artifacts = kept
-
-	if update.ReplaceRemuxEpisodes {
-		rec.RemuxEpisodes = append([]domain.AnimeCompletedEpisodeRecord(nil), update.RemuxEpisodes...)
-	}
 	return nil
 }
 
@@ -137,7 +133,6 @@ func cloneRecord(src *domain.PostActionRecord) *domain.PostActionRecord {
 		cp.Completed.Fact.Scopes[i] = sc
 	}
 	cp.Completed.Artifacts = append([]domain.ExternalArtifact(nil), src.Completed.Artifacts...)
-	cp.RemuxEpisodes = append([]domain.AnimeCompletedEpisodeRecord(nil), src.RemuxEpisodes...)
 	return &cp
 }
 

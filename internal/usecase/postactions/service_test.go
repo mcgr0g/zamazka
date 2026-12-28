@@ -123,14 +123,14 @@ func TestInspectCardState_RemuxDoesNotTouchQBittorrent(t *testing.T) {
 				TargetPath:    targetDir,
 				Scopes:        []domain.HistoryScope{{Root: mediaRoot, MediaRoot: mediaRoot, PrivateDirs: []string{targetDir}}},
 			},
+			Artifacts: []domain.ExternalArtifact{
+				{ContentType: domain.CategoryAnime, TorrentHash: "hash-r", Kind: domain.ArtifactRemuxEpisode, FilePath: epPath, SourcePath: "raw/ep01.mkv"},
+			},
 		},
 		Title:      "Frieren",
 		Season:     1,
 		Strategy:   domain.StrategyRemux,
 		TargetPath: targetDir,
-		RemuxEpisodes: []domain.AnimeCompletedEpisodeRecord{
-			{EpisodeNumber: 1, TargetName: "Frieren - S01E01.mkv", TargetFilePath: epPath, VideoPath: "raw/ep01.mkv"},
-		},
 	}
 
 	repo := newFakeRepo()

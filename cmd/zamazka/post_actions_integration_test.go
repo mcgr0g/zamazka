@@ -192,6 +192,7 @@ func makePAWebP() []byte {
 }
 
 type paIntegrationEnv struct {
+	store      *db.Store
 	repo       *db.Repository
 	qbStub     *paQBStub
 	historySvc *processinghistory.Service
@@ -273,6 +274,7 @@ func newPAIntegrationEnv(t *testing.T) *paIntegrationEnv {
 	t.Cleanup(srv.Close)
 
 	return &paIntegrationEnv{
+		store:      store,
 		repo:       repo,
 		qbStub:     qbStub,
 		historySvc: historySvc,
@@ -610,14 +612,6 @@ func TestPostActionsIntegrationAnimeRemuxAndDeleteRemuxOnly(t *testing.T) {
 			PrivateDirs: []string{oldShowDir, oldSeasonDir},
 		}},
 	}
-	stageID, err := env.repo.StageRemuxCompletion(ctx, &domain.RemuxCompletion{
-		TorrentHash: paTestRemuxHash,
-		Tag:         "zamazano",
-		Fact:        fact,
-	})
-	require.NoError(t, err)
-	key, err := env.repo.PublishRemuxCompletion(ctx, stageID, domain.RemuxTagAssigned)
-	require.NoError(t, err)
 	require.NoError(t, env.repo.UpsertRemuxEpisode(ctx, paTestRemuxHash, domain.AnimeCompletedEpisodeRecord{
 		EpisodeNumber:    1,
 		TargetName:       paTestRemuxOldFile,
@@ -626,6 +620,20 @@ func TestPostActionsIntegrationAnimeRemuxAndDeleteRemuxOnly(t *testing.T) {
 		BuildFingerprint: "fp-remux-1",
 		FileSize:         mkvIdentity.Size,
 	}))
+	stageID, err := env.repo.StageRemuxCompletion(ctx, &domain.RemuxCompletion{
+		TorrentHash: paTestRemuxHash,
+		Tag:         "zamazano",
+		Fact:        fact,
+	})
+	require.NoError(t, err)
+	key, err := env.repo.PublishRemuxCompletion(ctx, stageID, domain.RemuxTagAssigned)
+	require.NoError(t, err)
+
+	var epRows int
+	require.NoError(t, env.store.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM anime_remux_episodes WHERE torrent_hash = ?`, paTestRemuxHash,
+	).Scan(&epRows))
+	require.Zero(t, epRows)
 
 	base := paTestBasePath + "/history/anime/" + key.ID
 
@@ -678,11 +686,15 @@ func TestPostActionsIntegrationAnimeRemuxAndDeleteRemuxOnly(t *testing.T) {
 	require.Equal(t, 1, newSeason)
 	require.Equal(t, 1, newEp)
 
-	// Старые пустые каталоги убраны, qBittorrent не получил ни одного renameFile.
+	// Старые пустые каталоги убраны, qBittorrent не получил ни одного renameFile, anime_remux_episodes остаётся пустой.
 	require.NoDirExists(t, oldSeasonDir)
 	require.NoDirExists(t, oldShowDir)
 	renames, _ := env.qbStub.snapshotMutations()
 	require.Empty(t, renames)
+	require.NoError(t, env.store.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM anime_remux_episodes WHERE torrent_hash = ?`, paTestRemuxHash,
+	).Scan(&epRows))
+	require.Zero(t, epRows)
 
 	// 3. Подтверждённое удаление только результатов переупаковки удаляет MKV, poster_file, nfo_file и опустевшие каталоги.
 	latest, err := env.repo.GetCompleted(ctx, key)

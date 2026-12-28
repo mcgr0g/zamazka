@@ -69,12 +69,12 @@ func TestNFO_SerialSingleEpisodeLifecycle(t *testing.T) {
 		t.Fatalf("SaveNFO create failed: %v", err)
 	}
 	wantPath := filepath.Join(savePath, "Show - S01E01.nfo")
-	if out1.Action != "created" || out1.FilePath != wantPath {
+	if out1.Action != nfoActionCreated || out1.FilePath != wantPath {
 		t.Fatalf("unexpected create outcome: %+v", out1)
 	}
 
 	out2, err := svc.SaveNFO(ctx, &domain.PostActionNFORequest{Key: key, Revision: out1.NewRevision})
-	if err != nil || out2.Action != "updated" {
+	if err != nil || out2.Action != nfoActionUpdated {
 		t.Fatalf("expected updated action, got %+v / %v", out2, err)
 	}
 
@@ -153,4 +153,109 @@ func TestNFO_AnimeFlatRenameSingleEpisodeWithTracksEligible(t *testing.T) {
 	if out.FilePath != filepath.Join(savePath, "OVA", "OVA - S01E01.nfo") {
 		t.Fatalf("unexpected NFO path: %q", out.FilePath)
 	}
+}
+
+func TestNFO_AnimeRemuxFromExternalArtifacts(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	mediaRoot := filepath.Join(tmp, "media")
+	targetDir := filepath.Join(mediaRoot, "Show", "Season 01")
+	ep1Path := filepath.Join(targetDir, "Show - S01E01.mkv")
+	ep2Path := filepath.Join(targetDir, "Show - S01E02.mkv")
+
+	makeRec := func(id string, artifacts []domain.ExternalArtifact) *domain.PostActionRecord {
+		return &domain.PostActionRecord{
+			Completed: domain.CompletedEnrichment{
+				Summary: domain.HistorySummary{
+					Key:         domain.HistoryKey{ContentType: domain.CategoryAnime, ID: id},
+					TorrentHash: "h-" + id,
+					Revision:    "rev-1",
+					HistorySummaryData: domain.HistorySummaryData{
+						Title:        "Show",
+						Subtitle:     "S01",
+						Strategy:     domain.StrategyRemux,
+						BasePath:     targetDir,
+						EpisodeCount: len(artifacts),
+					},
+				},
+				Fact: domain.EnrichmentFact{
+					ReportVersion: domain.HistoryReportVersion,
+					Revision:      "rev-1",
+					TargetPath:    targetDir,
+					Summary: domain.HistorySummaryData{
+						Title:        "Show",
+						Subtitle:     "S01",
+						Strategy:     domain.StrategyRemux,
+						BasePath:     targetDir,
+						EpisodeCount: len(artifacts),
+					},
+					Scopes: []domain.HistoryScope{{Root: mediaRoot, MediaRoot: mediaRoot, PrivateDirs: []string{targetDir}}},
+				},
+				Artifacts: artifacts,
+			},
+			Title:      "Show",
+			Season:     1,
+			Strategy:   domain.StrategyRemux,
+			TargetPath: targetDir,
+		}
+	}
+
+	t.Run("single episode remux lifecycle without checkpoints", func(t *testing.T) {
+		key := domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-remux-1ep"}
+		repo := newFakeRepo()
+		repo.seed(makeRec("a-remux-1ep", []domain.ExternalArtifact{
+			{ContentType: domain.CategoryAnime, TorrentHash: "h-a-remux-1ep", Kind: domain.ArtifactRemuxEpisode, FilePath: ep1Path, SourcePath: "raw/ep01.mkv"},
+		}))
+		files := newFakeFiles()
+		files.existing[ep1Path] = []byte("mkv")
+		svc := makeTestService(repo, newFakeTorrents(), nil, files, newFakeGuard())
+
+		out1, err := svc.SaveNFO(ctx, &domain.PostActionNFORequest{Key: key, Revision: "rev-1"})
+		if err != nil {
+			t.Fatalf("SaveNFO create failed: %v", err)
+		}
+		wantNFO := filepath.Join(targetDir, "Show - S01E01.nfo")
+		if out1.Action != nfoActionCreated || out1.FilePath != wantNFO {
+			t.Fatalf("unexpected create outcome: %+v", out1)
+		}
+		written := files.writtenNFO[wantNFO]
+		if written == nil || written.Season != 1 || written.Episode != 1 {
+			t.Fatalf("unexpected NFO metadata: %+v", written)
+		}
+
+		out2, err := svc.SaveNFO(ctx, &domain.PostActionNFORequest{Key: key, Revision: out1.NewRevision})
+		if err != nil || out2.Action != nfoActionUpdated {
+			t.Fatalf("expected updated action, got %+v / %v", out2, err)
+		}
+
+		delOut, err := svc.DeleteNFO(ctx, &domain.PostActionNFORequest{Key: key, Revision: out2.NewRevision})
+		if err != nil || delOut.Action != "deleted" || delOut.AlreadyAbsent {
+			t.Fatalf("unexpected delete outcome: %+v / %v", delOut, err)
+		}
+	})
+
+	t.Run("two episode remux rejected", func(t *testing.T) {
+		key := domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-remux-2ep"}
+		repo := newFakeRepo()
+		repo.seed(makeRec("a-remux-2ep", []domain.ExternalArtifact{
+			{ContentType: domain.CategoryAnime, TorrentHash: "h-a-remux-2ep", Kind: domain.ArtifactRemuxEpisode, FilePath: ep1Path, SourcePath: "raw/ep01.mkv"},
+			{ContentType: domain.CategoryAnime, TorrentHash: "h-a-remux-2ep", Kind: domain.ArtifactRemuxEpisode, FilePath: ep2Path, SourcePath: "raw/ep02.mkv"},
+		}))
+		svc := makeTestService(repo, newFakeTorrents(), nil, newFakeFiles(), newFakeGuard())
+
+		if _, err := svc.SaveNFO(ctx, &domain.PostActionNFORequest{Key: key, Revision: "rev-1"}); !errors.Is(err, domain.ErrPostActionNFONotEligible) {
+			t.Fatalf("expected ErrPostActionNFONotEligible for 2 episodes, got %v", err)
+		}
+	})
+
+	t.Run("zero episode artifacts rejected", func(t *testing.T) {
+		key := domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-remux-0ep"}
+		repo := newFakeRepo()
+		repo.seed(makeRec("a-remux-0ep", nil))
+		svc := makeTestService(repo, newFakeTorrents(), nil, newFakeFiles(), newFakeGuard())
+
+		if _, err := svc.SaveNFO(ctx, &domain.PostActionNFORequest{Key: key, Revision: "rev-1"}); !errors.Is(err, domain.ErrPostActionNFONotEligible) {
+			t.Fatalf("expected ErrPostActionNFONotEligible for 0 artifacts, got %v", err)
+		}
+	})
 }

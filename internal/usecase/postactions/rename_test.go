@@ -270,7 +270,7 @@ func TestRename_AnimeFlatRenameSynchronizesTracks(t *testing.T) {
 	}
 }
 
-func TestRename_AnimeRemuxMovesDirCleansEmptyDirsAndUpdatesFingerprint(t *testing.T) {
+func TestRename_AnimeRemuxMovesDirectoryAndRecreatesNFO(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	savePath := filepath.Join(tmp, "downloads")
@@ -294,7 +294,6 @@ func TestRename_AnimeRemuxMovesDirCleansEmptyDirsAndUpdatesFingerprint(t *testin
 		},
 	}
 	key := domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-remux"}
-	oldFP := domain.BuildEpisodeFingerprint("Old Anime - S01E01.mkv", "src/ep01.mkv", plan.Episodes[0].Tracks, nil)
 	rec := &domain.PostActionRecord{
 		Completed: domain.CompletedEnrichment{
 			Summary: domain.HistorySummary{Key: key, TorrentHash: "h-ar", Revision: "rev-1"},
@@ -322,9 +321,6 @@ func TestRename_AnimeRemuxMovesDirCleansEmptyDirsAndUpdatesFingerprint(t *testin
 		SavePath:   savePath,
 		TargetPath: oldDir,
 		PlanJSON:   mustMarshal(plan),
-		RemuxEpisodes: []domain.AnimeCompletedEpisodeRecord{
-			{EpisodeNumber: 1, TargetName: "Old Anime - S01E01.mkv", TargetFilePath: oldEp, VideoPath: "src/ep01.mkv", BuildFingerprint: oldFP},
-		},
 	}
 
 	repo := newFakeRepo()
@@ -352,15 +348,12 @@ func TestRename_AnimeRemuxMovesDirCleansEmptyDirsAndUpdatesFingerprint(t *testin
 	if torrents.inspectCalls != 0 || len(torrents.renames) != 0 {
 		t.Fatal("remux must not touch qBittorrent")
 	}
-	if _, ok := files.existing[filepath.Join(newDir, "New Anime - S02E01.mkv")]; !ok {
-		t.Fatal("expected episode moved to new target dir")
-	}
-	if _, ok := files.existing[filepath.Join(newDir, "poster.jpg")]; !ok {
-		t.Fatal("expected poster moved to new target dir")
-	}
-	if _, ok := files.existing[filepath.Join(newDir, "extras", "NCOP.mkv")]; !ok {
-		t.Fatal("expected extra moved to new target dir")
-	}
+	newEp := filepath.Join(newDir, "New Anime - S02E01.mkv")
+	requireFilesPresent(t, files,
+		newEp,
+		filepath.Join(newDir, "poster.jpg"),
+		filepath.Join(newDir, "extras", "NCOP.mkv"),
+	)
 	if _, ok := files.writtenNFO[filepath.Join(newDir, "New Anime - S02E01.nfo")]; !ok {
 		t.Fatal("expected NFO recreated in new target dir")
 	}
@@ -368,9 +361,38 @@ func TestRename_AnimeRemuxMovesDirCleansEmptyDirsAndUpdatesFingerprint(t *testin
 		t.Fatalf("expected old private dirs cleaned up, got %v", files.cleanedDirs)
 	}
 	updated, _ := repo.GetCompletedForPostActions(ctx, key)
-	wantFP := domain.BuildEpisodeFingerprint("New Anime - S02E01.mkv", "src/ep01.mkv", plan.Episodes[0].Tracks, nil)
-	if updated.RemuxEpisodes[0].BuildFingerprint != wantFP {
-		t.Fatalf("fingerprint mismatch: got %s, want %s", updated.RemuxEpisodes[0].BuildFingerprint, wantFP)
+	assertRemuxEpisodeUpdated(t, updated, newDir, newEp, "src/ep01.mkv")
+}
+
+func findRemuxEpisodeArtifact(artifacts []domain.ExternalArtifact) *domain.ExternalArtifact {
+	for i := range artifacts {
+		if artifacts[i].Kind == domain.ArtifactRemuxEpisode {
+			return &artifacts[i]
+		}
+	}
+	return nil
+}
+
+func requireFilesPresent(t *testing.T, files *fakeFiles, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if _, ok := files.existing[p]; !ok {
+			t.Fatalf("expected file at %s", p)
+		}
+	}
+}
+
+func assertRemuxEpisodeUpdated(t *testing.T, updated *domain.PostActionRecord, wantDir, wantEpPath, wantSource string) {
+	t.Helper()
+	if updated.TargetPath != wantDir {
+		t.Fatalf("unexpected target path: got %q, want %q", updated.TargetPath, wantDir)
+	}
+	if len(updated.Completed.Fact.Renames) == 0 || updated.Completed.Fact.Renames[0].SourceName != wantSource {
+		t.Fatalf("expected original SourceName %q preserved, got %+v", wantSource, updated.Completed.Fact.Renames)
+	}
+	epArt := findRemuxEpisodeArtifact(updated.Completed.Artifacts)
+	if epArt == nil || epArt.FilePath != wantEpPath || epArt.SourcePath != wantSource {
+		t.Fatalf("expected remux episode artifact moved to %q with source %q, got %+v", wantEpPath, wantSource, epArt)
 	}
 }
 
@@ -507,4 +529,92 @@ func TestRename_PartialFailuresAndConflicts(t *testing.T) {
 			t.Fatalf("expected ErrHistoryRevisionConflict, got %v", err)
 		}
 	})
+}
+
+func TestRename_AnimeRemuxRepeatedRenamePreservesReparsedEpisodeAndHandlesTitleWithE(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	savePath := filepath.Join(tmp, "downloads")
+	mediaRoot := filepath.Join(tmp, "media")
+	oldDir := filepath.Join(mediaRoot, "Area E51", "Season 01")
+	oldEp := filepath.Join(oldDir, "Area E51 - S01E01.mkv")
+	oldNFO := filepath.Join(oldDir, "Area E51 - S01E01.nfo")
+	origVideo := "src/[Sub] Area E51 - 13.mkv"
+
+	plan := domain.AnimeEnrichmentPlan{
+		TorrentHash: "h-ae51",
+		Title:       "Area E51",
+		SeasonCode:  "S01",
+		Episodes: []domain.AnimeEpisodePlan{
+			{EpisodeNumber: 1, VideoSourcePath: origVideo},
+		},
+	}
+	key := domain.HistoryKey{ContentType: domain.CategoryAnime, ID: "a-remux-e51"}
+	rec := &domain.PostActionRecord{
+		Completed: domain.CompletedEnrichment{
+			Summary: domain.HistorySummary{Key: key, TorrentHash: "h-ae51", Revision: "rev-1"},
+			Fact: domain.EnrichmentFact{
+				ReportVersion: domain.HistoryReportVersion,
+				Revision:      "rev-1",
+				TargetPath:    oldDir,
+				Scopes:        []domain.HistoryScope{{Root: mediaRoot, MediaRoot: mediaRoot, PrivateDirs: []string{oldDir, filepath.Dir(oldDir)}}},
+				Renames:       []domain.HistoryRename{{SourceName: origVideo, TargetName: oldEp}},
+			},
+			Artifacts: []domain.ExternalArtifact{
+				{ContentType: domain.CategoryAnime, TorrentHash: "h-ae51", Kind: domain.ArtifactRemuxEpisode, FilePath: oldEp, SourcePath: origVideo},
+				{ContentType: domain.CategoryAnime, TorrentHash: "h-ae51", Kind: domain.ArtifactNFOFile, FilePath: oldNFO},
+			},
+		},
+		Title:      "Area E51",
+		Season:     1,
+		Strategy:   domain.StrategyRemux,
+		SavePath:   savePath,
+		TargetPath: oldDir,
+		PlanJSON:   mustMarshal(plan),
+	}
+
+	repo := newFakeRepo()
+	repo.seed(rec)
+	files := newFakeFiles()
+	files.existing[oldEp] = []byte("mkv")
+	files.existing[oldNFO] = []byte("nfo")
+	svc := makeTestService(repo, newFakeTorrents(), nil, files, newFakeGuard())
+
+	// 1. Повторный разбор паттерном меняет номер эпизода с 01 на 13.
+	out1, err := svc.ApplyRename(ctx, &domain.PostActionRenameRequest{
+		Key:      key,
+		Revision: "rev-1",
+		Title:    "Area E51",
+		Season:   "S01",
+		Pattern:  "[%*] Area E51 - %e",
+	})
+	if err != nil {
+		t.Fatalf("first remux rename failed: %v", err)
+	}
+	ep13Path := filepath.Join(oldDir, "Area E51 - S01E13.mkv")
+	requireFilesPresent(t, files, ep13Path)
+
+	// 2. Повторная правка только названия (без смены паттерна) сохраняет E13, а не E51 из названия и не E01 из plan_json.
+	out2, err := svc.ApplyRename(ctx, &domain.PostActionRenameRequest{
+		Key:      key,
+		Revision: out1.NewRevision,
+		Title:    "Area E52",
+		Season:   "S01",
+	})
+	if err != nil {
+		t.Fatalf("second remux rename failed: %v", err)
+	}
+	newDir := filepath.Join(mediaRoot, "Area E52", "Season 01")
+	finalEp := filepath.Join(newDir, "Area E52 - S01E13.mkv")
+	finalNFO := filepath.Join(newDir, "Area E52 - S01E13.nfo")
+	if !out2.Completed || out2.NewTargetDir != newDir {
+		t.Fatalf("unexpected second rename outcome: %+v", out2)
+	}
+	requireFilesPresent(t, files, finalEp)
+	writtenNFO := files.writtenNFO[finalNFO]
+	if writtenNFO == nil || writtenNFO.ShowTitle != "Area E52" || writtenNFO.Episode != 13 {
+		t.Fatalf("unexpected recreated NFO: %+v", writtenNFO)
+	}
+	updated, _ := repo.GetCompletedForPostActions(ctx, key)
+	assertRemuxEpisodeUpdated(t, updated, newDir, finalEp, origVideo)
 }

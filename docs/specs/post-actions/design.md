@@ -30,7 +30,7 @@
 - Объединённую правку метаданных и/или повторный разбор исходных имён новым паттерном, предпросмотр, `DryRun`, выполнение переименования (включая перенос каталога релиза `remux` при смене названия или сезона) и автопересоздание существующего `nfo-файла`.
 - Валидацию URL, безопасную HTTP/HTTPS-загрузку изображения, размещение и замену файла постера на диске с фиксацией URL, пути и `FileIdentity`.
 - Проверку применимости (ровно 1 эпизод в `serial`/`anime`), генерацию XML `<episodedetails>`, создание, перезапись и ручное удаление `nfo-файла`.
-- Транзакционное обновление завершённого агрегата истории, ревизии `history_revision`, реестра `external_files` и контрольных точек `anime_remux_episodes` для `remux`.
+- Транзакционное обновление завершённого агрегата истории, ревизии `history_revision` и реестра `external_files`.
 
 ### Out of Boundary
 
@@ -104,7 +104,7 @@ flowchart LR
 | `internal/usecase/postactions/nfo.go` | Новый: строгая проверка единственной серии, создание/перезапись и ручное удаление `nfo-файла`, обновление `external_files` и сводки. |
 | `internal/infra/posterfetch/fetcher.go` | Новый: валидация URL, SSRF-защищённый `DialContext` + проверка редиректов, лимиты времени/размера и верификация байтов JPEG/PNG/WebP. |
 | `internal/infra/postfs/fs.go` | Новый: генерация XML `<episodedetails>`, атомарная запись/удаление постера и NFO через `os.Root`, проверка доступности и переименование/перенос `remux` с уборкой пустых частных каталогов. |
-| `internal/infra/db/post_actions.go` | Новый: `GetCompletedForPostActions`, `UpdateCompletedPostActions` (атомарное обновление основной таблицы, `external_files`, `anime_remux_episodes` и новой `history_revision`), `ListForeignExternalPaths`. |
+| `internal/infra/db/post_actions.go` | Новый: `GetCompletedForPostActions`, `UpdateCompletedPostActions` (атомарное обновление основной таблицы, `external_files` и новой `history_revision`), `ListForeignExternalPaths`. |
 | `cmd/zamazka/post_actions_adapter.go` | Новый: адаптер qBittorrent (`InspectWithFiles`, `RenameFile`) с единым классификатором ошибок и безопасной обёрткой без раскрытия сырых ответов API. |
 | `internal/web/post_actions.go` | Новый: обработчики экрана «Правка названия», `DryRun`/применения, встроенных форм постера и NFO на карточке, перевод ошибок и view-модели. |
 | `internal/web/templates/post_action_edit.html` | Новый: форма правки названия/сезона/года/версии/паттерна, справка плейсхолдеров, предпросмотр переименований и кнопки «Пробный запуск (DryRun)» / «Применить». |
@@ -300,7 +300,8 @@ ListForeignExternalPaths(ctx context.Context, excludeHash string, root string) (
 1. Сверяет `id`, предикат завершённости и `history_revision = expectedRevision` (при несовпадении возвращает `domain.ErrHistoryRevisionConflict`).
 2. Обновляет основную таблицу (`kino`, `serial` или `anime`): `title`, `custom_pattern`, `mode`, `poster_url` (плюс `year` для `kino`, `season` и `target_path` для `anime`), новую `history_revision`, `history_summary_json`, `history_result_json`, `updated_at = CURRENT_TIMESTAMP`. Поля `plan_json` и `plan_digest` (хранящие исходный `InputSnapshot`) не перезаписываются.
 3. Применяет дельту `external_files`: удаляет снятые пути (`RemoveArtifactPaths`) и делает `UPSERT` добавленных/обновлённых `UpsertArtifacts` с их `FileIdentity`.
-4. Для `remux` при переименовании обновляет строки `anime_remux_episodes` (перезапись по `torrent_hash` актуальными `episode_number`, `target_name`, `target_file_path`, `build_fingerprint`, `file_size` с сохранением исходных `video_path`/`audio_paths_json`/`subtitle_paths_json`/`font_paths_json`).
+
+Временная таблица контрольных точек `anime_remux_episodes` (штатно очищаемая при публикации завершённого `remux` в `PublishRemuxCompletion`) не читается и не изменяется `post-actions`: данные завершённой переупаковки берутся исключительно из постоянной опубликованной истории (`EnrichmentFact`, `external_files`, неизменяемый `plan_json`).
 
 #### Poster Fetcher (`internal/infra/posterfetch`)
 
@@ -426,7 +427,7 @@ RenameFile(ctx context.Context, hash, oldPath, newPath string) error
 
 Изменения в `internal/infra/db/migrations/001_init.up.sql` (действует правило стартовой схемы до появления release-тегов `v*`):
 - В таблице `anime` добавляется колонка `poster_url TEXT NOT NULL DEFAULT ''`.
-- Таблицы `kino`, `serial`, `anime_remux_episodes` и `external_files` изменений колонок не требуют (`poster_url`, `custom_pattern`, `artifact_kind IN (..., 'poster_file', 'nfo_file')` уже присутствуют).
+- Таблицы `kino`, `serial`, `anime_remux_episodes` и `external_files` изменений колонок не требуют (`poster_url`, `custom_pattern`, `artifact_kind IN (..., 'poster_file', 'nfo_file')` уже присутствуют); временная таблица `anime_remux_episodes` не затрагивается `post-actions`.
 
 ### Cross-Service Data Management
 
@@ -479,7 +480,7 @@ RenameFile(ctx context.Context, hash, oldPath, newPath string) error
 
 ### Integration Tests
 
-- `internal/infra/db`: транзакционное обновление `UpdateCompletedPostActions` для `kino`, `serial`, `anime` (`poster_url`, новая `history_revision`, конфликт устаревшей ревизии, дельта `external_files`, обновление `anime_remux_episodes`, неизменность `plan_json` и `SourceName`), а также `ListForeignExternalPaths`.
+- `internal/infra/db`: транзакционное обновление `UpdateCompletedPostActions` для `kino`, `serial`, `anime` (`poster_url`, новая `history_revision`, конфликт устаревшей ревизии, дельта `external_files`, неизменность `plan_json` и `SourceName`, а также сохранение `0` строк в `anime_remux_episodes` до и после операции) и `ListForeignExternalPaths`.
 - `cmd/zamazka/post_actions_adapter_test.go`: табличный тест классификации всех ошибок (`AuthError`, `ConnectionTimeout`, `ConnectionNetwork`, `ConnectionTLS`, `DeadlineExceeded`, `Canceled`, HTTP 500 без сырого тела) для `InspectWithFiles` и `RenameFile`.
 
 ### E2E / UI Tests

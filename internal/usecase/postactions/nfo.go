@@ -12,6 +12,9 @@ import (
 )
 
 const (
+	nfoActionCreated = "created"
+	nfoActionUpdated = "updated"
+
 	nfoReasonOnlySeriesAnime = "NFO-файл доступен только для сериалов и аниме с одной серией."
 	nfoReasonNoEpisodes      = "В записи нет распознанных эпизодов для создания NFO-файла."
 	nfoReasonNoVideoPath     = "Не удалось определить путь видеофайла серии для создания NFO-файла."
@@ -165,9 +168,9 @@ func (s *Service) commitNFOUpdate(
 		}
 	}
 
-	action := "created"
+	action := nfoActionCreated
 	if oldNFOPath != "" {
-		action = "updated"
+		action = nfoActionUpdated
 	}
 	s.logAction(ctx, req.Key, actionNFOSave, "done", nil, "file_name", filepath.Base(nfoPath))
 	return &domain.PostActionNFOOutcome{
@@ -264,25 +267,30 @@ func evaluateNFOEligibility(rec *domain.PostActionRecord) (eligible bool, reason
 }
 
 func evaluateRemuxNFOEligibility(rec *domain.PostActionRecord) (eligible bool, reason string, info nfoEpisodeInfo) {
-	count := len(rec.RemuxEpisodes)
+	episodes := resolveRemuxEpisodes(rec)
+	count := len(episodes)
 	if count == 0 {
 		return false, nfoReasonNoEpisodes, nfoEpisodeInfo{}
 	}
 	if count != 1 {
 		return false, fmt.Sprintf(nfoReasonMultipleFmt, count), nfoEpisodeInfo{}
 	}
-	ep := rec.RemuxEpisodes[0]
-	if strings.TrimSpace(ep.TargetFilePath) == "" {
+	ep := episodes[0]
+	if ep.currentPath == "" {
 		return false, nfoReasonNoVideoPath, nfoEpisodeInfo{}
 	}
 	seasonNum, _, err := resolveSeason(strconv.Itoa(rec.Season), rec.Completed.Fact.Summary.Subtitle)
 	if err != nil {
 		seasonNum = rec.Season
 	}
+	epNum := ep.episodeNum
+	if !ep.hasEpisodeNum {
+		epNum = 1
+	}
 	return true, "", nfoEpisodeInfo{
-		videoAbsPath: filepath.Clean(ep.TargetFilePath),
+		videoAbsPath: ep.currentPath,
 		seasonNum:    seasonNum,
-		episodeNum:   ep.EpisodeNumber,
+		episodeNum:   epNum,
 	}
 }
 
