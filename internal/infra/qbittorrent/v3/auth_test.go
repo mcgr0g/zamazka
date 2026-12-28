@@ -97,7 +97,7 @@ func TestLoginSession(t *testing.T) {
 		{name: "foreign domain", cookie: "server_session_478=private-cookie; Path=/; Domain=example.invalid", status: 200},
 		{name: "unrelated path", cookie: "server_session_478=private-cookie; Path=/other", status: 200},
 		{name: "default login path", cookie: "server_session_478=private-cookie", status: 200},
-		{name: "secure on HTTP", cookie: "server_session_478=private-cookie; Path=/; Secure", status: 200},
+		{name: "secure on loopback HTTP", cookie: "server_session_478=private-cookie; Path=/; Secure", status: 200, valid: true},
 		{name: "forbidden", cookie: "server_session_478=private-cookie; Path=/", status: 403},
 		{name: "server failure", status: 500},
 	} {
@@ -346,56 +346,39 @@ func TestLoginHTTPSAgainstHTTPServer(t *testing.T) {
 	assertSafeLoginError(t, err, address)
 }
 
-func TestLoginSessionRespectsRedirectHostAndScheme(t *testing.T) {
-	for _, secure := range []bool{false, true} {
-		name := "different host"
-		if secure {
-			name = "secure cookie over HTTP"
+func TestLoginSessionRespectsRedirectHost(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "" {
+			t.Error("session escaped its domain scope")
 		}
-		t.Run(name, func(t *testing.T) {
-			destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Cookie") != "" {
-					t.Error("session escaped its domain or secure scope")
-				}
-				_, _ = io.WriteString(w, "[]")
-			}))
-			defer destination.Close()
-			target := destination.URL
-			if !secure {
-				target = strings.Replace(target, "127.0.0.1", "localhost", 1)
-			}
-			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == testLoginPath {
-					http.SetCookie(w, &http.Cookie{Name: "scoped_session", Value: "private-cookie", Path: "/", Domain: "127.0.0.1", Secure: secure})
-					return
-				}
-				cookie, err := r.Cookie("scoped_session")
-				if err != nil || cookie.Value != "private-cookie" {
-					t.Error("API request did not send the scoped session")
-				}
-				http.Redirect(w, r, target, http.StatusFound)
-			})
-			var source *httptest.Server
-			if secure {
-				source = httptest.NewTLSServer(handler)
-			} else {
-				source = httptest.NewServer(handler)
-			}
-			defer source.Close()
-			client, err := v3.New(&config.QBittorrentConfig{
-				Address: source.URL, Username: "private-user", Password: "private-password",
-				Timeout: time.Second, MaxRetries: 1, SSLIgnore: secure,
-			}, slog.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := client.Login(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := client.GetDownloads(t.Context(), ""); err != nil {
-				t.Fatal(err)
-			}
-		})
+		_, _ = io.WriteString(w, "[]")
+	}))
+	defer destination.Close()
+	target := strings.Replace(destination.URL, "127.0.0.1", "localhost", 1)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == testLoginPath {
+			http.SetCookie(w, &http.Cookie{Name: "scoped_session", Value: "private-cookie", Path: "/", Domain: "127.0.0.1"})
+			return
+		}
+		cookie, err := r.Cookie("scoped_session")
+		if err != nil || cookie.Value != "private-cookie" {
+			t.Error("API request did not send the scoped session")
+		}
+		http.Redirect(w, r, target, http.StatusFound)
+	}))
+	defer source.Close()
+	client, err := v3.New(&config.QBittorrentConfig{
+		Address: source.URL, Username: "private-user", Password: "private-password",
+		Timeout: time.Second, MaxRetries: 1,
+	}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Login(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetDownloads(t.Context(), ""); err != nil {
+		t.Fatal(err)
 	}
 }
 

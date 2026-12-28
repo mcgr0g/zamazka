@@ -1,7 +1,8 @@
 [tools]
-go = "1.25.7"
+go = "1.26.12"
 golangci-lint = "latest"
 pre-commit = "latest"
+"go:golang.org/x/vuln/cmd/govulncheck" = "latest"
 
 [env]
 APP_VERSION = "v0.1.0"
@@ -30,9 +31,18 @@ run = "gofmt -l ."
 description = "Строгая проверка форматирования gofmt"
 run = "test -z \"$(gofmt -l .)\""
 
+[tasks.mod-verify]
+description = "Проверка целостности модулей Go"
+run = "go mod verify"
+
+[tasks.vuln]
+description = "Проверка уязвимостей (go mod verify + govulncheck)"
+depends = ["mod-verify"]
+run = "govulncheck ./..."
+
 [tasks.check]
-description = "Единый шлюз проверки: форматирование, vet, тесты, lint и сборка"
-depends = ["fmt-check", "vet", "test-quiet", "lint", "build"]
+description = "Единый шлюз проверки: целостность модулей, форматирование, vet, тесты, lint и сборка"
+depends = ["mod-verify", "fmt-check", "vet", "test-quiet", "lint", "build"]
 
 [tasks.task-check]
 description = "Быстрая проверка пакета для задач: форматирование, vet, lint и тесты"

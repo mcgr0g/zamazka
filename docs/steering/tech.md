@@ -12,9 +12,9 @@ SQLite работает внутри процесса. qBittorrent доступ�
 
 | Область | Используется | Существенное свойство |
 |---|---|---|
-| Язык и инструментарий Go | Go 1.25.7, модуль `zamazka` | Версия согласована в `go.mod` и `mise.toml`. |
+| Язык и инструментарий Go | Go 1.26.12, модуль `zamazka` | Версия согласована в `go.mod` и `mise.toml`. |
 | Конфигурация | `github.com/spf13/viper` 1.21.0, TOML | Пользовательская конфигурация и переменные окружения; встроенный конфиг через `go:embed`. |
-| История | `database/sql`, `modernc.org/sqlite` 1.46.1 | Pure-Go драйвер SQLite без зависимости от CGO; отдельный сервер БД не требуется. |
+| История | `database/sql`, `modernc.org/sqlite` 1.64.0 | Pure-Go драйвер SQLite без зависимости от CGO; отдельный сервер БД не требуется. |
 | qBittorrent | Собственный HTTP-клиент на `net/http` | Адаптер `v3` ориентирован на qBittorrent 5 и использует пути WebUI API `/api/v2/...`; имя адаптера не является номером пути API. |
 | Логирование | Стандартный `log/slog` | Модульные логгеры с JSON-выводом; в точке запуска также используется текстовый `log`. |
 | Web UI | `net/http`, `html/template`, `go:embed`, Bulma 1.0.4 CSS | Серверный Web UI (обзор, режим «Только Обзор» при ошибке стартового входа, списки загрузок с хронологией «новые сверху» и адаптивным фильтром `Все · Перезагрузки · Обычные`, защищённое удаление, вложенный экран перезагрузки `/redownload` и `/redownload/apply`, анализ фильма, сериала и аниме, `DryRun`, результат применения, частичные сбои, повтор переупаковки, история обогащений, выгрузка JSON-отчёта, подтверждения, пост-действия, внешний поиск названия (`/external-lookup/check`, `/analysis/lookup`, `/history/{type}/{id}/edit/lookup`) и потеряшки `/orphans*` с `net/http.CrossOriginProtection`) со встроенным локальным CSS без внешнего CDN и клиентских скриптов. |
@@ -38,7 +38,7 @@ MKVToolNix выбран для сборки Matroska без перекодиро
 
 ## Среда разработки и проверки
 
-- **mise** задаёт Go 1.25.7, инструменты и команды в `mise.toml`. Для `golangci-lint` и `pre-commit` там используется `latest`, а не фиксированная версия.
+- **mise** задаёт Go 1.26.12, инструменты и команды в `mise.toml`. Для `golangci-lint`, `pre-commit` и `govulncheck` (`go:golang.org/x/vuln/cmd/govulncheck`) там используется `latest`, а не фиксированная версия.
 - **golangci-lint** использует конфигурацию формата v2 из `.golangci.yml`; там заданы линтеры (включая контроль границ слоёв через `depguard`) и форматтеры `gofmt` и `goimports`.
 - **pre-commit** настроен в `.pre-commit-config.yaml`: проверки окончаний строк, пробелов и форматов YAML/TOML/JSON, а также hook `golangci-lint`, закреплённый на v2.9.0. Версия hook не равнозначна версии инструмента, установленного через mise.
 - **Тесты** используют стандартный пакет `testing`; в новых и обновляемых тестах также применяются `github.com/stretchr/testify` (`require`) и `github.com/PuerkitoBio/goquery` для DOM-проверок. Разбор имён проверяется табличными TOML-фикстурами, встроенными через `go:embed`; тест обработки аниме использует тестовую реализацию клиента qBittorrent. Практика тестирования репозиториев на SQLite `:memory:` как действующая не подтверждена. Подходы, флаги сквозных проверок и правила надёжности тестов описаны в [testing.md](testing.md).
@@ -56,7 +56,9 @@ MKVToolNix выбран для сборки Matroska без перекодиро
 | `mise run vet` | `go vet ./...`. |
 | `mise run fmt` | `gofmt -l .`. |
 | `mise run task-check [pkgs...]` | Быстрая проверка пакета для задач: `gofmt`, `go vet`, `golangci-lint`, `go test -race -count=1`. |
-| `mise run check` | Единый шлюз проверки: `fmt-check`, `vet`, `test-quiet`, `lint` и `build`. |
+| `mise run check` | Единый шлюз проверки: `mod-verify`, `fmt-check`, `vet`, `test-quiet`, `lint` и `build`. |
+| `mise run mod-verify` | Проверка целостности модулей `go mod verify`. |
+| `mise run vuln` | Проверка уязвимостей: `go mod verify` и `govulncheck ./...` (требует сеть к `vuln.go.dev`). |
 | `mise run build` | Сборка `./cmd/zamazka` в `./bin/zamazka` с передачей `APP_VERSION` в `main.appVersion`. |
 | `mise run runb` | Запуск существующего `./bin/zamazka`. |
 | `mise run rung` | Запуск пакета `./cmd/zamazka` через `go run` с передачей `APP_VERSION` в `main.appVersion`. |
