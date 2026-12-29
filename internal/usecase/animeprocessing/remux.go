@@ -67,6 +67,8 @@ type remuxJob struct {
 	mediaRoot         string
 	targetDir         string
 	remuxTag          string
+	requiredBytes     uint64
+	requiredInodes    uint64
 	episodes          []remuxPlannedEpisode
 	fontFiles         []string
 	poster            *remuxAssetPlan
@@ -101,8 +103,8 @@ func (s *Service) startRemux(
 	}
 
 	if !dryRun {
-		if err := s.checkMKVMergeAvailable(); err != nil {
-			return domain.AnimeProcessResult{}, err
+		if mkvErr := s.checkMKVMergeAvailable(); mkvErr != nil {
+			return domain.AnimeProcessResult{}, mkvErr
 		}
 	}
 
@@ -133,11 +135,12 @@ func (s *Service) startRemux(
 		return result, nil
 	}
 
-	if err := s.checkRemuxDiskSpace(ctx, dl.SavePath, targetDir, plan, &builtPlan); err != nil {
+	reqBytes, reqInodes, err := s.checkRemuxDiskSpace(ctx, dl.SavePath, targetDir, plan, &builtPlan)
+	if err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
 
-	return s.launchRemuxBackgroundJob(ctx, dl, plan, mediaRoot, targetDir, release, &builtPlan, &result)
+	return s.launchRemuxBackgroundJob(ctx, dl, plan, mediaRoot, targetDir, reqBytes, reqInodes, release, &builtPlan, &result)
 }
 
 func (s *Service) validateRemuxStartPreconditions(ctx context.Context, hash string) error {
@@ -155,6 +158,7 @@ func (s *Service) launchRemuxBackgroundJob(
 	dl *TorrentDownload,
 	plan *domain.AnimeEnrichmentPlan,
 	mediaRoot, targetDir string,
+	requiredBytes, requiredInodes uint64,
 	release func(),
 	builtPlan *remuxBuildPlan,
 	result *domain.AnimeProcessResult,
@@ -181,7 +185,7 @@ func (s *Service) launchRemuxBackgroundJob(
 		return domain.AnimeProcessResult{}, err
 	}
 
-	job := newRemuxJob(hash, dl.Category, dl.SavePath, mediaRoot, targetDir, s.opts.RemuxTag, plan, builtPlan)
+	job := newRemuxJob(hash, dl.Category, dl.SavePath, mediaRoot, targetDir, s.opts.RemuxTag, requiredBytes, requiredInodes, plan, builtPlan)
 	s.wg.Add(1)
 	go s.runRemuxJob(jobCtx, cancel, release, job)
 
@@ -249,12 +253,12 @@ func (s *Service) checkRemuxDiskSpace(
 	sourceDir, targetDir string,
 	plan *domain.AnimeEnrichmentPlan,
 	built *remuxBuildPlan,
-) error {
-	reqBytes, reqInodes := computeRemuxSpaceRequirement(sourceDir, built.episodes, plan.FontFiles, built.poster, built.extras)
-	if err := s.disk.CheckTargetSpace(ctx, targetDir, reqBytes, reqInodes); err != nil {
-		return err
+) (reqBytes, reqInodes uint64, err error) {
+	reqBytes, reqInodes = computeRemuxSpaceRequirement(sourceDir, built.episodes, plan.FontFiles, built.poster, built.extras)
+	if spaceErr := s.disk.CheckTargetSpace(ctx, targetDir, reqBytes, reqInodes); spaceErr != nil {
+		return 0, 0, spaceErr
 	}
-	return nil
+	return reqBytes, reqInodes, nil
 }
 
 func (s *Service) evaluateRemuxReuse(
@@ -966,6 +970,7 @@ func (s *Service) saveRemuxStartHistory(
 
 func newRemuxJob(
 	hash, sourceCategory, sourceDir, mediaRoot, targetDir, remuxTag string,
+	requiredBytes, requiredInodes uint64,
 	plan *domain.AnimeEnrichmentPlan,
 	built *remuxBuildPlan,
 ) *remuxJob {
@@ -978,6 +983,8 @@ func newRemuxJob(
 		mediaRoot:        mediaRoot,
 		targetDir:        targetDir,
 		remuxTag:         remuxTag,
+		requiredBytes:    requiredBytes,
+		requiredInodes:   requiredInodes,
 		episodes:         append([]remuxPlannedEpisode(nil), built.episodes...),
 		fontFiles:        append([]string(nil), plan.FontFiles...),
 		extras:           append([]remuxAssetPlan(nil), built.extras...),
@@ -998,10 +1005,33 @@ func newRemuxJob(
 func (s *Service) runRemuxJob(ctx context.Context, cancel context.CancelFunc, release func(), job *remuxJob) {
 	defer s.wg.Done()
 	defer cancel()
+
+	// LIFO-порядок: сначала освобождаем active/reservedPaths и MutationGuard,
+	// затем слот семафора, чтобы следующая задача из очереди не увидела устаревшее состояние.
+	slotAcquired := false
+	defer func() {
+		if slotAcquired {
+			s.releaseRemuxSlot()
+		}
+	}()
 	if release != nil {
 		defer release()
 	}
 	defer s.releaseActive(job.hash)
+
+	if slotErr := s.acquireRemuxSlot(ctx, job.hash); slotErr != nil {
+		s.failRemuxJob(ctx, job.hash, fmt.Errorf("remux interrupted while waiting in queue: %w", slotErr))
+		return
+	}
+	slotAcquired = true
+
+	// Повторная проверка свободного места внутри слота исключает гонку оценок между разными хешами.
+	if s.disk != nil {
+		if diskErr := s.disk.CheckTargetSpace(ctx, job.targetDir, job.requiredBytes, job.requiredInodes); diskErr != nil {
+			s.failRemuxJob(ctx, job.hash, diskErr)
+			return
+		}
+	}
 
 	s.log.InfoContext(ctx, "starting background remux", "hash", job.hash, "target_path", job.targetDir, "episodes", len(job.episodes))
 

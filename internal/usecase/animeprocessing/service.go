@@ -23,6 +23,7 @@ const (
 	defaultMoveWaitTimeout     = 30 * time.Second
 	defaultMovePollInterval    = 200 * time.Millisecond
 	defaultSyncMutationTimeout = 2 * time.Minute
+	defaultMaxConcurrentRemux  = 1
 )
 
 // Service координирует обработку сложных аниме-загрузок по стратегиям flat_rename и remux.
@@ -42,6 +43,7 @@ type Service struct {
 	moveWaitTimeout     time.Duration
 	movePollInterval    time.Duration
 	syncMutationTimeout time.Duration
+	remuxSem            chan struct{}
 
 	mu            sync.Mutex
 	active        map[string]context.CancelFunc
@@ -50,6 +52,8 @@ type Service struct {
 }
 
 // NewService создаёт прикладной сервис обработки сложных аниме-загрузок.
+//
+//nolint:gocritic // hugeParam: контракт конструктора сервиса принимает Options по значению
 func NewService(
 	bgCtx context.Context,
 	torrents TorrentClient,
@@ -80,6 +84,10 @@ func NewService(
 	if syncTimeout <= 0 {
 		syncTimeout = defaultSyncMutationTimeout
 	}
+	maxConcurrent := opts.MaxConcurrentRemux
+	if maxConcurrent <= 0 {
+		maxConcurrent = defaultMaxConcurrentRemux
+	}
 
 	return &Service{
 		bgCtx:               bgCtx,
@@ -93,8 +101,36 @@ func NewService(
 		moveWaitTimeout:     defaultMoveWaitTimeout,
 		movePollInterval:    defaultMovePollInterval,
 		syncMutationTimeout: syncTimeout,
+		remuxSem:            make(chan struct{}, maxConcurrent),
 		active:              make(map[string]context.CancelFunc),
 		reservedPaths:       make(map[string]string),
+	}
+}
+
+func (s *Service) acquireRemuxSlot(ctx context.Context, hash string) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if s.remuxSem == nil {
+		return nil
+	}
+	select {
+	case s.remuxSem <- struct{}{}:
+		return nil
+	default:
+	}
+	s.log.InfoContext(ctx, "background remux queued; waiting for active remux slot", "hash", hash)
+	select {
+	case s.remuxSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) releaseRemuxSlot() {
+	if s.remuxSem != nil {
+		<-s.remuxSem
 	}
 }
 

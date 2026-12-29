@@ -132,4 +132,5 @@ type Options struct {
 	DefaultStrategy     domain.AnimeStrategy
 	RemuxTag            string
 	SyncMutationTimeout time.Duration
+	MaxConcurrentRemux  int
 }

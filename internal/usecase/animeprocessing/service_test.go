@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -796,6 +797,7 @@ func (f *fakeDiskSpaceChecker) snapshot() (called bool, targetDir string, reqByt
 	return f.called, f.targetDir, f.reqBytes, f.reqInodes
 }
 
+//nolint:gocritic // hugeParam: тестовый помощник повторяет контракт конструктора сервиса
 func newTestService(torrents TorrentClient, history HistoryStore, opts Options) *Service {
 	svc := NewService(
 		context.Background(),
@@ -4296,4 +4298,360 @@ func TestService_FlatRenameDetachedFromRequestContext(t *testing.T) {
 		require.Empty(t, baseTC.renames)
 		require.Empty(t, history.savedAnime)
 	})
+}
+
+const (
+	queueTestHash1       = "h-queue-1"
+	queueTestHash2       = "h-queue-2"
+	queueTestShowA       = "ShowA"
+	queueTestShowB       = "ShowB"
+	queueTestCategoryRaw = "ani-raw"
+	queueTestCategoryOut = "ani-ready"
+)
+
+type queueTorrentClient struct {
+	mu               sync.Mutex
+	byHash           map[string]TorrentDownload
+	categorySavePath map[string]string
+}
+
+func (c *queueTorrentClient) GetDownload(_ context.Context, hash string) (TorrentDownload, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	dl, ok := c.byHash[hash]
+	if !ok {
+		return TorrentDownload{}, domain.ErrAnimeProcDownloadNotFound
+	}
+	return dl, nil
+}
+
+func (c *queueTorrentClient) GetCategorySavePath(_ context.Context, category string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.categorySavePath[category]
+	if !ok || strings.TrimSpace(p) == "" {
+		return "", domain.ErrAnimeProcTargetCategoryNotSet
+	}
+	return p, nil
+}
+
+func (*queueTorrentClient) RenameFile(context.Context, string, string, string) error { return nil }
+func (*queueTorrentClient) SetCategory(context.Context, string, string) error        { return nil }
+func (*queueTorrentClient) EnsureTagAndAssign(context.Context, string, string) error { return nil }
+
+type funcDiskSpaceChecker struct {
+	fn func(ctx context.Context, targetDir string, reqBytes, reqInodes uint64) error
+}
+
+func (c *funcDiskSpaceChecker) CheckTargetSpace(ctx context.Context, targetDir string, reqBytes, reqInodes uint64) error {
+	if c.fn == nil {
+		return nil
+	}
+	return c.fn(ctx, targetDir, reqBytes, reqInodes)
+}
+
+type queueGuard struct {
+	mu      sync.Mutex
+	locked  map[string]bool
+	history []string
+}
+
+func newQueueGuard() *queueGuard {
+	return &queueGuard{locked: make(map[string]bool)}
+}
+
+func (g *queueGuard) Lock(_ context.Context, hash string) (func(), error) {
+	g.mu.Lock()
+	g.locked[hash] = true
+	g.history = append(g.history, hash)
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		delete(g.locked, hash)
+		g.mu.Unlock()
+	}, nil
+}
+
+func (g *queueGuard) isLocked(hash string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.locked[hash]
+}
+
+func newQueueTestPlan(t *testing.T, rawDir, hash, title string) domain.AnimeEnrichmentPlan {
+	t.Helper()
+	srcRel := title + "/ep01.mkv"
+	writeTestFile(t, filepath.Join(rawDir, filepath.FromSlash(srcRel)), 1024)
+	return domain.AnimeEnrichmentPlan{
+		TorrentHash:     hash,
+		Title:           title,
+		SeasonCode:      "S01",
+		DefaultStrategy: domain.StrategyRemux,
+		Episodes: []domain.AnimeEpisodePlan{
+			{
+				EpisodeNumber:   1,
+				EpisodeCode:     "E01",
+				VideoSourcePath: srcRel,
+				RemuxTargetName: title + " - S01E01.mkv",
+			},
+		},
+	}
+}
+
+func newQueueTestFixture(t *testing.T, bgCtx context.Context, runner RemuxRunner, disk DiskSpaceChecker, maxConcurrent int) (svc *Service, history *fakeHistoryStore, guard *queueGuard, plan1, plan2 domain.AnimeEnrichmentPlan) {
+	t.Helper()
+	base := t.TempDir()
+	rawDir := filepath.Join(base, queueTestCategoryRaw)
+	readyDir := filepath.Join(base, queueTestCategoryOut)
+	plan1 = newQueueTestPlan(t, rawDir, queueTestHash1, queueTestShowA)
+	plan2 = newQueueTestPlan(t, rawDir, queueTestHash2, queueTestShowB)
+	qbit := &queueTorrentClient{
+		byHash: map[string]TorrentDownload{
+			queueTestHash1: {Hash: queueTestHash1, Category: queueTestCategoryRaw, SavePath: rawDir, State: "uploading"},
+			queueTestHash2: {Hash: queueTestHash2, Category: queueTestCategoryRaw, SavePath: rawDir, State: "uploading"},
+		},
+		categorySavePath: map[string]string{queueTestCategoryOut: readyDir},
+	}
+	history = &fakeHistoryStore{}
+	guard = newQueueGuard()
+	svc = NewService(bgCtx, qbit, history, runner, &fakeArtifactChecker{}, disk, Options{
+		EnrichedCategory:   queueTestCategoryOut,
+		MaxConcurrentRemux: maxConcurrent,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc.SetScopeCapturer(&staticPresentCapturer{})
+	svc.SetMutationGuard(guard)
+	return svc, history, guard, plan1, plan2
+}
+
+func updateMaxInt32(target *atomic.Int32, value int32) {
+	for {
+		prev := target.Load()
+		if value <= prev || target.CompareAndSwap(prev, value) {
+			return
+		}
+	}
+}
+
+func TestService_RemuxConcurrencyQueue(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default concurrency serializes distinct hashes", func(t *testing.T) {
+		t.Parallel()
+		testRemuxQueueSerializesDefault(t)
+	})
+	t.Run("queued job rechecks disk space inside exclusive slot", func(t *testing.T) {
+		t.Parallel()
+		testRemuxQueueRechecksDiskInSlot(t)
+	})
+	t.Run("canceling bgCtx wakes queued job cleanly", func(t *testing.T) {
+		t.Parallel()
+		testRemuxQueueCancelWhileWaiting(t)
+	})
+	t.Run("explicit MaxConcurrentRemux allows parallel workers", func(t *testing.T) {
+		t.Parallel()
+		testRemuxQueueExplicitParallelism(t)
+	})
+}
+
+func testRemuxQueueSerializesDefault(t *testing.T) {
+	t.Helper()
+	var inFlight, maxInFlight atomic.Int32
+	job1Started := make(chan struct{})
+	job2Started := make(chan struct{})
+	releaseJob1 := make(chan struct{})
+
+	runner := &fakeRemuxRunner{
+		remuxFn: func(runCtx context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+			cur := inFlight.Add(1)
+			updateMaxInt32(&maxInFlight, cur)
+			defer inFlight.Add(-1)
+
+			if strings.HasPrefix(in.TargetName, queueTestShowA) {
+				close(job1Started)
+				select {
+				case <-releaseJob1:
+				case <-runCtx.Done():
+					return RemuxEpisodeOutput{}, runCtx.Err()
+				}
+			} else {
+				close(job2Started)
+			}
+			finalPath := filepath.Join(in.TargetDir, in.TargetName)
+			writeTestFile(t, finalPath, 1024)
+			return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 1024}, nil
+		},
+	}
+
+	svc, history, guard, plan1, plan2 := newQueueTestFixture(t, t.Context(), runner, &fakeDiskSpaceChecker{}, 0)
+
+	res1, err := svc.ProcessAnime(t.Context(), domain.AnimeProcessRequest{Plan: plan1, Strategy: domain.StrategyRemux})
+	require.NoError(t, err)
+	require.Equal(t, domain.AnimeProcessStateStarted, res1.State)
+	<-job1Started
+
+	res2, err := svc.ProcessAnime(t.Context(), domain.AnimeProcessRequest{Plan: plan2, Strategy: domain.StrategyRemux})
+	require.NoError(t, err)
+	require.Equal(t, domain.AnimeProcessStateStarted, res2.State)
+
+	select {
+	case <-job2Started:
+		t.Fatal("second remux started while first job held the default slot")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseJob1)
+	svc.Wait()
+
+	require.Equal(t, int32(1), maxInFlight.Load())
+	require.Len(t, history.stagedCalls, 2)
+	require.False(t, guard.isLocked(queueTestHash1))
+	require.False(t, guard.isLocked(queueTestHash2))
+}
+
+func testRemuxQueueRechecksDiskInSlot(t *testing.T) {
+	t.Helper()
+	var callsMu sync.Mutex
+	callsByDir := make(map[string]int)
+	var job1Started = make(chan struct{})
+	var releaseJob1 = make(chan struct{})
+	var job2Remuxed atomic.Bool
+
+	disk := &funcDiskSpaceChecker{
+		fn: func(_ context.Context, targetDir string, _, _ uint64) error {
+			callsMu.Lock()
+			callsByDir[targetDir]++
+			count := callsByDir[targetDir]
+			callsMu.Unlock()
+			// Preflight (count == 1) succeeds for both jobs; ShowB fails its in-slot re-check (count == 2).
+			if strings.Contains(targetDir, queueTestShowB) && count >= 2 {
+				return domain.ErrAnimeProcInsufficientDiskSpace
+			}
+			return nil
+		},
+	}
+
+	runner := &fakeRemuxRunner{
+		remuxFn: func(runCtx context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+			if strings.HasPrefix(in.TargetName, queueTestShowA) {
+				close(job1Started)
+				select {
+				case <-releaseJob1:
+				case <-runCtx.Done():
+					return RemuxEpisodeOutput{}, runCtx.Err()
+				}
+			} else {
+				job2Remuxed.Store(true)
+			}
+			finalPath := filepath.Join(in.TargetDir, in.TargetName)
+			writeTestFile(t, finalPath, 1024)
+			return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 1024}, nil
+		},
+	}
+
+	svc, history, guard, plan1, plan2 := newQueueTestFixture(t, t.Context(), runner, disk, 0)
+
+	_, err := svc.ProcessAnime(t.Context(), domain.AnimeProcessRequest{Plan: plan1, Strategy: domain.StrategyRemux})
+	require.NoError(t, err)
+	<-job1Started
+
+	_, err = svc.ProcessAnime(t.Context(), domain.AnimeProcessRequest{Plan: plan2, Strategy: domain.StrategyRemux})
+	require.NoError(t, err)
+
+	close(releaseJob1)
+	svc.Wait()
+
+	require.False(t, job2Remuxed.Load(), "queued job must not run mkvmerge when in-slot disk check fails")
+	require.Len(t, history.stagedCalls, 1)
+	_, _, updates, _, _ := history.snapshot()
+	require.Len(t, updates, 1)
+	require.Equal(t, queueTestHash2, updates[0].hash)
+	require.Equal(t, string(domain.StatusFailed), updates[0].status)
+	require.Contains(t, updates[0].errText, domain.ErrAnimeProcInsufficientDiskSpace.Error())
+	require.False(t, guard.isLocked(queueTestHash2))
+}
+
+func testRemuxQueueCancelWhileWaiting(t *testing.T) {
+	t.Helper()
+	bgCtx, bgCancel := context.WithCancel(t.Context())
+	defer bgCancel()
+
+	job1Started := make(chan struct{})
+	var job2Remuxed atomic.Bool
+	runner := &fakeRemuxRunner{
+		remuxFn: func(runCtx context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+			if strings.HasPrefix(in.TargetName, queueTestShowA) {
+				close(job1Started)
+				<-runCtx.Done()
+				return RemuxEpisodeOutput{}, runCtx.Err()
+			}
+			job2Remuxed.Store(true)
+			return RemuxEpisodeOutput{}, runCtx.Err()
+		},
+	}
+
+	svc, history, guard, plan1, plan2 := newQueueTestFixture(t, bgCtx, runner, &fakeDiskSpaceChecker{}, 0)
+
+	_, err := svc.ProcessAnime(t.Context(), domain.AnimeProcessRequest{Plan: plan1, Strategy: domain.StrategyRemux})
+	require.NoError(t, err)
+	<-job1Started
+
+	_, err = svc.ProcessAnime(t.Context(), domain.AnimeProcessRequest{Plan: plan2, Strategy: domain.StrategyRemux})
+	require.NoError(t, err)
+
+	time.Sleep(30 * time.Millisecond)
+	bgCancel()
+	svc.Wait()
+
+	require.False(t, job2Remuxed.Load())
+	require.False(t, svc.isActive(queueTestHash2))
+	require.False(t, guard.isLocked(queueTestHash2))
+
+	_, _, updates, _, _ := history.snapshot()
+	var gotJob2 bool
+	for _, u := range updates {
+		if u.hash == queueTestHash2 {
+			gotJob2 = true
+			require.Equal(t, string(domain.StatusFailed), u.status)
+			require.Contains(t, u.errText, "waiting in queue")
+		}
+	}
+	require.True(t, gotJob2, "expected failed status update for queued job canceled before slot acquisition")
+}
+
+func testRemuxQueueExplicitParallelism(t *testing.T) {
+	t.Helper()
+	var inFlight, maxInFlight, entered atomic.Int32
+	bothEntered := make(chan struct{})
+
+	runner := &fakeRemuxRunner{
+		remuxFn: func(runCtx context.Context, in RemuxEpisodeInput) (RemuxEpisodeOutput, error) {
+			cur := inFlight.Add(1)
+			updateMaxInt32(&maxInFlight, cur)
+			defer inFlight.Add(-1)
+
+			if entered.Add(1) == 2 {
+				close(bothEntered)
+			}
+			select {
+			case <-bothEntered:
+			case <-runCtx.Done():
+				return RemuxEpisodeOutput{}, runCtx.Err()
+			}
+			finalPath := filepath.Join(in.TargetDir, in.TargetName)
+			writeTestFile(t, finalPath, 1024)
+			return RemuxEpisodeOutput{FinalPath: finalPath, FileSize: 1024}, nil
+		},
+	}
+
+	svc, history, _, plan1, plan2 := newQueueTestFixture(t, t.Context(), runner, &fakeDiskSpaceChecker{}, 2)
+
+	_, err := svc.ProcessAnime(t.Context(), domain.AnimeProcessRequest{Plan: plan1, Strategy: domain.StrategyRemux})
+	require.NoError(t, err)
+	_, err = svc.ProcessAnime(t.Context(), domain.AnimeProcessRequest{Plan: plan2, Strategy: domain.StrategyRemux})
+	require.NoError(t, err)
+
+	svc.Wait()
+
+	require.Equal(t, int32(2), maxInFlight.Load())
+	require.Len(t, history.stagedCalls, 2)
 }
