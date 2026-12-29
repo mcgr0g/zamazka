@@ -2,6 +2,8 @@ package animeprocessing
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,10 +19,13 @@ import (
 )
 
 const (
-	opKindFont            = "font"
-	mkvExtension          = ".mkv"
-	remuxDirPerms         = 0o750
-	remuxFilePerms        = 0o640
+	opKindFont   = "font"
+	mkvExtension = ".mkv"
+	// Права для общих медиафайлов и каталогов задаются с учётом umask процесса и default ACL на NAS.
+	remuxDirPerms         = 0o777
+	remuxFilePerms        = 0o666
+	remuxTempTokenBytes   = 16
+	maxRemuxTempAttempts  = 8
 	spaceMarginDivisor    = 20 // 5% запас поверх суммарного объёма сборки
 	baseRemuxInodeReserve = 4  // каталоги <Title>, Season XX, extras и временный .tmp файл
 	statusUpdateTimeout   = 5 * time.Second
@@ -1642,7 +1647,7 @@ func copyFileAtomic(ctx context.Context, srcPath, dstPath string) error {
 		return fmt.Errorf("create destination directory %q: %w", dstDir, mkErr)
 	}
 
-	tmpFile, err := os.CreateTemp(dstDir, filepath.Base(dstPath)+".*.tmp")
+	tmpFile, err := createAtomicTempFile(dstDir, filepath.Base(dstPath))
 	if err != nil {
 		return fmt.Errorf("create temporary file in %q: %w", dstDir, err)
 	}
@@ -1664,15 +1669,31 @@ func copyFileAtomic(ctx context.Context, srcPath, dstPath string) error {
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("close temporary file %q: %w", tmpPath, err)
 	}
-	if err := os.Chmod(tmpPath, remuxFilePerms); err != nil {
-		return fmt.Errorf("chmod temporary file %q: %w", tmpPath, err)
-	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		return fmt.Errorf("rename temporary file %q to %q: %w", tmpPath, dstPath, err)
 	}
 
 	cleanupTmp = false
 	return nil
+}
+
+func createAtomicTempFile(dstDir, baseName string) (*os.File, error) {
+	var tokenBytes [remuxTempTokenBytes]byte
+	for range maxRemuxTempAttempts {
+		if _, err := rand.Read(tokenBytes[:]); err != nil {
+			return nil, fmt.Errorf("generate temporary file name: %w", err)
+		}
+		tmpPath := filepath.Join(dstDir, baseName+"."+hex.EncodeToString(tokenBytes[:])+".tmp")
+		//nolint:gosec // G304: временный файл создаётся с O_EXCL в целевом каталоге переупаковки с учётом umask/ACL
+		file, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, remuxFilePerms)
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+	}
+	return nil, errors.New("could not allocate unique temporary file name")
 }
 
 type supersededCandidate struct {

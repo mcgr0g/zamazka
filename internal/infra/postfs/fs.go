@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	postDirPerms   = 0o750
-	postFilePerms  = 0o600
+	// Права для общих медиафайлов и каталогов задаются с учётом umask процесса и default ACL на NAS.
+	postDirPerms   = 0o777
+	postFilePerms  = 0o666
 	tempTokenBytes = 16
 	tempFilePrefix = ".zamazka-tmp-"
 	tempMovePrefix = ".zamazka-mv-"

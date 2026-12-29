@@ -23,8 +23,9 @@ const (
 	opKindIgnore  = "ignore"
 
 	defaultPosterExt = ".jpg"
-	ignoreDirPerms   = 0o750
-	ignoreFilePerms  = 0o600
+	// Права для общих медиафайлов и каталогов задаются с учётом umask процесса и default ACL на NAS.
+	ignoreDirPerms   = 0o777
+	ignoreFilePerms  = 0o666
 	qbitMovingState  = "moving"
 	parentDirSegment = ".."
 )

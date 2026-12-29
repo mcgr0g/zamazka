@@ -2,6 +2,8 @@ package remuxer
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,11 +18,14 @@ import (
 )
 
 const (
-	// Права доступа для создаваемых каталогов медиатеки (rwxr-x---).
-	targetDirPerms     = 0750
-	mkvmergeExecutable = "mkvmerge"
-	mkvExtension       = ".mkv"
-	mkvmergeWaitDelay  = 2 * time.Second
+	// Права для общих медиафайлов и каталогов задаются с учётом umask процесса и default ACL на NAS.
+	targetDirPerms       = 0o777
+	remuxOutputFilePerms = 0o666
+	remuxTempTokenBytes  = 16
+	maxRemuxTempAttempts = 8
+	mkvmergeExecutable   = "mkvmerge"
+	mkvExtension         = ".mkv"
+	mkvmergeWaitDelay    = 2 * time.Second
 )
 
 // PlanEpisodeInput задаёт параметры сборки одного эпизода по подтверждённому плану обогащения.
@@ -95,7 +100,7 @@ func (r *MKVMergeRunner) RemuxPlanEpisode(ctx context.Context, in *PlanEpisodeIn
 	}
 
 	finalPath := filepath.Join(targetDir, targetFileName)
-	tmpFile, tmpErr := os.CreateTemp(targetDir, targetFileName+".*.tmp")
+	tmpFile, tmpErr := createTempRemuxFile(targetDir, targetFileName)
 	if tmpErr != nil {
 		return PlanEpisodeOutput{}, fmt.Errorf("create temporary remux file in %q: %w", targetDir, tmpErr)
 	}
@@ -136,6 +141,25 @@ func (r *MKVMergeRunner) RemuxPlanEpisode(ctx context.Context, in *PlanEpisodeIn
 		FinalPath: finalPath,
 		FileSize:  info.Size(),
 	}, nil
+}
+
+func createTempRemuxFile(targetDir, targetFileName string) (*os.File, error) {
+	var tokenBytes [remuxTempTokenBytes]byte
+	for range maxRemuxTempAttempts {
+		if _, err := rand.Read(tokenBytes[:]); err != nil {
+			return nil, fmt.Errorf("generate temporary remux file name: %w", err)
+		}
+		tmpPath := filepath.Join(targetDir, targetFileName+"."+hex.EncodeToString(tokenBytes[:])+".tmp")
+		//nolint:gosec // G304: временный файл создаётся с O_EXCL в целевом каталоге переупаковки с учётом umask/ACL
+		file, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, remuxOutputFilePerms)
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+	}
+	return nil, errors.New("could not allocate unique temporary remux file name")
 }
 
 func validatePlanInput(in *PlanEpisodeInput) (targetDir, targetFileName string, err error) {

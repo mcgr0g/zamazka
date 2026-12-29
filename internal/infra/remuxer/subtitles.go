@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	convertedSubtitlePerms = 0600
-	defaultGroupSegment    = "track"
-	isoLangEnglish         = "eng"
-	isoLangJapanese        = "jpn"
+	convertedSubtitleDirPerms = 0o750
+	convertedSubtitlePerms    = 0600
+	defaultGroupSegment       = "track"
+	isoLangEnglish            = "eng"
+	isoLangJapanese           = "jpn"
 )
 
 var (
@@ -56,7 +57,7 @@ func prepareUTF8Subtitle(srcPath, language, group string, idx int, tempSubDir st
 
 	subDirName := fmt.Sprintf("%s+%d", sanitizeSubdirSegment(group), idx)
 	outDir := filepath.Join(tempSubDir, subDirName)
-	if mkErr := os.MkdirAll(outDir, targetDirPerms); mkErr != nil {
+	if mkErr := os.MkdirAll(outDir, convertedSubtitleDirPerms); mkErr != nil {
 		return "", fmt.Errorf("create subtitle temp dir %q: %w", outDir, mkErr)
 	}
 
