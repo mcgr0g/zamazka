@@ -22,35 +22,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Set up mise tools
+        uses: jdx/mise-action@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v6
         with:
-          go-version-file: go.mod
-          cache: true
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
 
-      - name: Verify Go modules
-        run: go mod verify
+      - name: Run quality gate
+        run: mise run check
 
-      - name: Check formatting
-        run: test -z "$(gofmt -l .)"
-
-      - name: Run go vet
-        run: go vet ./...
-
-      - name: Run tests with race detector
-        run: go test -race ./...
-
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.11.4
-
-      - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Run vulnerability check
+        run: mise run vuln
 
       - name: Verify initial SQLite migration is frozen after first release tag
         run: |
@@ -63,21 +58,29 @@ jobs:
             fi
           fi
 
-      - name: Build binary
-        run: go build -o /dev/null ./cmd/zamazka
-
   browser-e2e:
     name: Browser E2E Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Set up Go via mise
+        uses: jdx/mise-action@v5
         with:
-          go-version-file: go.mod
-          cache: true
+          install_args: go
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
 
       - name: Run browser E2E suite
         env:
@@ -90,13 +93,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build linux/amd64 image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64
