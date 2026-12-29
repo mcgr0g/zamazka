@@ -7,15 +7,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strconv"
 	"time"
 
+	"zamazka/internal/domain"
 	"zamazka/internal/infra/config"
 	"zamazka/internal/web"
 )
 
 const (
-	webListenHost        = "127.0.0.1"
+	webListenHost        = domain.DefaultWebHost
 	minWebPort           = 1
 	maxWebPort           = 65535
 	webReadHeaderTimeout = 5 * time.Second
@@ -49,7 +49,11 @@ func runWebServer(ctx context.Context, cfg config.WebConfig, deps web.Dependenci
 		return nil
 	}
 
-	addr := net.JoinHostPort(webListenHost, strconv.Itoa(cfg.Port))
+	normalizedHost, err := domain.NormalizeWebHost(cfg.Host)
+	if err != nil {
+		return fmt.Errorf("failed to start web UI: invalid host: %w", err)
+	}
+	addr := domain.WebListenAddr(normalizedHost, cfg.Port)
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		if ctx.Err() != nil {

@@ -224,7 +224,7 @@ func TestLoadAnimeProcessingStrategiesAndLegacyTargetDir(t *testing.T) {
 				if err != nil || cfg == nil {
 					t.Fatalf("anime processing mode must load without target_dir or with legacy target_dir: %v", err)
 				}
-				wantTag := "zamazano"
+				wantTag := testDefaultRemuxTag
 				if withLegacyTargetDir {
 					wantTag = "custom-tag"
 				}
@@ -688,7 +688,7 @@ func assertEmbeddedDefaults(t *testing.T, cfg *Config) {
 	if cfg.QBittorrent.ApiVersion != testDefaultAPIVersion {
 		t.Fatalf("embedded qbittorrent.api_version = %q, want %q", cfg.QBittorrent.ApiVersion, testDefaultAPIVersion)
 	}
-	if cfg.AnimeProcessing.Strategy != domain.StrategyFlatRename || cfg.AnimeProcessing.RemuxTag != "zamazano" {
+	if cfg.AnimeProcessing.Strategy != domain.StrategyFlatRename || cfg.AnimeProcessing.RemuxTag != testDefaultRemuxTag {
 		t.Fatalf("embedded anime processing values do not match defaults: %#v", cfg.AnimeProcessing)
 	}
 	if cfg.Redownload.Strategy != domain.RedownloadManual || cfg.Redownload.ScanMin != defaultRedownloadScanMin {
@@ -944,6 +944,213 @@ func TestLoadValidatesWebPortRange(t *testing.T) {
 		})
 		if !errors.Is(got, errWebPortRange) {
 			t.Fatalf("expected errWebPortRange, got %v", got.Err)
+		}
+	})
+}
+
+func TestLoadValidatesWebHost(t *testing.T) {
+	sourceEnvironment(t)
+
+	t.Run("absent_defaults_to_loopback", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil || cfg.Web.Host != domain.DefaultWebHost {
+			t.Fatalf("absent web.host must default to %q: cfg=%v err=%v", domain.DefaultWebHost, cfg, err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"empty_defaults_to_loopback", "", domain.DefaultWebHost},
+		{"loopback", "127.0.0.1", "127.0.0.1"},
+		{"all_ipv4", "0.0.0.0", "0.0.0.0"},
+		{"all_ipv6", "::", "::"},
+		{"wildcard", "*", "*"},
+		{"hostname", "localhost", "localhost"},
+	} {
+		t.Run("valid_file/"+tc.name, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			fixture := validationReplace(t, `port = 20260`, "host = "+strconv.Quote(tc.raw)+"\nport = 20260")
+			writeSource(t, dir, fixture)
+			cfg, err := load(dir, absent, absent)
+			if err != nil || cfg == nil || cfg.Web.Host != tc.want {
+				t.Fatalf("valid host %q must load as %q: cfg=%v err=%v", tc.raw, tc.want, cfg, err)
+			}
+		})
+	}
+
+	t.Run("valid_env_overrides_file", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationReplace(t, `port = 20260`, "host = \"127.0.0.1\"\nport = 20260"))
+		t.Setenv("WEB_HOST", "0.0.0.0")
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil || cfg.Web.Host != "0.0.0.0" {
+			t.Fatalf("WEB_HOST must override web.host: cfg=%v err=%v", cfg, err)
+		}
+	})
+
+	for _, invalid := range []string{"   ", " 0.0.0.0 ", "[::1]", "127.0.0.1:20260", "http://0.0.0.0", "bad host"} {
+		t.Run("invalid_file/"+invalid, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			fixture := validationReplace(t, `port = 20260`, "host = "+strconv.Quote(invalid)+"\nport = 20260")
+			writeSource(t, dir, fixture)
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: filepath.Join(dir, "config.toml"), Key: "web.host",
+			}, invalid)
+			if !errors.Is(got, errWebHost) {
+				t.Fatalf("expected errWebHost, got %v", got.Err)
+			}
+		})
+
+		t.Run("invalid_env/"+invalid, func(t *testing.T) {
+			dir, absent := t.TempDir(), t.TempDir()
+			writeSource(t, dir, validationConfig)
+			t.Setenv("WEB_HOST", invalid)
+			cfg, err := load(dir, absent, absent)
+			got := requireValidationLoadError(t, cfg, err, LoadError{
+				Stage: StageValidate, Source: "WEB_HOST", Key: "web.host",
+			}, invalid)
+			if !errors.Is(got, errWebHost) {
+				t.Fatalf("expected errWebHost, got %v", got.Err)
+			}
+		})
+	}
+
+	t.Run("non_string_toml_type", func(t *testing.T) {
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationReplace(t, `port = 20260`, "host = 123\nport = 20260"))
+		cfg, err := load(dir, absent, absent)
+		_ = requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageDecode, Source: filepath.Join(dir, "config.toml"), Key: "web.host",
+		}, "123")
+	})
+}
+
+func TestLoadValidatesNewEnvOverrides(t *testing.T) {
+	t.Run("invalid_web_base_path_env", func(t *testing.T) {
+		sourceEnvironment(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		const bad = "/bad*path-7391"
+		t.Setenv("WEB_BASE_PATH", bad)
+		cfg, err := load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: "WEB_BASE_PATH", Key: "web.base_path",
+		}, bad)
+		if !errors.Is(got, errWebBasePath) {
+			t.Fatalf("expected errWebBasePath, got %v", got.Err)
+		}
+	})
+
+	t.Run("invalid_anime_strategy_env", func(t *testing.T) {
+		sourceEnvironment(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		const bad = "private-bad-strategy-7391"
+		t.Setenv("ANIME_STRATEGY", bad)
+		cfg, err := load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: "ANIME_STRATEGY", Key: "anime_processing.strategy",
+		}, bad)
+		if !errors.Is(got, errAnimeStrategy) {
+			t.Fatalf("expected errAnimeStrategy, got %v", got.Err)
+		}
+	})
+
+	t.Run("invalid_anime_remux_tag_env", func(t *testing.T) {
+		sourceEnvironment(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		const bad = "bad,tag-7391"
+		t.Setenv("ANIME_REMUX_TAG", bad)
+		cfg, err := load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: "ANIME_REMUX_TAG", Key: "anime_processing.remux_tag",
+		}, bad)
+		if !errors.Is(got, errRemuxTag) {
+			t.Fatalf("expected errRemuxTag, got %v", got.Err)
+		}
+	})
+
+	t.Run("category_env_whitespace", func(t *testing.T) {
+		sourceEnvironment(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		const bad = " ani-raw-7391 "
+		t.Setenv("QBIT_CATEGORY_ANIME_PENDING", bad)
+		cfg, err := load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: "QBIT_CATEGORY_ANIME_PENDING", Key: "qbittorrent.category_anime_pending",
+		}, bad)
+		if !errors.Is(got, errCategoryName) {
+			t.Fatalf("expected errCategoryName, got %v", got.Err)
+		}
+	})
+
+	t.Run("category_env_pair_conflict", func(t *testing.T) {
+		sourceEnvironment(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		const shared = "ani-conflict-7391"
+		t.Setenv("QBIT_CATEGORY_ANIME_PENDING", shared)
+		cfg, err := load(dir, absent, absent)
+		if err != nil || cfg == nil {
+			t.Fatalf("distinct pending override must succeed: %v", err)
+		}
+		t.Setenv("QBIT_CATEGORY_ANIME_ENRICHED", shared)
+		cfg, err = load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: "QBIT_CATEGORY_ANIME_ENRICHED", Key: "qbittorrent.category_anime_enriched",
+		}, shared)
+		if !errors.Is(got, errCategoryPairConflict) {
+			t.Fatalf("expected errCategoryPairConflict, got %v", got.Err)
+		}
+	})
+
+	t.Run("category_env_pair_conflict_from_pending_only", func(t *testing.T) {
+		sourceEnvironment(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		t.Setenv("QBIT_CATEGORY_ANIME_PENDING", "ani-ready")
+		cfg, err := load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: "QBIT_CATEGORY_ANIME_PENDING", Key: "qbittorrent.category_anime_enriched",
+		}, "ani-ready")
+		if !errors.Is(got, errCategoryPairConflict) {
+			t.Fatalf("expected errCategoryPairConflict, got %v", got.Err)
+		}
+	})
+
+	t.Run("category_env_duplicate_pending", func(t *testing.T) {
+		sourceEnvironment(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		t.Setenv("QBIT_CATEGORY_SERIES_PENDING", "radarr")
+		cfg, err := load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: "QBIT_CATEGORY_SERIES_PENDING", Key: "qbittorrent.category_movie_pending",
+		}, "radarr")
+		if !errors.Is(got, errDuplicatePendingCategory) {
+			t.Fatalf("expected errDuplicatePendingCategory, got %v", got.Err)
+		}
+	})
+
+	t.Run("category_env_duplicate_pending_second_override", func(t *testing.T) {
+		sourceEnvironment(t)
+		dir, absent := t.TempDir(), t.TempDir()
+		writeSource(t, dir, validationConfig)
+		t.Setenv("QBIT_CATEGORY_MOVIE_PENDING", "sonarr")
+		cfg, err := load(dir, absent, absent)
+		got := requireValidationLoadError(t, cfg, err, LoadError{
+			Stage: StageValidate, Source: "QBIT_CATEGORY_MOVIE_PENDING", Key: "qbittorrent.category_movie_pending",
+		}, "sonarr")
+		if !errors.Is(got, errDuplicatePendingCategory) {
+			t.Fatalf("expected errDuplicatePendingCategory, got %v", got.Err)
 		}
 	})
 }

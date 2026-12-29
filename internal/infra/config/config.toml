@@ -22,6 +22,7 @@ retry_delay = "1s"    # задержка между попытками
 api_version = "v3" # дефолтное значение
 
 [web]
+host = "127.0.0.1"
 port = 20260
 base_path = "/zamazka"
 

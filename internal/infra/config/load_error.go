@@ -36,6 +36,7 @@ var (
 	errNonNegativeDuration      = errors.New("expected a non-negative duration")
 	errNonNegativeMinutes       = errors.New("expected a non-negative number of minutes")
 	errPositiveMinutes          = errors.New("expected a positive number of minutes")
+	errWebHost                  = errors.New("expected an IP address, hostname, '*', or empty")
 	errWebPortRange             = errors.New("expected a port between 1 and 65535")
 	errWebBasePath              = errors.New("expected empty, '/', or a safe ASCII path starting with '/'")
 )
@@ -109,37 +110,29 @@ func (e *LoadError) decodeReason() string {
 	}
 }
 
+var validationReasons = []error{
+	errQBittorrentAddress,
+	errAPIVersion,
+	errCategoryName,
+	errCategoryPairConflict,
+	errDuplicatePendingCategory,
+	errAnimeStrategy,
+	errRemuxTag,
+	errRedownloadStrategy,
+	errPositiveDuration,
+	errNonNegativeDuration,
+	errNonNegativeMinutes,
+	errPositiveMinutes,
+	errWebHost,
+	errWebPortRange,
+	errWebBasePath,
+}
+
 func (e *LoadError) validateReason() string {
-	switch {
-	case errors.Is(e.Err, errQBittorrentAddress):
-		return errQBittorrentAddress.Error()
-	case errors.Is(e.Err, errAPIVersion):
-		return errAPIVersion.Error()
-	case errors.Is(e.Err, errCategoryName):
-		return errCategoryName.Error()
-	case errors.Is(e.Err, errCategoryPairConflict):
-		return errCategoryPairConflict.Error()
-	case errors.Is(e.Err, errDuplicatePendingCategory):
-		return errDuplicatePendingCategory.Error()
-	case errors.Is(e.Err, errAnimeStrategy):
-		return errAnimeStrategy.Error()
-	case errors.Is(e.Err, errRemuxTag):
-		return errRemuxTag.Error()
-	case errors.Is(e.Err, errRedownloadStrategy):
-		return errRedownloadStrategy.Error()
-	case errors.Is(e.Err, errPositiveDuration):
-		return errPositiveDuration.Error()
-	case errors.Is(e.Err, errNonNegativeDuration):
-		return errNonNegativeDuration.Error()
-	case errors.Is(e.Err, errNonNegativeMinutes):
-		return errNonNegativeMinutes.Error()
-	case errors.Is(e.Err, errPositiveMinutes):
-		return errPositiveMinutes.Error()
-	case errors.Is(e.Err, errWebPortRange):
-		return errWebPortRange.Error()
-	case errors.Is(e.Err, errWebBasePath):
-		return errWebBasePath.Error()
-	default:
-		return errRequiredValue.Error()
+	for _, sentinel := range validationReasons {
+		if errors.Is(e.Err, sentinel) {
+			return sentinel.Error()
+		}
 	}
+	return errRequiredValue.Error()
 }

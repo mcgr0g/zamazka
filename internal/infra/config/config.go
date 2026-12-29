@@ -24,21 +24,61 @@ import (
 var defaultConfigFile []byte // Встраиваем дефолтный конфиг репозитория
 
 const (
-	minWebPort               = 1
-	maxWebPort               = 65535
-	defaultRedownloadScanMin = 5
-	dataDirEnv               = "DATA_DIR"
-	webPortEnv               = "WEB_PORT"
-	qbitAddressEnv           = "QBIT_ADDRESS"
-	qbitSSLIgnoreEnv         = "QBIT_SSL_IGNORE"
-	qbitUsernameEnv          = "QBIT_USERNAME"
-	qbitPasswordEnv          = "QBIT_PASSWORD"
-	extLookupEnabledEnv      = "EXT_LOOKUP_ENABLED"
-	extLookupProviderEnv     = "EXT_LOOKUP_PROVIDER"
-	extLookupEndpointEnv     = "EXT_LOOKUP_ENDPOINT"
-	extLookupTimeoutEnv      = "EXT_LOOKUP_TIMEOUT"
-	extLookupLanguageEnv     = "EXT_LOOKUP_LANGUAGE"
+	minWebPort                   = 1
+	maxWebPort                   = 65535
+	defaultRedownloadScanMin     = 5
+	dataDirEnv                   = "DATA_DIR"
+	webHostEnv                   = "WEB_HOST"
+	webPortEnv                   = "WEB_PORT"
+	webBasePathEnv               = "WEB_BASE_PATH"
+	qbitAddressEnv               = "QBIT_ADDRESS"
+	qbitSSLIgnoreEnv             = "QBIT_SSL_IGNORE"
+	qbitUsernameEnv              = "QBIT_USERNAME"
+	qbitPasswordEnv              = "QBIT_PASSWORD"
+	qbitCategorySeriesPendingEnv = "QBIT_CATEGORY_SERIES_PENDING"
+	qbitCategorySeriesEnrichEnv  = "QBIT_CATEGORY_SERIES_ENRICHED"
+	qbitCategoryMoviePendingEnv  = "QBIT_CATEGORY_MOVIE_PENDING"
+	qbitCategoryMovieEnrichEnv   = "QBIT_CATEGORY_MOVIE_ENRICHED"
+	qbitCategoryAnimePendingEnv  = "QBIT_CATEGORY_ANIME_PENDING"
+	qbitCategoryAnimeEnrichEnv   = "QBIT_CATEGORY_ANIME_ENRICHED"
+	animeStrategyEnv             = "ANIME_STRATEGY"
+	animeRemuxTagEnv             = "ANIME_REMUX_TAG"
+	extLookupEnabledEnv          = "EXT_LOOKUP_ENABLED"
+	extLookupProviderEnv         = "EXT_LOOKUP_PROVIDER"
+	extLookupEndpointEnv         = "EXT_LOOKUP_ENDPOINT"
+	extLookupTimeoutEnv          = "EXT_LOOKUP_TIMEOUT"
+	extLookupLanguageEnv         = "EXT_LOOKUP_LANGUAGE"
 )
+
+var supportedEnvSources = map[string]struct{}{
+	dataDirEnv:                   {},
+	webHostEnv:                   {},
+	webPortEnv:                   {},
+	webBasePathEnv:               {},
+	qbitAddressEnv:               {},
+	qbitSSLIgnoreEnv:             {},
+	qbitUsernameEnv:              {},
+	qbitPasswordEnv:              {},
+	qbitCategorySeriesPendingEnv: {},
+	qbitCategorySeriesEnrichEnv:  {},
+	qbitCategoryMoviePendingEnv:  {},
+	qbitCategoryMovieEnrichEnv:   {},
+	qbitCategoryAnimePendingEnv:  {},
+	qbitCategoryAnimeEnrichEnv:   {},
+	animeStrategyEnv:             {},
+	animeRemuxTagEnv:             {},
+	extLookupEnabledEnv:          {},
+	extLookupProviderEnv:         {},
+	extLookupEndpointEnv:         {},
+	extLookupTimeoutEnv:          {},
+	extLookupLanguageEnv:         {},
+}
+
+// IsEnvSource reports whether source matches a supported environment override name.
+func IsEnvSource(source string) bool {
+	_, ok := supportedEnvSources[source]
+	return ok
+}
 
 type Config struct {
 	Data            DataConfig        `mapstructure:"data"` // вложенная структура для [data]
@@ -88,6 +128,7 @@ type DataConfig struct {
 }
 
 type WebConfig struct {
+	Host     string `mapstructure:"host"`
 	Port     int    `mapstructure:"port"`
 	BasePath string `mapstructure:"base_path"`
 }
@@ -182,12 +223,12 @@ func load(configDir, localDir, systemDir string) (*Config, error) {
 	if cfg.QBittorrent.RetryDelay, err = decodeDuration(v, source, "qbittorrent.retry_delay"); err != nil {
 		return nil, err
 	}
-	strategy, err := decodeString(v, source, "anime_processing.strategy")
+	strategy, err := decodeString(v, keySource(source, envSources, "anime_processing.strategy"), "anime_processing.strategy")
 	if err != nil {
 		return nil, err
 	}
 	cfg.AnimeProcessing.Strategy = domain.AnimeStrategy(strategy)
-	if cfg.AnimeProcessing.RemuxTag, err = decodeString(v, source, "anime_processing.remux_tag"); err != nil {
+	if cfg.AnimeProcessing.RemuxTag, err = decodeString(v, keySource(source, envSources, "anime_processing.remux_tag"), "anime_processing.remux_tag"); err != nil {
 		return nil, err
 	}
 	redownloadStrategy, err := decodeString(v, source, "redownload.strategy")
@@ -323,9 +364,19 @@ func applyEnvironment(v *viper.Viper) (map[string]string, error) {
 	sources := make(map[string]string)
 	for _, override := range [...]struct{ name, key string }{
 		{dataDirEnv, "data.dir"},
+		{webHostEnv, "web.host"},
+		{webBasePathEnv, "web.base_path"},
 		{qbitAddressEnv, "qbittorrent.address"},
 		{qbitUsernameEnv, "qbittorrent.username"},
 		{qbitPasswordEnv, "qbittorrent.password"},
+		{qbitCategorySeriesPendingEnv, "qbittorrent.category_series_pending"},
+		{qbitCategorySeriesEnrichEnv, "qbittorrent.category_series_enriched"},
+		{qbitCategoryMoviePendingEnv, "qbittorrent.category_movie_pending"},
+		{qbitCategoryMovieEnrichEnv, "qbittorrent.category_movie_enriched"},
+		{qbitCategoryAnimePendingEnv, "qbittorrent.category_anime_pending"},
+		{qbitCategoryAnimeEnrichEnv, "qbittorrent.category_anime_enriched"},
+		{animeStrategyEnv, "anime_processing.strategy"},
+		{animeRemuxTagEnv, "anime_processing.remux_tag"},
 		{extLookupProviderEnv, "external_lookup.provider"},
 		{extLookupEndpointEnv, "external_lookup.endpoint"},
 		{extLookupTimeoutEnv, "external_lookup.timeout"},
@@ -456,24 +507,43 @@ func (c *Config) validate(source string, envSources map[string]string, rawLookup
 	if err := validateParserStrategies(source, "anime_parser.strategies", c.Anime.Strategies); err != nil {
 		return err
 	}
-	switch c.AnimeProcessing.Strategy {
-	case domain.StrategyFlatRename, domain.StrategyRemux:
-	default:
-		return &LoadError{Stage: StageValidate, Source: source, Key: "anime_processing.strategy", Err: errAnimeStrategy}
-	}
-	if strings.TrimSpace(c.AnimeProcessing.RemuxTag) != c.AnimeProcessing.RemuxTag || strings.Contains(c.AnimeProcessing.RemuxTag, ",") {
-		return &LoadError{Stage: StageValidate, Source: source, Key: "anime_processing.remux_tag", Err: errRemuxTag}
+	if err := c.validateAnimeProcessing(source, envSources); err != nil {
+		return err
 	}
 	if err := c.validateRedownload(source); err != nil {
 		return err
 	}
+	if err := c.validateWeb(source, envSources); err != nil {
+		return err
+	}
+	c.evaluateExternalLookup(rawLookupTimeout)
+	return nil
+}
+
+func (c *Config) validateAnimeProcessing(source string, envSources map[string]string) error {
+	switch c.AnimeProcessing.Strategy {
+	case domain.StrategyFlatRename, domain.StrategyRemux:
+	default:
+		return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, "anime_processing.strategy"), Key: "anime_processing.strategy", Err: errAnimeStrategy}
+	}
+	if strings.TrimSpace(c.AnimeProcessing.RemuxTag) != c.AnimeProcessing.RemuxTag || strings.Contains(c.AnimeProcessing.RemuxTag, ",") {
+		return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, "anime_processing.remux_tag"), Key: "anime_processing.remux_tag", Err: errRemuxTag}
+	}
+	return nil
+}
+
+func (c *Config) validateWeb(source string, envSources map[string]string) error {
+	normalizedHost, err := domain.NormalizeWebHost(c.Web.Host)
+	if err != nil {
+		return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, "web.host"), Key: "web.host", Err: errWebHost}
+	}
+	c.Web.Host = normalizedHost
 	if c.Web.Port < minWebPort || c.Web.Port > maxWebPort {
 		return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, "web.port"), Key: "web.port", Err: errWebPortRange}
 	}
 	if _, err := domain.NormalizeWebBasePath(c.Web.BasePath); err != nil {
-		return &LoadError{Stage: StageValidate, Source: source, Key: "web.base_path", Err: errWebBasePath}
+		return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, "web.base_path"), Key: "web.base_path", Err: errWebBasePath}
 	}
-	c.evaluateExternalLookup(rawLookupTimeout)
 	return nil
 }
 
@@ -504,7 +574,7 @@ func (c *Config) validateQBittorrent(source string, envSources map[string]string
 	} else if c.QBittorrent.ApiVersion != "v2" && c.QBittorrent.ApiVersion != "v3" {
 		return &LoadError{Stage: StageValidate, Source: source, Key: "qbittorrent.api_version", Err: errAPIVersion}
 	}
-	return validateCategories(source, &c.QBittorrent)
+	return validateCategories(source, envSources, &c.QBittorrent)
 }
 
 func (c *Config) evaluateExternalLookup(rawTimeout string) {
@@ -604,7 +674,17 @@ func validateQBittorrentAddress(raw string) error {
 	return nil
 }
 
-func validateCategories(source string, qb *QBittorrentConfig) error {
+func validateCategories(source string, envSources map[string]string, qb *QBittorrentConfig) error {
+	if err := validateCategoryValues(source, envSources, qb); err != nil {
+		return err
+	}
+	if err := validateCategoryPairs(source, envSources, qb); err != nil {
+		return err
+	}
+	return validateUniquePendingCategories(source, envSources, qb)
+}
+
+func validateCategoryValues(source string, envSources map[string]string, qb *QBittorrentConfig) error {
 	categories := [...]struct {
 		key   string
 		value string
@@ -618,26 +698,36 @@ func validateCategories(source string, qb *QBittorrentConfig) error {
 	}
 	for _, cat := range categories {
 		if cat.value == "" {
-			return &LoadError{Stage: StageValidate, Source: source, Key: cat.key, Err: errRequiredValue}
+			return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, cat.key), Key: cat.key, Err: errRequiredValue}
 		}
 		if strings.TrimSpace(cat.value) != cat.value {
-			return &LoadError{Stage: StageValidate, Source: source, Key: cat.key, Err: errCategoryName}
+			return &LoadError{Stage: StageValidate, Source: keySource(source, envSources, cat.key), Key: cat.key, Err: errCategoryName}
 		}
 	}
+	return nil
+}
+
+func validateCategoryPairs(source string, envSources map[string]string, qb *QBittorrentConfig) error {
 	for _, pair := range [...]struct {
+		pendingKey  string
 		enrichedKey string
 		pending     string
 		enriched    string
 	}{
-		{"qbittorrent.category_series_enriched", qb.CategorySeriesPending, qb.CategorySeriesEnriched},
-		{"qbittorrent.category_movie_enriched", qb.CategoryMoviePending, qb.CategoryMovieEnriched},
-		{"qbittorrent.category_anime_enriched", qb.CategoryAnimePending, qb.CategoryAnimeEnriched},
+		{"qbittorrent.category_series_pending", "qbittorrent.category_series_enriched", qb.CategorySeriesPending, qb.CategorySeriesEnriched},
+		{"qbittorrent.category_movie_pending", "qbittorrent.category_movie_enriched", qb.CategoryMoviePending, qb.CategoryMovieEnriched},
+		{"qbittorrent.category_anime_pending", "qbittorrent.category_anime_enriched", qb.CategoryAnimePending, qb.CategoryAnimeEnriched},
 	} {
 		if pair.pending == pair.enriched {
-			return &LoadError{Stage: StageValidate, Source: source, Key: pair.enrichedKey, Err: errCategoryPairConflict}
+			conflictSource := keySource(keySource(source, envSources, pair.pendingKey), envSources, pair.enrichedKey)
+			return &LoadError{Stage: StageValidate, Source: conflictSource, Key: pair.enrichedKey, Err: errCategoryPairConflict}
 		}
 	}
-	seenPending := make(map[string]bool, 3)
+	return nil
+}
+
+func validateUniquePendingCategories(source string, envSources map[string]string, qb *QBittorrentConfig) error {
+	seenPending := make(map[string]string, 3)
 	for _, pending := range [...]struct {
 		key   string
 		value string
@@ -646,10 +736,11 @@ func validateCategories(source string, qb *QBittorrentConfig) error {
 		{"qbittorrent.category_movie_pending", qb.CategoryMoviePending},
 		{"qbittorrent.category_anime_pending", qb.CategoryAnimePending},
 	} {
-		if seenPending[pending.value] {
-			return &LoadError{Stage: StageValidate, Source: source, Key: pending.key, Err: errDuplicatePendingCategory}
+		if firstKey, exists := seenPending[pending.value]; exists {
+			conflictSource := keySource(keySource(source, envSources, firstKey), envSources, pending.key)
+			return &LoadError{Stage: StageValidate, Source: conflictSource, Key: pending.key, Err: errDuplicatePendingCategory}
 		}
-		seenPending[pending.value] = true
+		seenPending[pending.value] = pending.key
 	}
 	return nil
 }

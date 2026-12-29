@@ -608,17 +608,7 @@ func startupConfigError(err error) error {
 	switch {
 	case loadErr.Stage == config.StageRead:
 		hint = "; check the configuration path and access permissions"
-	case loadErr.Source == "DATA_DIR",
-		loadErr.Source == "WEB_PORT",
-		loadErr.Source == "QBIT_ADDRESS",
-		loadErr.Source == "QBIT_SSL_IGNORE",
-		loadErr.Source == "QBIT_USERNAME",
-		loadErr.Source == "QBIT_PASSWORD",
-		loadErr.Source == "EXT_LOOKUP_ENABLED",
-		loadErr.Source == "EXT_LOOKUP_PROVIDER",
-		loadErr.Source == "EXT_LOOKUP_ENDPOINT",
-		loadErr.Source == "EXT_LOOKUP_TIMEOUT",
-		loadErr.Source == "EXT_LOOKUP_LANGUAGE":
+	case config.IsEnvSource(loadErr.Source):
 		hint = "; correct or unset the environment variable"
 	case loadErr.Source != "" && loadErr.Source != config.EmbeddedSource:
 		switch loadErr.Stage {

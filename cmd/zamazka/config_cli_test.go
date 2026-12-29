@@ -81,7 +81,14 @@ func TestRunCommandExampleAndInvalidFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_DIR", exampleDir)
-	for _, name := range []string{"DATA_DIR", "WEB_PORT", "QBIT_ADDRESS", "QBIT_SSL_IGNORE", "QBIT_USERNAME", "QBIT_PASSWORD"} {
+	for _, name := range []string{
+		"DATA_DIR", "WEB_HOST", "WEB_PORT", "WEB_BASE_PATH",
+		"QBIT_ADDRESS", "QBIT_SSL_IGNORE", "QBIT_USERNAME", "QBIT_PASSWORD",
+		"QBIT_CATEGORY_SERIES_PENDING", "QBIT_CATEGORY_SERIES_ENRICHED",
+		"QBIT_CATEGORY_MOVIE_PENDING", "QBIT_CATEGORY_MOVIE_ENRICHED",
+		"QBIT_CATEGORY_ANIME_PENDING", "QBIT_CATEGORY_ANIME_ENRICHED",
+		"ANIME_STRATEGY", "ANIME_REMUX_TAG",
+	} {
 		t.Setenv(name, "")
 	}
 	cfg, err := config.Load()
@@ -288,8 +295,44 @@ func TestRunCommandInvalidWebPort(t *testing.T) {
 	}
 }
 
+func TestRunCommandInvalidWebHost(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	fixture := newCLIConfigFixture(t, server.URL, false)
+	const invalidHost = "private-invalid-web-host-4927:20260"
+	t.Setenv("WEB_HOST", invalidHost)
+
+	var stdout bytes.Buffer
+	err := runCommand(t.Context(), nil, &stdout)
+	assertCLINoSecrets(t, stdout.String(), err, fixture.embeddedPassword, cliFilePassword, cliEnvPassword, invalidHost)
+	assertCLILoadError(t, err, config.StageValidate, "WEB_HOST", "web.host")
+	assertCLIContains(t, err.Error(), "WEB_HOST", "web.host", "correct or unset")
+	assertCLINoUpdate(t, err.Error()+stdout.String())
+	if stdout.Len() != 0 {
+		t.Fatal("environment error must not write to stdout")
+	}
+	fixture.assertUnchanged(t)
+	fixture.assertNoRuntimeFiles(t)
+	if requests.Load() != 0 {
+		t.Fatal("environment error must stop before contacting qBittorrent")
+	}
+}
+
 func TestStartupConfigErrorEnvHints(t *testing.T) {
-	for _, envName := range []string{"DATA_DIR", "WEB_PORT", "QBIT_ADDRESS", "QBIT_SSL_IGNORE", "QBIT_USERNAME", "QBIT_PASSWORD"} {
+	for _, envName := range []string{
+		"DATA_DIR", "WEB_HOST", "WEB_PORT", "WEB_BASE_PATH",
+		"QBIT_ADDRESS", "QBIT_SSL_IGNORE", "QBIT_USERNAME", "QBIT_PASSWORD",
+		"QBIT_CATEGORY_SERIES_PENDING", "QBIT_CATEGORY_SERIES_ENRICHED",
+		"QBIT_CATEGORY_MOVIE_PENDING", "QBIT_CATEGORY_MOVIE_ENRICHED",
+		"QBIT_CATEGORY_ANIME_PENDING", "QBIT_CATEGORY_ANIME_ENRICHED",
+		"ANIME_STRATEGY", "ANIME_REMUX_TAG",
+		"EXT_LOOKUP_ENABLED", "EXT_LOOKUP_PROVIDER", "EXT_LOOKUP_ENDPOINT",
+		"EXT_LOOKUP_TIMEOUT", "EXT_LOOKUP_LANGUAGE",
+	} {
 		t.Run(envName, func(t *testing.T) {
 			err := startupConfigError(&config.LoadError{
 				Stage:  config.StageValidate,
@@ -442,11 +485,21 @@ func setCLIEnvironment(t *testing.T, dir, history, address string) {
 	t.Helper()
 	t.Setenv("CONFIG_DIR", dir)
 	t.Setenv("DATA_DIR", history)
+	t.Setenv("WEB_HOST", "")
 	t.Setenv("WEB_PORT", "")
+	t.Setenv("WEB_BASE_PATH", "")
 	t.Setenv("QBIT_ADDRESS", address)
 	t.Setenv("QBIT_SSL_IGNORE", "")
 	t.Setenv("QBIT_USERNAME", "cli-test-user")
 	t.Setenv("QBIT_PASSWORD", cliEnvPassword)
+	t.Setenv("QBIT_CATEGORY_SERIES_PENDING", "")
+	t.Setenv("QBIT_CATEGORY_SERIES_ENRICHED", "")
+	t.Setenv("QBIT_CATEGORY_MOVIE_PENDING", "")
+	t.Setenv("QBIT_CATEGORY_MOVIE_ENRICHED", "")
+	t.Setenv("QBIT_CATEGORY_ANIME_PENDING", "")
+	t.Setenv("QBIT_CATEGORY_ANIME_ENRICHED", "")
+	t.Setenv("ANIME_STRATEGY", "")
+	t.Setenv("ANIME_REMUX_TAG", "")
 }
 
 func parseCLITOML(t *testing.T, contents []byte) *viper.Viper {

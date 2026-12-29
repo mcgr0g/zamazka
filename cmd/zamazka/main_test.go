@@ -405,6 +405,80 @@ func TestRunWelcomeWebServerCanceledBeforeListenDoesNotBind(t *testing.T) {
 	require.NotContains(t, appLogs.String(), "application ready")
 }
 
+func TestRunWebServerListenHost(t *testing.T) {
+	t.Run("binds_requested_host_and_defaults_empty_to_loopback", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			host     string
+			wantIP   string
+			wantLoop bool
+		}{
+			{"empty_defaults_to_loopback", "", "127.0.0.1", true},
+			{"explicit_loopback", "127.0.0.1", "127.0.0.1", true},
+			{"wildcard_all_interfaces", "*", "", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				port := reserveLoopbackPort(t)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				var appLogs, webLogs syncLogBuffer
+				appLogger := slog.New(slog.NewJSONHandler(&appLogs, nil))
+				webLogger := slog.New(slog.NewJSONHandler(&webLogs, nil))
+
+				done := make(chan error, 1)
+				go func() {
+					done <- runWebServer(ctx, config.WebConfig{Host: tc.host, Port: port, BasePath: "/"}, web.Dependencies{
+						Overview: environment.Info{},
+						Logger:   webLogger,
+					}, appLogger)
+				}()
+
+				deadline := time.Now().Add(testReadyTimeout)
+				for time.Now().Before(deadline) {
+					if strings.Contains(appLogs.String(), "application ready") {
+						break
+					}
+					select {
+					case srvErr := <-done:
+						t.Fatalf("runWebServer exited early: %v\nlogs:\n%s", srvErr, appLogs.String())
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+				logs := appLogs.String()
+				require.Contains(t, logs, "application ready")
+				if tc.wantLoop {
+					require.Contains(t, logs, fmt.Sprintf(`"listen_addr":"%s:%d"`, tc.wantIP, port))
+				} else {
+					require.Contains(t, logs, fmt.Sprintf(`:%d"`, port))
+					require.NotContains(t, logs, fmt.Sprintf(`"listen_addr":"127.0.0.1:%d"`, port))
+				}
+
+				cancel()
+				select {
+				case srvErr := <-done:
+					require.NoError(t, srvErr)
+				case <-time.After(testReadyTimeout):
+					t.Fatal("runWebServer did not stop after cancel")
+				}
+			})
+		}
+	})
+
+	t.Run("rejects_invalid_host", func(t *testing.T) {
+		var appLogs, webLogs syncLogBuffer
+		appLogger := slog.New(slog.NewJSONHandler(&appLogs, nil))
+		webLogger := slog.New(slog.NewJSONHandler(&webLogs, nil))
+
+		err := runWebServer(t.Context(), config.WebConfig{Host: "http://0.0.0.0", Port: 20260, BasePath: "/"}, web.Dependencies{
+			Overview: environment.Info{},
+			Logger:   webLogger,
+		}, appLogger)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "invalid host")
+	})
+}
+
 type failingAcceptListener struct {
 	addr net.Addr
 	err  error

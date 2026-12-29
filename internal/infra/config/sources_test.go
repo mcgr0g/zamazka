@@ -9,13 +9,36 @@ import (
 	"testing"
 )
 
-var sourceOverrideNames = []string{"DATA_DIR", "WEB_PORT", "QBIT_ADDRESS", "QBIT_SSL_IGNORE", "QBIT_USERNAME", "QBIT_PASSWORD"}
+const testDefaultRemuxTag = "zamazano"
+
+var sourceOverrideNames = []string{
+	"DATA_DIR",
+	"WEB_HOST",
+	"WEB_PORT",
+	"WEB_BASE_PATH",
+	"QBIT_ADDRESS",
+	"QBIT_SSL_IGNORE",
+	"QBIT_USERNAME",
+	"QBIT_PASSWORD",
+	"QBIT_CATEGORY_SERIES_PENDING",
+	"QBIT_CATEGORY_SERIES_ENRICHED",
+	"QBIT_CATEGORY_MOVIE_PENDING",
+	"QBIT_CATEGORY_MOVIE_ENRICHED",
+	"QBIT_CATEGORY_ANIME_PENDING",
+	"QBIT_CATEGORY_ANIME_ENRICHED",
+	"ANIME_STRATEGY",
+	"ANIME_REMUX_TAG",
+}
 
 // Remove inherited settings, including unsupported names, without turning an
 // absent variable into an empty one. Every mutation is restored by testing.
 func sourceEnvironment(t *testing.T) {
 	t.Helper()
-	names := append([]string{"CONFIG_DIR", "QBITTORRENT_ADDRESS", "QBITTORRENT_USERNAME", "QBITTORRENT_PASSWORD", "QBIT_HOST", "QBIT_USER", "QBIT_PASS", "WEB_BASE_PATH", "LOG_LEVEL_GLOBAL", "LOG_FILE"}, sourceOverrideNames...)
+	names := append([]string{
+		"CONFIG_DIR", "QBITTORRENT_ADDRESS", "QBITTORRENT_USERNAME", "QBITTORRENT_PASSWORD",
+		"QBIT_HOST", "QBIT_USER", "QBIT_PASS", "LOG_LEVEL_GLOBAL", "LOG_FILE",
+		"EXT_LOOKUP_ENABLED", "EXT_LOOKUP_PROVIDER", "EXT_LOOKUP_ENDPOINT", "EXT_LOOKUP_TIMEOUT", "EXT_LOOKUP_LANGUAGE",
+	}, sourceOverrideNames...)
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		if strings.HasPrefix(name, "ZAMAZKA_") {
@@ -181,13 +204,57 @@ remux_tag = "zamazano"
 [redownload]
 strategy = "manual"
 `)
-			wantDir, wantPort, wantSSLIgnore := "./file-history", 12345, false
-			//nolint:gosec // G101: тестовые фиктивные учётные данные
-			wantAddress, wantUser, wantPassword := "https://file.invalid", "file-user", "file-password"
-			values := []string{filepath.Join(t.TempDir(), "independent-history"), "31234", "https://environment.invalid", "true", "environment-user", "environment-password"}
+			want := struct {
+				dataDir, webHost, webBasePath, address, user, password string
+				webPort                                                int
+				sslIgnore                                              bool
+				seriesPending, seriesEnriched                          string
+				moviePending, movieEnriched                            string
+				animePending, animeEnriched                            string
+				animeStrategy, animeRemuxTag                           string
+			}{
+				dataDir:        "./file-history",
+				webHost:        "127.0.0.1",
+				webPort:        12345,
+				webBasePath:    "/file",
+				address:        "https://file.invalid",
+				sslIgnore:      false,
+				user:           "file-user",
+				password:       "file-password",
+				seriesPending:  "sonarr",
+				seriesEnriched: "series",
+				moviePending:   "radarr",
+				movieEnriched:  "movie",
+				animePending:   "ani-raw",
+				animeEnriched:  "ani-ready",
+				animeStrategy:  "flat_rename",
+				animeRemuxTag:  testDefaultRemuxTag,
+			}
+			values := []string{
+				filepath.Join(t.TempDir(), "independent-history"),
+				"0.0.0.0",
+				"31234",
+				"/custom",
+				"https://environment.invalid",
+				"true",
+				"environment-user",
+				"environment-password",
+				"tv-in",
+				"tv-out",
+				"film-in",
+				"film-out",
+				"anime-in",
+				"anime-out",
+				"remux",
+				"env-tag",
+			}
 			if state == "nonempty" {
-				wantDir, wantPort, wantSSLIgnore = values[0], 31234, true
-				wantAddress, wantUser, wantPassword = values[2], values[4], values[5]
+				want.dataDir, want.webHost, want.webPort, want.webBasePath = values[0], values[1], 31234, values[3]
+				want.address, want.sslIgnore, want.user, want.password = values[4], true, values[6], values[7]
+				want.seriesPending, want.seriesEnriched = values[8], values[9]
+				want.moviePending, want.movieEnriched = values[10], values[11]
+				want.animePending, want.animeEnriched = values[12], values[13]
+				want.animeStrategy, want.animeRemuxTag = values[14], values[15]
 			}
 			for i, name := range sourceOverrideNames {
 				switch state {
@@ -201,11 +268,34 @@ strategy = "manual"
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Data.Dir != wantDir || cfg.Web.Port != wantPort || cfg.QBittorrent.Address != wantAddress || cfg.QBittorrent.SSLIgnore != wantSSLIgnore || cfg.QBittorrent.Username != wantUser || cfg.QBittorrent.Password != wantPassword {
-				t.Fatalf("incorrect values for %s environment", state)
+			got := struct {
+				dataDir, webHost, webBasePath, address, user, password string
+				webPort                                                int
+				sslIgnore                                              bool
+				seriesPending, seriesEnriched                          string
+				moviePending, movieEnriched                            string
+				animePending, animeEnriched                            string
+				animeStrategy, animeRemuxTag                           string
+			}{
+				dataDir:        cfg.Data.Dir,
+				webHost:        cfg.Web.Host,
+				webPort:        cfg.Web.Port,
+				webBasePath:    cfg.Web.BasePath,
+				address:        cfg.QBittorrent.Address,
+				sslIgnore:      cfg.QBittorrent.SSLIgnore,
+				user:           cfg.QBittorrent.Username,
+				password:       cfg.QBittorrent.Password,
+				seriesPending:  cfg.QBittorrent.CategorySeriesPending,
+				seriesEnriched: cfg.QBittorrent.CategorySeriesEnriched,
+				moviePending:   cfg.QBittorrent.CategoryMoviePending,
+				movieEnriched:  cfg.QBittorrent.CategoryMovieEnriched,
+				animePending:   cfg.QBittorrent.CategoryAnimePending,
+				animeEnriched:  cfg.QBittorrent.CategoryAnimeEnriched,
+				animeStrategy:  string(cfg.AnimeProcessing.Strategy),
+				animeRemuxTag:  cfg.AnimeProcessing.RemuxTag,
 			}
-			if cfg.Web.BasePath != "/file" {
-				t.Fatal("overrides changed the unrelated web base path")
+			if got != want {
+				t.Fatalf("incorrect values for %s environment: got %+v, want %+v", state, got, want)
 			}
 		})
 	}
@@ -220,12 +310,13 @@ func TestLoadIgnoresUnsupportedEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{
-		"ZAMAZKA_DATA.DIR", "ZAMAZKA_WEB.PORT", "ZAMAZKA_WEB.BASE_PATH",
+		"ZAMAZKA_DATA.DIR", "ZAMAZKA_WEB.HOST", "ZAMAZKA_WEB.PORT", "ZAMAZKA_WEB.BASE_PATH",
 		"ZAMAZKA_QBITTORRENT.ADDRESS", "ZAMAZKA_QBITTORRENT.USERNAME", "ZAMAZKA_QBITTORRENT.PASSWORD",
 		"ZAMAZKA_QBITTORRENT.TIMEOUT", "ZAMAZKA_QBITTORRENT.SSL_IGNORE",
-		"ZAMAZKA_DATA_DIR", "ZAMAZKA_WEB_PORT", "ZAMAZKA_QBIT_ADDRESS",
+		"ZAMAZKA_DATA_DIR", "ZAMAZKA_WEB_HOST", "ZAMAZKA_WEB_PORT", "ZAMAZKA_WEB_BASE_PATH", "ZAMAZKA_QBIT_ADDRESS",
+		"ZAMAZKA_ANIME_STRATEGY", "ZAMAZKA_ANIME_REMUX_TAG",
 		"QBITTORRENT_ADDRESS", "QBITTORRENT_USERNAME", "QBITTORRENT_PASSWORD",
-		"QBIT_HOST", "QBIT_USER", "QBIT_PASS", "WEB_BASE_PATH", "LOG_LEVEL_GLOBAL", "LOG_FILE",
+		"QBIT_HOST", "QBIT_USER", "QBIT_PASS", "LOG_LEVEL_GLOBAL", "LOG_FILE",
 	} {
 		t.Setenv(name, "unsupported-private-value")
 	}
