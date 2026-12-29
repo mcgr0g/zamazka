@@ -692,11 +692,13 @@ type AnimeSnapshotExtras struct {
 }
 
 type AnimeSnapshotRules struct {
-	Strategies     []AnimeSnapshotStrategy `json:"strategies"`
-	Extensions     AnimeSnapshotExtensions `json:"extensions"`
-	Extras         AnimeSnapshotExtras     `json:"extras"`
-	ActivePattern  string                  `json:"active_pattern,omitempty"`
-	MatchedPattern string                  `json:"matched_pattern,omitempty"`
+	ActivePattern  string                    `json:"active_pattern,omitempty"`
+	MatchedPattern string                    `json:"matched_pattern,omitempty"`
+	Strategies     []AnimeSnapshotStrategy   `json:"strategies"`
+	Extensions     AnimeSnapshotExtensions   `json:"extensions"`
+	Extras         AnimeSnapshotExtras       `json:"extras"`
+	Placeholders   []SnapshotPlaceholderRule `json:"placeholders,omitempty"`
+	PatternNotes   string                    `json:"pattern_notes,omitempty"`
 }
 
 type AnimeSnapshotFile struct {
@@ -717,22 +719,24 @@ type AnimeSnapshotGroup struct {
 }
 
 type AnimeDiagnosticSnapshot struct {
-	GeneratedAt           time.Time            `json:"generated_at"`
-	TorrentHash           string               `json:"torrent_hash"`
-	TorrentName           string               `json:"torrent_name"`
-	Category              string               `json:"category"`
-	State                 AnimeAnalysisState   `json:"state"`
-	Files                 []AnimeSnapshotFile  `json:"files"`
-	Rules                 AnimeSnapshotRules   `json:"rules"`
-	VoiceGroups           []AnimeSnapshotGroup `json:"voice_groups,omitempty"`
-	SubtitleGroups        []AnimeSnapshotGroup `json:"subtitle_groups,omitempty"`
-	PosterFile            string               `json:"poster_file,omitempty"`
-	ExtraFiles            []string             `json:"extra_files,omitempty"`
-	FontFiles             []string             `json:"font_files,omitempty"`
-	Warnings              []string             `json:"warnings,omitempty"`
-	Conflicts             []string             `json:"conflicts,omitempty"`
-	MissingEpisodes       []int                `json:"missing_episodes,omitempty"`
-	PlanUnavailableReason string               `json:"plan_unavailable_reason,omitempty"`
+	SchemaVersion         int                       `json:"schema_version"`
+	GeneratedAt           time.Time                 `json:"generated_at"`
+	TorrentHash           string                    `json:"torrent_hash"`
+	TorrentName           string                    `json:"torrent_name"`
+	Category              string                    `json:"category"`
+	State                 AnimeAnalysisState        `json:"state"`
+	CommonRoot            string                    `json:"common_root,omitempty"`
+	PlanUnavailableReason string                    `json:"plan_unavailable_reason,omitempty"`
+	Warnings              []string                  `json:"warnings,omitempty"`
+	Conflicts             []string                  `json:"conflicts,omitempty"`
+	MissingEpisodes       []int                     `json:"missing_episodes,omitempty"`
+	Rules                 AnimeSnapshotRules        `json:"rules"`
+	VoiceGroups           []AnimeSnapshotGroup      `json:"voice_groups,omitempty"`
+	SubtitleGroups        []AnimeSnapshotGroup      `json:"subtitle_groups,omitempty"`
+	PosterFile            string                    `json:"poster_file,omitempty"`
+	Fonts                 *SnapshotFontsSummary     `json:"fonts,omitempty"`
+	DirectorySamples      []SnapshotDirectorySample `json:"directory_samples,omitempty"`
+	Files                 []AnimeSnapshotFile       `json:"files"`
 }
 ```
 

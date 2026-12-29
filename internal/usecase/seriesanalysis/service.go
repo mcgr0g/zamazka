@@ -201,12 +201,25 @@ func (s *Service) BuildSeriesSnapshot(ctx context.Context, req domain.SeriesAnal
 		return domain.SeriesDiagnosticSnapshot{}, err
 	}
 
+	allPaths := make([]string, 0, len(analysis.AllFiles))
+	for i := range analysis.AllFiles {
+		allPaths = append(allPaths, analysis.AllFiles[i].Path)
+	}
+	commonRoot := domain.DetectSnapshotCommonRoot(allPaths)
+
 	snapshotFiles := make([]domain.SeriesSnapshotFile, 0, len(analysis.AllFiles))
-	for _, f := range analysis.AllFiles {
+	sampleInputs := make([]domain.SnapshotSampleInput, 0, len(analysis.AllFiles))
+	for i := range analysis.AllFiles {
+		f := &analysis.AllFiles[i]
+		relPath := domain.RelativeSnapshotPath(f.Path, commonRoot)
 		snapshotFiles = append(snapshotFiles, domain.SeriesSnapshotFile{
-			Path: f.Path,
+			Path: relPath,
 			Size: f.Size,
 			Role: f.Role,
+		})
+		sampleInputs = append(sampleInputs, domain.SnapshotSampleInput{
+			Path: relPath,
+			Role: string(f.Role),
 		})
 	}
 
@@ -222,27 +235,32 @@ func (s *Service) BuildSeriesSnapshot(ctx context.Context, req domain.SeriesAnal
 
 	ext := s.parser.Extensions()
 	return domain.SeriesDiagnosticSnapshot{
-		GeneratedAt: s.now().UTC(),
-		TorrentHash: analysis.TorrentHash,
-		TorrentName: analysis.TorrentName,
-		Category:    analysis.Category,
-		State:       analysis.State,
-		Files:       snapshotFiles,
+		SchemaVersion:         domain.DiagnosticSnapshotSchemaVersion,
+		GeneratedAt:           s.now().UTC(),
+		TorrentHash:           analysis.TorrentHash,
+		TorrentName:           analysis.TorrentName,
+		Category:              analysis.Category,
+		State:                 analysis.State,
+		CommonRoot:            commonRoot,
+		PlanUnavailableReason: analysis.PlanUnavailableReason,
+		Warnings:              append([]string(nil), analysis.Warnings...),
+		Conflicts:             append([]string(nil), analysis.Conflicts...),
+		MissingEpisodes:       append([]int(nil), analysis.MissingEpisodes...),
+		MissingEpisodesCount:  analysis.MissingEpisodesCount,
 		Rules: domain.SeriesSnapshotRules{
-			Strategies: snapshotStrategies,
+			ActivePattern:  analysis.EditablePattern,
+			MatchedPattern: analysis.MatchedPattern,
+			Strategies:     snapshotStrategies,
 			Extensions: domain.SeriesSnapshotExtensions{
 				Video:     append([]string(nil), ext.Video...),
 				Audio:     append([]string(nil), ext.Audio...),
 				Subtitles: append([]string(nil), ext.Subtitles...),
 			},
-			ActivePattern:  analysis.EditablePattern,
-			MatchedPattern: analysis.MatchedPattern,
+			Placeholders: domain.SeriesSnapshotPlaceholders(),
+			PatternNotes: domain.SeriesSnapshotPatternNotes(),
 		},
-		Warnings:              append([]string(nil), analysis.Warnings...),
-		Conflicts:             append([]string(nil), analysis.Conflicts...),
-		MissingEpisodes:       append([]int(nil), analysis.MissingEpisodes...),
-		MissingEpisodesCount:  analysis.MissingEpisodesCount,
-		PlanUnavailableReason: analysis.PlanUnavailableReason,
+		DirectorySamples: domain.BuildSnapshotDirectorySamples(sampleInputs, ""),
+		Files:            snapshotFiles,
 	}, nil
 }
 

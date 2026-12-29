@@ -188,10 +188,17 @@ func (s *Service) BuildMovieSnapshot(ctx context.Context, req domain.MovieAnalys
 		return domain.MovieDiagnosticSnapshot{}, err
 	}
 
+	allPaths := make([]string, 0, len(analysis.AllFiles))
+	for i := range analysis.AllFiles {
+		allPaths = append(allPaths, analysis.AllFiles[i].Path)
+	}
+	commonRoot := domain.DetectSnapshotCommonRoot(allPaths)
+
 	snapshotFiles := make([]domain.MovieSnapshotFile, 0, len(analysis.AllFiles))
-	for _, f := range analysis.AllFiles {
+	for i := range analysis.AllFiles {
+		f := &analysis.AllFiles[i]
 		snapshotFiles = append(snapshotFiles, domain.MovieSnapshotFile{
-			Path: f.Path,
+			Path: domain.RelativeSnapshotPath(f.Path, commonRoot),
 			Size: f.Size,
 			Role: f.Role,
 		})
@@ -209,25 +216,29 @@ func (s *Service) BuildMovieSnapshot(ctx context.Context, req domain.MovieAnalys
 
 	ext := s.parser.Extensions()
 	return domain.MovieDiagnosticSnapshot{
-		GeneratedAt: s.now().UTC(),
-		TorrentHash: analysis.TorrentHash,
-		TorrentName: analysis.TorrentName,
-		Category:    analysis.Category,
-		State:       analysis.State,
-		Files:       snapshotFiles,
+		SchemaVersion:         domain.DiagnosticSnapshotSchemaVersion,
+		GeneratedAt:           s.now().UTC(),
+		TorrentHash:           analysis.TorrentHash,
+		TorrentName:           analysis.TorrentName,
+		Category:              analysis.Category,
+		State:                 analysis.State,
+		CommonRoot:            commonRoot,
+		PlanUnavailableReason: analysis.PlanUnavailableReason,
+		Warnings:              append([]string(nil), analysis.Warnings...),
+		Conflicts:             append([]string(nil), analysis.Conflicts...),
 		Rules: domain.MovieSnapshotRules{
-			Strategies: snapshotStrategies,
+			ActivePattern:  analysis.EditablePattern,
+			MatchedPattern: analysis.MatchedPattern,
+			Strategies:     snapshotStrategies,
 			Extensions: domain.MovieSnapshotExtensions{
 				Video:     ext.Video,
 				Audio:     ext.Audio,
 				Subtitles: ext.Subtitles,
 			},
-			ActivePattern:  analysis.EditablePattern,
-			MatchedPattern: analysis.MatchedPattern,
+			Placeholders: domain.MovieSnapshotPlaceholders(),
+			PatternNotes: domain.MovieSnapshotPatternNotes(),
 		},
-		Warnings:              append([]string(nil), analysis.Warnings...),
-		Conflicts:             append([]string(nil), analysis.Conflicts...),
-		PlanUnavailableReason: analysis.PlanUnavailableReason,
+		Files: snapshotFiles,
 	}, nil
 }
 

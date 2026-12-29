@@ -112,10 +112,12 @@ type MovieSnapshotExtensions struct {
 
 // MovieSnapshotRules фиксирует действующие правила разбора без секретных полей.
 type MovieSnapshotRules struct {
-	Strategies     []MovieSnapshotStrategy `json:"strategies"`
-	Extensions     MovieSnapshotExtensions `json:"extensions"`
-	ActivePattern  string                  `json:"active_pattern,omitempty"`
-	MatchedPattern string                  `json:"matched_pattern,omitempty"`
+	ActivePattern  string                    `json:"active_pattern,omitempty"`
+	MatchedPattern string                    `json:"matched_pattern,omitempty"`
+	Strategies     []MovieSnapshotStrategy   `json:"strategies"`
+	Extensions     MovieSnapshotExtensions   `json:"extensions"`
+	Placeholders   []SnapshotPlaceholderRule `json:"placeholders,omitempty"`
+	PatternNotes   string                    `json:"pattern_notes,omitempty"`
 }
 
 // MovieSnapshotFile описывает файл загрузки в диагностическом снимке.
@@ -127,16 +129,18 @@ type MovieSnapshotFile struct {
 
 // MovieDiagnosticSnapshot представляет санитизированный диагностический снимок загрузки фильма.
 type MovieDiagnosticSnapshot struct {
+	SchemaVersion         int                 `json:"schema_version"`
 	GeneratedAt           time.Time           `json:"generated_at"`
 	TorrentHash           string              `json:"torrent_hash"`
 	TorrentName           string              `json:"torrent_name"`
 	Category              string              `json:"category"`
 	State                 MovieAnalysisState  `json:"state"`
-	Files                 []MovieSnapshotFile `json:"files"`
-	Rules                 MovieSnapshotRules  `json:"rules"`
+	CommonRoot            string              `json:"common_root,omitempty"`
+	PlanUnavailableReason string              `json:"plan_unavailable_reason,omitempty"`
 	Warnings              []string            `json:"warnings,omitempty"`
 	Conflicts             []string            `json:"conflicts,omitempty"`
-	PlanUnavailableReason string              `json:"plan_unavailable_reason,omitempty"`
+	Rules                 MovieSnapshotRules  `json:"rules"`
+	Files                 []MovieSnapshotFile `json:"files"`
 }
 
 // MoviePlaceholderDoc описывает поддерживаемый плейсхолдер паттерна фильма для справки в интерфейсе.

@@ -3,6 +3,7 @@ package domain_test
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,19 +137,20 @@ func TestSeriesAnalysisContracts(t *testing.T) {
 func TestSeriesDiagnosticSnapshotJSON(t *testing.T) {
 	ts := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	snap := domain.SeriesDiagnosticSnapshot{
-		GeneratedAt: ts,
-		TorrentHash: "abc123",
-		TorrentName: "Show S01",
-		Category:    "serial",
-		State:       domain.SeriesAnalysisStateConflicts,
-		Files: []domain.SeriesSnapshotFile{
-			{
-				Path: "Show/ep01.mkv",
-				Size: 512,
-				Role: domain.SeriesFileRoleMain,
-			},
-		},
+		SchemaVersion:   domain.DiagnosticSnapshotSchemaVersion,
+		GeneratedAt:     ts,
+		TorrentHash:     "abc123",
+		TorrentName:     "Show S01",
+		Category:        "serial",
+		State:           domain.SeriesAnalysisStateConflicts,
+		CommonRoot:      "Show",
+		Warnings:        []string{"warn1"},
+		Conflicts:       []string{"conflict1"},
+		Errors:          []string{"err1"},
+		MissingEpisodes: []int{2},
 		Rules: domain.SeriesSnapshotRules{
+			ActivePattern:  "%* %e.%*",
+			MatchedPattern: "%* %e.%*",
 			Strategies: []domain.SeriesSnapshotStrategy{
 				{
 					Name:          "strat1",
@@ -161,33 +163,61 @@ func TestSeriesDiagnosticSnapshotJSON(t *testing.T) {
 				Audio:     []string{".mka"},
 				Subtitles: []string{".ass"},
 			},
-			ActivePattern:  "%* %e.%*",
-			MatchedPattern: "%* %e.%*",
+			Placeholders: domain.SeriesSnapshotPlaceholders(),
+			PatternNotes: domain.SeriesSnapshotPatternNotes(),
 		},
-		Warnings:        []string{"warn1"},
-		Conflicts:       []string{"conflict1"},
-		MissingEpisodes: []int{2},
-		Errors:          []string{"err1"},
+		DirectorySamples: []domain.SnapshotDirectorySample{
+			{
+				Dir:     ".",
+				Role:    "main",
+				Ext:     ".mkv",
+				Count:   1,
+				Samples: []string{"ep01.mkv"},
+			},
+		},
+		Files: []domain.SeriesSnapshotFile{
+			{
+				Path: "ep01.mkv",
+				Size: 512,
+				Role: domain.SeriesFileRoleMain,
+			},
+		},
 	}
 
 	raw, err := json.Marshal(snap)
 	require.NoError(t, err)
+	rawStr := string(raw)
+
+	rulesIdx := strings.Index(rawStr, `"rules":`)
+	samplesIdx := strings.Index(rawStr, `"directory_samples":`)
+	filesIdx := strings.Index(rawStr, `"files":`)
+	require.Greater(t, rulesIdx, 0)
+	require.Greater(t, samplesIdx, rulesIdx)
+	require.Greater(t, filesIdx, samplesIdx)
 
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 
+	require.Equal(t, float64(domain.DiagnosticSnapshotSchemaVersion), decoded["schema_version"])
 	require.Equal(t, "abc123", decoded["torrent_hash"])
 	require.Equal(t, "Show S01", decoded["torrent_name"])
 	require.Equal(t, "serial", decoded["category"])
 	require.Equal(t, "conflicts", decoded["state"])
+	require.Equal(t, "Show", decoded["common_root"])
 	require.Contains(t, decoded, "generated_at")
 	require.Contains(t, decoded, "files")
 	require.Contains(t, decoded, "rules")
+	require.Contains(t, decoded, "directory_samples")
 	require.Contains(t, decoded, "warnings")
 	require.Contains(t, decoded, "conflicts")
 	require.Contains(t, decoded, "missing_episodes")
 	require.Contains(t, decoded, "errors")
 	require.NotContains(t, decoded, "plan_unavailable_reason")
+
+	rulesMap, ok := decoded["rules"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, rulesMap, "placeholders")
+	require.Contains(t, rulesMap, "pattern_notes")
 
 	// Убедиться, что секреты и поля подключения не присутствуют в JSON.
 	for _, forbidden := range []string{"password", "username", "url", "host", "token", "secret"} {

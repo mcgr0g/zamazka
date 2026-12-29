@@ -136,10 +136,12 @@ type SeriesSnapshotExtensions struct {
 
 // SeriesSnapshotRules фиксирует действующие правила разбора без секретных полей.
 type SeriesSnapshotRules struct {
-	Strategies     []SeriesSnapshotStrategy `json:"strategies"`
-	Extensions     SeriesSnapshotExtensions `json:"extensions"`
-	ActivePattern  string                   `json:"active_pattern,omitempty"`
-	MatchedPattern string                   `json:"matched_pattern,omitempty"`
+	ActivePattern  string                    `json:"active_pattern,omitempty"`
+	MatchedPattern string                    `json:"matched_pattern,omitempty"`
+	Strategies     []SeriesSnapshotStrategy  `json:"strategies"`
+	Extensions     SeriesSnapshotExtensions  `json:"extensions"`
+	Placeholders   []SnapshotPlaceholderRule `json:"placeholders,omitempty"`
+	PatternNotes   string                    `json:"pattern_notes,omitempty"`
 }
 
 // SeriesSnapshotFile описывает файл загрузки в диагностическом снимке.
@@ -151,17 +153,20 @@ type SeriesSnapshotFile struct {
 
 // SeriesDiagnosticSnapshot представляет санитизированный диагностический снимок загрузки сериала.
 type SeriesDiagnosticSnapshot struct {
-	GeneratedAt           time.Time            `json:"generated_at"`
-	TorrentHash           string               `json:"torrent_hash"`
-	TorrentName           string               `json:"torrent_name"`
-	Category              string               `json:"category"`
-	State                 SeriesAnalysisState  `json:"state"`
-	Files                 []SeriesSnapshotFile `json:"files"`
-	Rules                 SeriesSnapshotRules  `json:"rules"`
-	Warnings              []string             `json:"warnings,omitempty"`
-	Conflicts             []string             `json:"conflicts,omitempty"`
-	MissingEpisodes       []int                `json:"missing_episodes,omitempty"`
-	MissingEpisodesCount  int                  `json:"missing_episodes_count,omitempty"`
-	Errors                []string             `json:"errors,omitempty"`
-	PlanUnavailableReason string               `json:"plan_unavailable_reason,omitempty"`
+	SchemaVersion         int                       `json:"schema_version"`
+	GeneratedAt           time.Time                 `json:"generated_at"`
+	TorrentHash           string                    `json:"torrent_hash"`
+	TorrentName           string                    `json:"torrent_name"`
+	Category              string                    `json:"category"`
+	State                 SeriesAnalysisState       `json:"state"`
+	CommonRoot            string                    `json:"common_root,omitempty"`
+	PlanUnavailableReason string                    `json:"plan_unavailable_reason,omitempty"`
+	Warnings              []string                  `json:"warnings,omitempty"`
+	Conflicts             []string                  `json:"conflicts,omitempty"`
+	Errors                []string                  `json:"errors,omitempty"`
+	MissingEpisodes       []int                     `json:"missing_episodes,omitempty"`
+	MissingEpisodesCount  int                       `json:"missing_episodes_count,omitempty"`
+	Rules                 SeriesSnapshotRules       `json:"rules"`
+	DirectorySamples      []SnapshotDirectorySample `json:"directory_samples,omitempty"`
+	Files                 []SeriesSnapshotFile      `json:"files"`
 }

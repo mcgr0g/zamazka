@@ -277,14 +277,26 @@ func (s *Service) BuildAnimeSnapshot(ctx context.Context, req domain.AnimeAnalys
 		return domain.AnimeDiagnosticSnapshot{}, err
 	}
 
+	allPaths := collectPaths(analysis.AllFiles)
+	commonRoot := domain.DetectSnapshotCommonRoot(allPaths)
+
 	snapshotFiles := make([]domain.AnimeSnapshotFile, 0, len(analysis.AllFiles))
+	sampleInputs := make([]domain.SnapshotSampleInput, 0, len(analysis.AllFiles))
 	for i := range analysis.AllFiles {
 		f := &analysis.AllFiles[i]
+		if f.Role == domain.AnimeFileRoleFont {
+			continue
+		}
+		relPath := domain.RelativeSnapshotPath(f.Path, commonRoot)
 		snapshotFiles = append(snapshotFiles, domain.AnimeSnapshotFile{
-			Path:      f.Path,
+			Path:      relPath,
 			Size:      f.Size,
 			Role:      f.Role,
 			GroupName: f.GroupName,
+		})
+		sampleInputs = append(sampleInputs, domain.SnapshotSampleInput{
+			Path: relPath,
+			Role: string(f.Role),
 		})
 	}
 
@@ -302,14 +314,21 @@ func (s *Service) BuildAnimeSnapshot(ctx context.Context, req domain.AnimeAnalys
 	extras := s.parser.ExtrasRules()
 
 	return domain.AnimeDiagnosticSnapshot{
-		GeneratedAt: s.now().UTC(),
-		TorrentHash: analysis.TorrentHash,
-		TorrentName: analysis.TorrentName,
-		Category:    analysis.Category,
-		State:       analysis.State,
-		Files:       snapshotFiles,
+		SchemaVersion:         domain.DiagnosticSnapshotSchemaVersion,
+		GeneratedAt:           s.now().UTC(),
+		TorrentHash:           analysis.TorrentHash,
+		TorrentName:           analysis.TorrentName,
+		Category:              analysis.Category,
+		State:                 analysis.State,
+		CommonRoot:            commonRoot,
+		PlanUnavailableReason: analysis.PlanUnavailableReason,
+		Warnings:              append([]string(nil), analysis.Warnings...),
+		Conflicts:             append([]string(nil), analysis.Conflicts...),
+		MissingEpisodes:       append([]int(nil), analysis.MissingEpisodes...),
 		Rules: domain.AnimeSnapshotRules{
-			Strategies: snapshotStrategies,
+			ActivePattern:  analysis.EditablePattern,
+			MatchedPattern: analysis.MatchedPattern,
+			Strategies:     snapshotStrategies,
 			Extensions: domain.AnimeSnapshotExtensions{
 				Video:     append([]string(nil), ext.Video...),
 				Audio:     append([]string(nil), ext.Audio...),
@@ -319,18 +338,15 @@ func (s *Service) BuildAnimeSnapshot(ctx context.Context, req domain.AnimeAnalys
 				Directories: append([]string(nil), extras.Directories...),
 				Markers:     append([]string(nil), extras.Markers...),
 			},
-			ActivePattern:  analysis.EditablePattern,
-			MatchedPattern: analysis.MatchedPattern,
+			Placeholders: domain.AnimeSnapshotPlaceholders(),
+			PatternNotes: domain.AnimeSnapshotPatternNotes(),
 		},
-		VoiceGroups:           toSnapshotGroups(analysis.VoiceGroups),
-		SubtitleGroups:        toSnapshotGroups(analysis.SubtitleGroups),
-		PosterFile:            analysis.PosterFile,
-		ExtraFiles:            collectPaths(analysis.ExtraFiles),
-		FontFiles:             collectPaths(analysis.FontFiles),
-		Warnings:              append([]string(nil), analysis.Warnings...),
-		Conflicts:             append([]string(nil), analysis.Conflicts...),
-		MissingEpisodes:       append([]int(nil), analysis.MissingEpisodes...),
-		PlanUnavailableReason: analysis.PlanUnavailableReason,
+		VoiceGroups:      toSnapshotGroups(analysis.VoiceGroups),
+		SubtitleGroups:   toSnapshotGroups(analysis.SubtitleGroups),
+		PosterFile:       domain.RelativeSnapshotPath(analysis.PosterFile, commonRoot),
+		Fonts:            domain.BuildSnapshotFontsSummary(collectPaths(analysis.FontFiles), commonRoot),
+		DirectorySamples: domain.BuildSnapshotDirectorySamples(sampleInputs, ""),
+		Files:            snapshotFiles,
 	}, nil
 }
 

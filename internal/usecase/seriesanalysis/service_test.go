@@ -3,6 +3,7 @@ package seriesanalysis
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -739,16 +740,24 @@ func TestService_BuildSeriesSnapshot_ExcludesSecrets(t *testing.T) {
 
 		snap, err := svc.BuildSeriesSnapshot(ctx, domain.SeriesAnalysisRequest{TorrentHash: "deadbeef-series"})
 		require.NoError(t, err)
+		require.Equal(t, domain.DiagnosticSnapshotSchemaVersion, snap.SchemaVersion)
 		require.Equal(t, fixedNow, snap.GeneratedAt)
 		require.Equal(t, "deadbeef-series", snap.TorrentHash)
 		require.Equal(t, "Dark S01", snap.TorrentName)
 		require.Equal(t, "sonarr", snap.Category)
 		require.Equal(t, domain.SeriesAnalysisStateConflicts, snap.State)
+		require.Equal(t, "Dark S01", snap.CommonRoot)
 		require.Len(t, snap.Files, 4)
+		for i := range snap.Files {
+			require.NotContains(t, snap.Files[i].Path, "Dark S01/")
+		}
+		require.NotEmpty(t, snap.DirectorySamples)
 		require.Len(t, snap.Rules.Strategies, 3)
 		require.Equal(t, []string{".mkv", ".mp4"}, snap.Rules.Extensions.Video)
 		require.Equal(t, []string{".mka", ".ac3"}, snap.Rules.Extensions.Audio)
 		require.Equal(t, []string{".srt", ".ass"}, snap.Rules.Extensions.Subtitles)
+		require.NotEmpty(t, snap.Rules.Placeholders)
+		require.NotEmpty(t, snap.Rules.PatternNotes)
 		require.Equal(t, "%t S%sE%e.%*", snap.Rules.ActivePattern)
 		require.Equal(t, "%t S%sE%e.%*", snap.Rules.MatchedPattern)
 		require.Equal(t, []int{2}, snap.MissingEpisodes)
@@ -758,7 +767,13 @@ func TestService_BuildSeriesSnapshot_ExcludesSecrets(t *testing.T) {
 		raw, err := json.Marshal(snap)
 		require.NoError(t, err)
 		body := string(raw)
-		require.Contains(t, body, "Dark S01/Dark S01E01.mkv")
+		rulesIdx := strings.Index(body, `"rules":`)
+		samplesIdx := strings.Index(body, `"directory_samples":`)
+		filesIdx := strings.Index(body, `"files":`)
+		require.Greater(t, rulesIdx, 0)
+		require.Greater(t, samplesIdx, rulesIdx)
+		require.Greater(t, filesIdx, samplesIdx)
+		require.Contains(t, body, `"Dark S01E01.mkv"`)
 		require.Contains(t, body, "missing_episodes")
 		require.NotContains(t, body, "password")
 		require.NotContains(t, body, "username")

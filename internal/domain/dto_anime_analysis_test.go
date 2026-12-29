@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,20 +286,19 @@ func TestAnimeRemuxCheckpointContract(t *testing.T) {
 func TestAnimeDiagnosticSnapshotJSONSanitization(t *testing.T) {
 	ts := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	snap := domain.AnimeDiagnosticSnapshot{
-		GeneratedAt: ts,
-		TorrentHash: "hash123",
-		TorrentName: "Anime S01",
-		Category:    "ani-raw",
-		State:       domain.AnimeAnalysisStateUnrecognized,
-		Files: []domain.AnimeSnapshotFile{
-			{
-				Path:      "Anime/RUS Sound/AniDUB/01.mka",
-				Size:      2048,
-				Role:      domain.AnimeFileRoleAudio,
-				GroupName: "AniDUB",
-			},
-		},
+		SchemaVersion:         domain.DiagnosticSnapshotSchemaVersion,
+		GeneratedAt:           ts,
+		TorrentHash:           "hash123",
+		TorrentName:           "Anime S01",
+		Category:              "ani-raw",
+		State:                 domain.AnimeAnalysisStateUnrecognized,
+		CommonRoot:            "Anime",
+		PlanUnavailableReason: "no matching strategy",
+		Warnings:              []string{"warn"},
+		Conflicts:             []string{"conflict"},
+		MissingEpisodes:       []int{2},
 		Rules: domain.AnimeSnapshotRules{
+			ActivePattern: "[%g] %e.%*",
 			Strategies: []domain.AnimeSnapshotStrategy{
 				{
 					Name:          "anime-root",
@@ -315,7 +315,8 @@ func TestAnimeDiagnosticSnapshotJSONSanitization(t *testing.T) {
 				Directories: []string{"extra", "specials"},
 				Markers:     []string{"ncop", "nced"},
 			},
-			ActivePattern: "[%g] %e.%*",
+			Placeholders: domain.AnimeSnapshotPlaceholders(),
+			PatternNotes: domain.AnimeSnapshotPatternNotes(),
 		},
 		VoiceGroups: []domain.AnimeSnapshotGroup{
 			{
@@ -328,33 +329,60 @@ func TestAnimeDiagnosticSnapshotJSONSanitization(t *testing.T) {
 				MissingEpisodeNumbers: []int{2},
 			},
 		},
-		PosterFile:            "Anime/poster.jpg",
-		ExtraFiles:            []string{"Anime/extra/ncop.mkv"},
-		FontFiles:             []string{"Anime/Fonts/main.ttf"},
-		Warnings:              []string{"warn"},
-		Conflicts:             []string{"conflict"},
-		MissingEpisodes:       []int{2},
-		PlanUnavailableReason: "no matching strategy",
+		PosterFile: "poster.jpg",
+		Fonts: &domain.SnapshotFontsSummary{
+			Count:       1,
+			Directories: []string{"Fonts"},
+		},
+		DirectorySamples: []domain.SnapshotDirectorySample{
+			{
+				Dir:     "RUS Sound/AniDUB",
+				Role:    "audio",
+				Ext:     ".mka",
+				Count:   1,
+				Samples: []string{"01.mka"},
+			},
+		},
+		Files: []domain.AnimeSnapshotFile{
+			{
+				Path:      "RUS Sound/AniDUB/01.mka",
+				Size:      2048,
+				Role:      domain.AnimeFileRoleAudio,
+				GroupName: "AniDUB",
+			},
+		},
 	}
 
 	raw, err := json.Marshal(snap)
 	require.NoError(t, err)
+	rawStr := string(raw)
+
+	rulesIdx := strings.Index(rawStr, `"rules":`)
+	samplesIdx := strings.Index(rawStr, `"directory_samples":`)
+	filesIdx := strings.Index(rawStr, `"files":`)
+	require.Greater(t, rulesIdx, 0)
+	require.Greater(t, samplesIdx, rulesIdx)
+	require.Greater(t, filesIdx, samplesIdx)
 
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 
+	require.Equal(t, float64(domain.DiagnosticSnapshotSchemaVersion), decoded["schema_version"])
 	require.Equal(t, "hash123", decoded["torrent_hash"])
 	require.Equal(t, "Anime S01", decoded["torrent_name"])
 	require.Equal(t, "ani-raw", decoded["category"])
 	require.Equal(t, "unrecognized", decoded["state"])
+	require.Equal(t, "Anime", decoded["common_root"])
 	require.Contains(t, decoded, "generated_at")
 	require.Contains(t, decoded, "files")
 	require.Contains(t, decoded, "rules")
 	require.Contains(t, decoded, "voice_groups")
 	require.NotContains(t, decoded, "subtitle_groups")
 	require.Contains(t, decoded, "poster_file")
-	require.Contains(t, decoded, "extra_files")
-	require.Contains(t, decoded, "font_files")
+	require.Contains(t, decoded, "fonts")
+	require.Contains(t, decoded, "directory_samples")
+	require.NotContains(t, decoded, "extra_files")
+	require.NotContains(t, decoded, "font_files")
 	require.Contains(t, decoded, "warnings")
 	require.Contains(t, decoded, "conflicts")
 	require.Contains(t, decoded, "missing_episodes")
@@ -363,6 +391,8 @@ func TestAnimeDiagnosticSnapshotJSONSanitization(t *testing.T) {
 	rulesMap, ok := decoded["rules"].(map[string]any)
 	require.True(t, ok)
 	require.Contains(t, rulesMap, "extras")
+	require.Contains(t, rulesMap, "placeholders")
+	require.Contains(t, rulesMap, "pattern_notes")
 	require.NotContains(t, rulesMap, "matched_pattern")
 
 	for _, forbidden := range []string{"password", "username", "url", "host", "token", "secret", "credentials"} {

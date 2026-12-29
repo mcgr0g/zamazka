@@ -3,6 +3,7 @@ package movieanalysis
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -464,15 +465,26 @@ func TestService_BuildMovieSnapshot_ExcludesSecrets(t *testing.T) {
 
 	snap, err := svc.BuildMovieSnapshot(ctx, domain.MovieAnalysisRequest{TorrentHash: "deadbeef"})
 	require.NoError(t, err)
+	require.Equal(t, domain.DiagnosticSnapshotSchemaVersion, snap.SchemaVersion)
 	require.Equal(t, "deadbeef", snap.TorrentHash)
 	require.Equal(t, "Alien (1979)", snap.TorrentName)
 	require.Equal(t, "radarr", snap.Category)
+	require.Equal(t, "Alien (1979)", snap.CommonRoot)
 	require.Len(t, snap.Files, 2)
+	for i := range snap.Files {
+		require.NotContains(t, snap.Files[i].Path, "Alien (1979)/")
+	}
 	require.Len(t, snap.Rules.Strategies, 2)
+	require.NotEmpty(t, snap.Rules.Placeholders)
+	require.NotEmpty(t, snap.Rules.PatternNotes)
 
 	raw, err := json.Marshal(snap)
 	require.NoError(t, err)
 	body := string(raw)
+	rulesIdx := strings.Index(body, `"rules":`)
+	filesIdx := strings.Index(body, `"files":`)
+	require.Greater(t, rulesIdx, 0)
+	require.Greater(t, filesIdx, rulesIdx)
 	require.NotContains(t, body, "password")
 	require.NotContains(t, body, "username")
 	require.NotContains(t, body, "address")

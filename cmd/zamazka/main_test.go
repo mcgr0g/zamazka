@@ -959,10 +959,16 @@ func TestRunServesAnimeAnalysisFromConfigAndQBittorrent(t *testing.T) {
 	assertCLINoSecrets(t, snapBody, nil, cliEnvPassword, cliFilePassword, "cli-test-user")
 	var snap domain.AnimeDiagnosticSnapshot
 	require.NoError(t, json.Unmarshal([]byte(snapBody), &snap))
+	require.Equal(t, domain.DiagnosticSnapshotSchemaVersion, snap.SchemaVersion)
 	require.Equal(t, "animehash1", snap.TorrentHash)
+	require.Equal(t, "One Punch Man TV-2", snap.CommonRoot)
 	require.Equal(t, domain.AnimeAnalysisStateSuccess, snap.State)
 	require.Contains(t, snap.Rules.Extras.Markers, "ncop")
-	require.Contains(t, snap.ExtraFiles, "One Punch Man TV-2/Bonus/NCOP.mkv")
+	require.Contains(t, snap.Files, domain.AnimeSnapshotFile{
+		Path: "Bonus/NCOP.mkv",
+		Size: 512,
+		Role: domain.AnimeFileRoleExtra,
+	})
 
 	// POST /analysis/apply (type=anime, dry_run=1) executes wired applyprocessing -> animeprocessing.Service using plan_json.
 	applyForm := url.Values{
