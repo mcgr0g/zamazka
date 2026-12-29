@@ -5,7 +5,7 @@ pre-commit = "latest"
 "go:golang.org/x/vuln/cmd/govulncheck" = "latest"
 
 [env]
-APP_VERSION = "v0.1.0"
+APP_VERSION = "v0.2.0"
 # other dev envs from mise.local.toml or from shell envs will override this value
 
 [tasks.lint]
