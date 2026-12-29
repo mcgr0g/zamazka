@@ -17,7 +17,7 @@ func testIdentity(t *testing.T, info os.FileInfo) domain.FileIdentity {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	require.True(t, ok)
 	return domain.FileIdentity{
-		DeviceID:        uint64(stat.Dev), //nolint:gosec // device id is a non-negative kernel identifier
+		DeviceID:        uint64(stat.Dev), // device id is a non-negative kernel identifier
 		Inode:           stat.Ino,
 		Size:            info.Size(),
 		ModTimeUnixNano: info.ModTime().UnixNano(),

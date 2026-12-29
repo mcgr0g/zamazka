@@ -223,6 +223,16 @@ linters:
           disabled: true
         - name: unused-parameter
         - name: unused-receiver
+  exclusions:
+    rules:
+      # Поля syscall.Stat_t (Dev) и unix.Statfs_t (Bsize) имеют разную ширину на macOS (int32) и Linux (uint64/int64).
+      - path: '_unix(_test)?\.go$'
+        linters:
+          - unconvert
+      - path: '_unix(_test)?\.go$'
+        text: 'G115'
+        linters:
+          - gosec
 
 formatters:
   enable:

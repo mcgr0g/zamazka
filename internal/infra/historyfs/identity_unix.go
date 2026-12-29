@@ -14,6 +14,6 @@ func fillNodeIdentity(identity *domain.FileIdentity, info os.FileInfo) {
 	if !ok {
 		return
 	}
-	identity.DeviceID = uint64(stat.Dev) //nolint:gosec // device id is a non-negative kernel identifier
+	identity.DeviceID = uint64(stat.Dev) // device id is a non-negative kernel identifier
 	identity.Inode = stat.Ino
 }

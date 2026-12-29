@@ -15,7 +15,7 @@ func fileIdentityFromInfo(info os.FileInfo) domain.FileIdentity {
 		ModTimeUnixNano: info.ModTime().UnixNano(),
 	}
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-		identity.DeviceID = uint64(stat.Dev) //nolint:gosec // device id is a non-negative kernel identifier
+		identity.DeviceID = uint64(stat.Dev) // device id is a non-negative kernel identifier
 		identity.Inode = stat.Ino
 	}
 	return identity
