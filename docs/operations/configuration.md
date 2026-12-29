@@ -5,7 +5,7 @@
 ## Источники в коде
 
 - `internal/infra/config` (`config.go`, `config.toml`, `example.go`, `load_error.go`) — загрузка, встроенная конфигурация по умолчанию, генерация примера и валидация;
-- `cmd/zamazka` (`main.go`, `web.go`, `welcome_info.go` и адаптеры прикладных сервисов) — CLI-флаги, порядок инициализации, восстановление зависших задач и HTTP-сервер Web UI;
+- `cmd/zamazka` (`main.go`) и `internal/app` (`app.go`, `web.go`, `welcome_info.go`, `qbadapter`) — CLI-флаги, порядок инициализации, восстановление зависших задач и HTTP-сервер Web UI;
 - `.env.template` — шаблон имён переменных окружения.
 
 ## Выбор источника конфигурации и приоритеты
@@ -241,11 +241,11 @@ QBIT_ADDRESS=http://127.0.0.1:8080 QBIT_USERNAME=admin QBIT_PASSWORD='CHANGE_ME'
 Порядок старта:
 
 1. загрузка и проверка конфигурации (`config.Load`);
-2. инициализация логирования (`logger.Init`);
+2. инициализация менеджера логирования (`logger.NewManager`);
 3. подготовка каталога данных, настройка `PRAGMA busy_timeout`, числовая сортировка и применение встроенных миграций SQLite-истории (`db.NewWithContext`);
-4. единственная нефатальная попытка входа в qBittorrent:
-   - при отказе входа запускается HTTP-сервер в режиме «Только Обзор» на `127.0.0.1:<port>` с префиксом `web.base_path` (без фоновых задач и восстановления);
-   - при успешном входе подключаются прикладные сервисы (`downloads`, `movieanalysis`, `seriesanalysis`, `animeanalysis`, `animeprocessing`, `applyprocessing`, `processinghistory`), выполняются стартовое восстановление зависших задач переупаковки (`RecoverStaleProcessing`) и завершение подготовленных финализаций (`RecoverRemuxFinalizations`), после чего запускается полный Web UI на `127.0.0.1:<port>` с префиксом `web.base_path`.
+4. стартовый `retry/backoff` входа в qBittorrent (до 6 попыток с общим бюджетом `18s` только для временных сетевых ошибок и таймаутов; ошибки `403`, TLS и неверного адаптера не повторяются):
+   - при отказе входа запускается HTTP-сервер в режиме «Только Обзор» на `web.host:<port>` с префиксом `web.base_path` (без фоновых задач и восстановления; read-only `<base>/healthz` отвечает `503 Service Unavailable`);
+   - при успешном входе подключаются прикладные сервисы (`downloads`, `movieanalysis`, `seriesanalysis`, `animeanalysis`, `animeprocessing`, `applyprocessing`, `processinghistory`, `postactions`, `revision`, `redownload`), выполняются стартовое восстановление зависших задач переупаковки (`RecoverStaleProcessing`) и завершение подготовленных финализаций (`RecoverRemuxFinalizations`), после чего запускается полный Web UI (read-only `<base>/healthz` отвечает `200 OK`).
 
 Завершение работы выполняется по сигналам `SIGINT` или `SIGTERM` с ожиданием активных HTTP-запросов до 5 секунд (`Shutdown`), затем с ограниченным таймаутом ожидается остановка активных фоновых задач обработки аниме (`Wait`) до закрытия SQLite.
 

@@ -14,6 +14,11 @@
 - [Продукт и границы](docs/steering/product.md) и [глоссарий](docs/steering/glossary.md)
 - [Дорожная карта спецификаций](docs/steering/roadmap.md) и сами спецификации в `docs/specs/`
 - [Конфигурация и запуск](docs/operations/configuration.md)
+- [Контейнерное развёртывание и Docker Compose](docs/operations/docker.md)
 - [Среда разработки и проверки](docs/operations/development.md)
 - [Системный контекст, контракты и ADR](docs/system/context.md)
 - [Стек технологий](docs/steering/tech.md) и [архитектура проекта](docs/steering/structure.md)
+
+## Благодарности
+
+- **[OpenSERP](https://github.com/karust/openserp)** (`karust/openserp`) — за открытый self-hosted поисковый шлюз, благодаря которому в `zamazka` работает опциональный внешний поиск названий без платных поисковых API и ключей.
