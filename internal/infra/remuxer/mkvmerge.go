@@ -50,7 +50,7 @@ type MKVMergeRunner struct {
 	logger *slog.Logger
 }
 
-// New создает экземпляр раннера. Логгер передается как logger.New("remuxer").
+// New создает экземпляр раннера. Логгер передается как logMgr.Logger("remuxer").
 func New(logger *slog.Logger) *MKVMergeRunner {
 	return &MKVMergeRunner{
 		logger: logger,

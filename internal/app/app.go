@@ -287,17 +287,17 @@ func runWithVersion(ctx context.Context, version string) error {
 	if err != nil {
 		return startupConfigError(err)
 	}
-	logCloser, err := logger.Init(cfg.Logging.Level, cfg.Logging.File, cfg.Logging.ModuleLevels)
+	logMgr, err := logger.NewManager(cfg.Logging.Level, cfg.Logging.File, cfg.Logging.ModuleLevels)
 	if err != nil {
 		return fmt.Errorf("failed to init logger: %w", err)
 	}
 	defer func() {
-		if errClose := logCloser.Close(); errClose != nil {
+		if errClose := logMgr.Close(); errClose != nil {
 			fmt.Fprintf(os.Stderr, "fatal error closing logger: %v\n", errClose)
 		}
 	}()
 
-	appLogger := logger.New("app")
+	appLogger := logMgr.Logger("app")
 
 	appLogger.Info("application starting", "version", version)
 
@@ -307,7 +307,7 @@ func runWithVersion(ctx context.Context, version string) error {
 	}
 
 	// History must be ready before any network attempt or dependent service.
-	store, err := db.NewWithContext(ctx, cfg.Data.Dir, logger.New("db"))
+	store, err := db.NewWithContext(ctx, cfg.Data.Dir, logMgr.Logger("db"))
 	if err != nil {
 		if ctx.Err() != nil {
 			appLogger.Info("shutting down gracefully")
@@ -326,7 +326,7 @@ func runWithVersion(ctx context.Context, version string) error {
 
 	// Retain the single startup result here for welcome and future consumers;
 	// an overview must not perform another login to discover this state.
-	connection := connectQBittorrent(ctx, &cfg.QBittorrent, logger.New("qbittorrent"))
+	connection := connectQBittorrent(ctx, &cfg.QBittorrent, logMgr.Logger("qbittorrent"))
 	if ctx.Err() != nil {
 		appLogger.Info("shutting down gracefully")
 		return nil
@@ -346,12 +346,12 @@ func runWithVersion(ctx context.Context, version string) error {
 			Overview:           info,
 			OverviewOnly:       true,
 			OverviewOnlyReason: web.OverviewOnlyReasonQBittorrentFailed,
-			ExternalLookup:     buildExternalLookupService(cfg, nil, nil, appLogger),
-			Logger:             logger.New("web"),
+			ExternalLookup:     buildExternalLookupService(cfg, nil, nil, logMgr, appLogger),
+			Logger:             logMgr.Logger("web"),
 		}, appLogger)
 	}
 
-	return runConnected(ctx, cfg, store, connection.Client, &info, version, appLogger)
+	return runConnected(ctx, cfg, store, connection.Client, &info, version, logMgr, appLogger)
 }
 
 func runConnected(
@@ -361,9 +361,10 @@ func runConnected(
 	qbClient qbtypes.Client,
 	info *environment.Info,
 	version string,
+	logMgr *logger.Manager,
 	appLogger *slog.Logger,
 ) error {
-	repo := db.NewRepository(store, logger.New("repository"))
+	repo := db.NewRepository(store, logMgr.Logger("repository"))
 	guard := syncguard.New()
 	historyCleaner := historyfs.New()
 	mkvChecker := remuxer.NewMKVChecker()
@@ -406,14 +407,14 @@ func runConnected(
 			DefaultStrategy:  cfg.AnimeProcessing.Strategy,
 			EnrichedCategory: cfg.QBittorrent.CategoryAnimeEnriched,
 		},
-		logger.New("animeanalysis"),
+		logMgr.Logger("animeanalysis"),
 	)
 
 	animeProcessingSvc := animeprocessing.NewService(
 		ctx,
 		qbadapter.NewAnimeProcessing(qbClient),
 		repo,
-		qbadapter.NewRemuxRunner(remuxer.New(logger.New("remuxer"))),
+		qbadapter.NewRemuxRunner(remuxer.New(logMgr.Logger("remuxer"))),
 		mkvChecker,
 		remuxer.NewDiskChecker(),
 		animeprocessing.Options{
@@ -422,7 +423,7 @@ func runConnected(
 			DefaultStrategy:  cfg.AnimeProcessing.Strategy,
 			RemuxTag:         cfg.AnimeProcessing.RemuxTag,
 		},
-		logger.New("animeprocessing"),
+		logMgr.Logger("animeprocessing"),
 	)
 	// Wait runs before store.Close() (LIFO defer order) so active remux tasks finish writing status.
 	animeProcessingSvc.SetScopeCapturer(historyCleaner)
@@ -449,7 +450,7 @@ func runConnected(
 			SeriesPendingCategory:  cfg.QBittorrent.CategorySeriesPending,
 			SeriesEnrichedCategory: cfg.QBittorrent.CategorySeriesEnriched,
 		},
-		logger.New("applyprocessing"),
+		logMgr.Logger("applyprocessing"),
 	)
 	applyProcessingSvc.SetMutationGuard(guard)
 	applyProcessingSvc.SetScopeCleaner(historyCleaner)
@@ -480,7 +481,7 @@ func runConnected(
 			ParserVersion: "redownload/v1",
 			ConfigVersion: version,
 		},
-		logger.New("redownload"),
+		logMgr.Logger("redownload"),
 	)
 	downloadsSvc.SetTargetRedownloadChecker(redownloadSvc.IsTargetRedownload)
 	// Wait runs before store.Close() (LIFO defer order) so an in-flight redownload scan finishes before DB closes.
@@ -494,7 +495,7 @@ func runConnected(
 		qbadapter.NewHistory(qbClient),
 		historyCleaner,
 		guard,
-		logger.New("processinghistory"),
+		logMgr.Logger("processinghistory"),
 	)
 	if err != nil {
 		appLogger.Error("failed to initialize processing history service", "err", err)
@@ -511,7 +512,7 @@ func runConnected(
 		SeriesParser: seriesParser,
 		AnimeParser:  animeParser,
 		LifecycleCtx: ctx,
-		Log:          logger.New("postactions"),
+		Log:          logMgr.Logger("postactions"),
 	})
 	if err != nil {
 		appLogger.Error("failed to initialize post-actions service", "err", err)
@@ -524,13 +525,13 @@ func runConnected(
 		historyCleaner,
 		guard,
 		cfg.Data.OrphanScanMin,
-		logger.New("revision"),
+		logMgr.Logger("revision"),
 	)
 	// Wait runs before store.Close() (LIFO defer order) so an in-flight orphan scan finishes before DB closes.
 	defer waitOrphanScanner(orphanRevisionSvc, appLogger)
 	orphanRevisionSvc.StartBackground(ctx)
 
-	externalLookupSvc := buildExternalLookupService(cfg, qbClient, postActionsSvc, appLogger)
+	externalLookupSvc := buildExternalLookupService(cfg, qbClient, postActionsSvc, logMgr, appLogger)
 
 	return startWebUI(ctx, cfg.Web, web.Dependencies{
 		Overview:        *info,
@@ -546,7 +547,7 @@ func runConnected(
 		PostActions:     postActionsSvc,
 		OrphansService:  orphanRevisionSvc,
 		ExternalLookup:  externalLookupSvc,
-		Logger:          logger.New("web"),
+		Logger:          logMgr.Logger("web"),
 	}, appLogger)
 }
 
@@ -668,6 +669,7 @@ func buildExternalLookupService(
 	cfg *config.Config,
 	qbClient qbtypes.Client,
 	postActionsSvc *postactions.Service,
+	logMgr *logger.Manager,
 	appLogger *slog.Logger,
 ) *externallookup.Service {
 	state := domain.ExternalLookupConfigState{
@@ -700,7 +702,7 @@ func buildExternalLookupService(
 			cfg.ExternalLookup.Endpoint,
 			cfg.ExternalLookup.Language,
 			cfg.ExternalLookup.Timeout,
-			logger.New("search"),
+			logMgr.Logger("search"),
 		)
 		if err != nil {
 			if appLogger != nil {
@@ -732,7 +734,7 @@ func buildExternalLookupService(
 		postActions,
 		mapMediaExtensions(cfg.Extensions),
 		&extras,
-		logger.New("externallookup"),
+		logMgr.Logger("externallookup"),
 	)
 }
 

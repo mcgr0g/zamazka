@@ -59,16 +59,16 @@ func TestLoadLoggingFromSelectedTOML(t *testing.T) {
 
 func assertSelectedLogRecords(t *testing.T, cfg *Config, logFile string) {
 	t.Helper()
-	closer, err := logger.Init(cfg.Logging.Level, cfg.Logging.File, cfg.Logging.ModuleLevels)
+	logMgr, err := logger.NewManager(cfg.Logging.Level, cfg.Logging.File, cfg.Logging.ModuleLevels)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = closer.Close() })
-	logger.New("worker").Debug("selected module")
-	logger.New("ordinary").Info("filtered global")
-	logger.New("ordinary").Warn("selected global")
-	logger.New("qbittorrent").Warn("no alias")
-	logger.New("qbit").Warn("filtered module")
+	t.Cleanup(func() { _ = logMgr.Close() })
+	logMgr.Logger("worker").Debug("selected module")
+	logMgr.Logger("ordinary").Info("filtered global")
+	logMgr.Logger("ordinary").Warn("selected global")
+	logMgr.Logger("qbittorrent").Warn("no alias")
+	logMgr.Logger("qbit").Warn("filtered module")
 	//nolint:gosec // G304: logFile создан в t.TempDir()
 	data, err := os.ReadFile(logFile)
 	if err != nil {

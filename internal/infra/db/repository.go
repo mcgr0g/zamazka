@@ -23,7 +23,7 @@ type Repository struct {
 func NewRepository(store *Store, logger *slog.Logger) *Repository {
 	return &Repository{
 		store:  store,
-		logger: logger, // передавать logger.New("repository")
+		logger: logger, // передавать logMgr.Logger("repository")
 	}
 }
 

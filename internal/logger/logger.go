@@ -16,22 +16,20 @@ const (
 	logDirPerm  = 0750
 )
 
-var (
-	// уровень логирования по умолчанию
-	globalLevel = new(slog.LevelVar)
-
-	// Хранилище уровней для конкретных модулей
-	// Защищено мьютексом для безопасного создания на лету
-	levelVars = make(map[string]*slog.LevelVar)
-	mu        sync.RWMutex
-
-	// Единый писатель для всех логгеров приложения (защищён mu).
-	sharedWriter io.Writer = os.Stdout
+// Manager хранит настройки уровней и общий писатель логов для одного экземпляра приложения.
+type Manager struct {
+	mu           sync.RWMutex
+	globalLevel  *slog.LevelVar
+	levelVars    map[string]*slog.LevelVar
+	writer       io.Writer
+	closer       io.Closer
 	moduleLevels map[string]string
-)
+	closed       bool
+}
 
-// Инициализирует систему логирования.
-func Init(level, file string, levels map[string]string) (io.Closer, error) {
+// NewManager создаёт изолированный менеджер модульных JSON-логгеров.
+// Если file пуст, используется os.Stdout без закрытия стандартного потока.
+func NewManager(level, file string, levels map[string]string) (*Manager, error) {
 	var writer io.Writer = os.Stdout
 	var closer io.Closer = nopCloser{}
 
@@ -48,81 +46,86 @@ func Init(level, file string, levels map[string]string) (io.Closer, error) {
 		closer = f
 	}
 
-	mu.Lock()
+	globalLevel := new(slog.LevelVar)
 	globalLevel.Set(parseLevel(level))
-	levelVars = make(map[string]*slog.LevelVar)
-	moduleLevels = maps.Clone(levels)
-	sharedWriter = writer
-	mu.Unlock()
 
-	return closer, nil
+	return &Manager{
+		globalLevel:  globalLevel,
+		levelVars:    make(map[string]*slog.LevelVar),
+		writer:       writer,
+		closer:       closer,
+		moduleLevels: maps.Clone(levels),
+	}, nil
 }
 
-// New создает логгер для модуля.
-// Если модуль запрашивается впервые, для него создается свой LevelVar.
-// Уровень логирования определяется по приоритету:
-// 1. Специфичный уровень для модуля (LOG_LEVEL_<MODULE>)
+// Logger возвращает JSON-логгер для указанного модуля.
+// Приоритет уровня:
+// 1. Специфичный уровень модуля (LOG_LEVEL_<MODULE>)
 // 2. Глобальный уровень (LOG_LEVEL_GLOBAL)
-func New(module string) *slog.Logger {
-	lvlVar, writer := getLevelVarAndWriter(module)
-
+func (m *Manager) Logger(module string) *slog.Logger {
+	lvlVar, writer := m.getLevelVarAndWriter(module)
 	opts := &slog.HandlerOptions{
 		Level: lvlVar,
-		// AddSource: true, // показывать файл и строку
 	}
-
 	handler := slog.NewJSONHandler(writer, opts)
-
 	return slog.New(handler).With("module", module)
 }
 
-// SetLevel позволяет динамически изменить уровень логирования для модуля.
-// Полезно для Web UI или hot-reload конфигурации.
-// Если модуль ещё не был запрошен, создаётся запись для него.
-func SetLevel(module string, level slog.Level) {
-	mu.Lock()
-	defer mu.Unlock()
+// SetLevel динамически изменяет уровень логирования для модуля внутри данного менеджера.
+func (m *Manager) SetLevel(module string, level slog.Level) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-	if _, exists := levelVars[module]; !exists {
-		levelVars[module] = new(slog.LevelVar)
+	if _, exists := m.levelVars[module]; !exists {
+		m.levelVars[module] = new(slog.LevelVar)
 	}
-	levelVars[module].Set(level)
+	m.levelVars[module].Set(level)
 }
 
-// getLevelVarAndWriter возвращает LevelVar для модуля и текущий sharedWriter.
-// Потокобезопасна благодаря RWMutex.
-func getLevelVarAndWriter(module string) (*slog.LevelVar, io.Writer) {
-	// Быстрый путь: читаем без блокировки, если уже есть
-	mu.RLock()
-	lvlVar, exists := levelVars[module]
-	writer := sharedWriter
-	mu.RUnlock()
+// Close безопасно и идемпотентно закрывает ресурс вывода логов этого менеджера.
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	m.closed = true
+	closer := m.closer
+	m.writer = io.Discard
+	m.closer = nopCloser{}
+	m.mu.Unlock()
+
+	if closer == nil {
+		return nil
+	}
+	return closer.Close()
+}
+
+func (m *Manager) getLevelVarAndWriter(module string) (*slog.LevelVar, io.Writer) {
+	m.mu.RLock()
+	lvlVar, exists := m.levelVars[module]
+	writer := m.writer
+	m.mu.RUnlock()
 	if exists {
 		return lvlVar, writer
 	}
 
-	// Медленный путь: создаём новую запись
-	mu.Lock()
-	defer mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-	// Повторная проверка после получения эксклюзивной блокировки (double-check)
-	if lvlVar, exists = levelVars[module]; exists {
-		return lvlVar, sharedWriter
+	if lvlVar, exists = m.levelVars[module]; exists {
+		return lvlVar, m.writer
 	}
 
 	lvlVar = new(slog.LevelVar)
-
-	// Приоритет: специфичный уровень модуля > глобальный.
-	if level, ok := moduleLevels[strings.ToLower(module)]; ok {
+	if level, ok := m.moduleLevels[strings.ToLower(module)]; ok {
 		lvlVar.Set(parseLevel(level))
 	} else {
-		// По умолчанию следуем за глобальным уровнем
-		// (но это независимая переменная, чтобы в будущем можно было изменить её отдельно)
-		lvlVar.Set(globalLevel.Level())
+		lvlVar.Set(m.globalLevel.Level())
 	}
 
-	levelVars[module] = lvlVar
-	return lvlVar, sharedWriter
+	m.levelVars[module] = lvlVar
+	return lvlVar, m.writer
 }
 
 func parseLevel(levelStr string) slog.Level {
@@ -138,7 +141,6 @@ func parseLevel(levelStr string) slog.Level {
 	}
 }
 
-// nopCloser — заглушка для io.Closer, когда писатель не требует закрытия (например, os.Stdout).
 type nopCloser struct{}
 
 func (nopCloser) Close() error { return nil }
