@@ -92,6 +92,23 @@ func initializeDB(ctx context.Context, db *sql.DB) (err error) {
 	if err := checkWritable(writeCtx, db); err != nil {
 		return fmt.Errorf("history database is not writable: %w", err)
 	}
+	if journalErr := configureJournalMode(ctx, db); journalErr != nil {
+		return journalErr
+	}
+	return nil
+}
+
+func configureJournalMode(ctx context.Context, db *sql.DB) error {
+	walCtx, cancelWAL := context.WithTimeout(ctx, dbPingTimeout)
+	defer cancelWAL()
+
+	var journalMode string
+	if err := db.QueryRowContext(walCtx, "PRAGMA journal_mode = WAL").Scan(&journalMode); err != nil {
+		return fmt.Errorf("failed to configure database journal mode: %w", err)
+	}
+	if _, err := db.ExecContext(walCtx, "PRAGMA synchronous = NORMAL"); err != nil {
+		return fmt.Errorf("failed to configure database synchronous mode: %w", err)
+	}
 	return nil
 }
 

@@ -38,7 +38,7 @@ MKVToolNix выбран для сборки Matroska без перекодиро
 
 ## Среда разработки и проверки
 
-- **mise** задаёт Go 1.26.12, инструменты и команды в `mise.toml`. Для `golangci-lint`, `pre-commit` и `govulncheck` (`go:golang.org/x/vuln/cmd/govulncheck`) там используется `latest`, а не фиксированная версия.
+- **mise** задаёт Go 1.26.12, инструменты и команды в `mise.toml`. Версии `golangci-lint` (`2.11.4`), `pre-commit` (`4.6.0`) и `govulncheck` (`1.11.0`, `go:golang.org/x/vuln/cmd/govulncheck`) зафиксированы в `mise.toml`.
 - **golangci-lint** использует конфигурацию формата v2 из `.golangci.yml`; там заданы линтеры (включая контроль границ слоёв через `depguard`) и форматтеры `gofmt` и `goimports`.
 - **pre-commit** настроен в `.pre-commit-config.yaml`: проверки окончаний строк, пробелов и форматов YAML/TOML/JSON, а также hook `golangci-lint`, закреплённый на v2.9.0. Версия hook не равнозначна версии инструмента, установленного через mise.
 - **Тесты** используют стандартный пакет `testing`; в новых и обновляемых тестах также применяются `github.com/stretchr/testify` (`require`) и `github.com/PuerkitoBio/goquery` для DOM-проверок. Разбор имён проверяется табличными TOML-фикстурами, встроенными через `go:embed`; тест обработки аниме использует тестовую реализацию клиента qBittorrent. Практика тестирования репозиториев на SQLite `:memory:` как действующая не подтверждена. Подходы, флаги сквозных проверок и правила надёжности тестов описаны в [testing.md](testing.md).

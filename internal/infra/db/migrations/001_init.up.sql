@@ -22,7 +22,6 @@ CREATE TABLE kino (
 );
 
 CREATE INDEX idx_kino_applied_title ON kino(applied, title);
-CREATE INDEX idx_kino_torrent_hash ON kino(torrent_hash);
 CREATE INDEX idx_kino_orphaned ON kino(orphaned) WHERE orphaned = 1; -- сушим индекс потеряшек
 CREATE INDEX idx_kino_orphaned_path ON kino(save_path)
     WHERE applied = 1 AND completed_at IS NOT NULL AND history_revision <> ''; -- ищем завершённые записи (включая orphaned = 1) для перезагрузки
@@ -52,7 +51,6 @@ CREATE TABLE serial (
 );
 
 CREATE INDEX idx_serial_applied_title ON serial(applied, title);
-CREATE INDEX idx_serial_torrent_hash ON serial(torrent_hash);
 CREATE INDEX idx_serial_orphaned ON serial(orphaned) WHERE orphaned = 1; -- ужимаем индекс потеряшек
 CREATE INDEX idx_serial_orphaned_path ON serial(save_path)
     WHERE applied = 1 AND completed_at IS NOT NULL AND history_revision <> ''; -- ищем завершённые записи (включая orphaned = 1) для перезагрузки
@@ -63,7 +61,7 @@ CREATE TABLE anime (
     id TEXT PRIMARY KEY,
     torrent_hash TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL,
-    season INTEGER NOT NULL DEFAULT 1, -- к удалению
+    season INTEGER NOT NULL DEFAULT 1,
     detected_base TEXT,                  -- Общая часть имени видеофайлов аниме
     detected_parts TEXT,                 -- Плоский JSON-массив исходных переменных частиц серий
     strategy TEXT NOT NULL CHECK(strategy IN ('remux', 'flat_rename')),
@@ -89,7 +87,6 @@ CREATE TABLE anime (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_anime_hash ON anime(torrent_hash);
 CREATE INDEX IF NOT EXISTS idx_anime_orphaned ON anime(orphaned) WHERE orphaned = 1;
 CREATE INDEX idx_anime_orphaned_path ON anime(save_path)
     WHERE applied = 1 AND processing_status = 'completed' AND completed_at IS NOT NULL
@@ -112,8 +109,6 @@ CREATE TABLE anime_remux_episodes (
     completed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (torrent_hash, episode_number)
 );
-
-CREATE INDEX idx_anime_remux_episodes_hash ON anime_remux_episodes(torrent_hash);
 
 CREATE TABLE external_files (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

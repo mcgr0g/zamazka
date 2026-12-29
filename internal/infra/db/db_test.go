@@ -361,12 +361,41 @@ func TestNewInitializesAnimeRemuxEpisodesTable(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, tableCount)
 
-	var indexCount int
-	err = store.QueryRowContext(t.Context(),
-		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_anime_remux_episodes_hash'",
-	).Scan(&indexCount)
+	redundantIndexes := []string{
+		"idx_kino_torrent_hash",
+		"idx_serial_torrent_hash",
+		"idx_anime_hash",
+		"idx_anime_remux_episodes_hash",
+	}
+	for _, idxName := range redundantIndexes {
+		var indexCount int
+		err = store.QueryRowContext(t.Context(),
+			"SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
+			idxName,
+		).Scan(&indexCount)
+		require.NoError(t, err)
+		require.Equal(t, 0, indexCount, "redundant index %s must not exist", idxName)
+	}
+
+	var planRows *sql.Rows
+	planRows, err = store.QueryContext(t.Context(),
+		"EXPLAIN QUERY PLAN SELECT episode_number FROM anime_remux_episodes WHERE torrent_hash = 'h-init'",
+	)
 	require.NoError(t, err)
-	require.Equal(t, 1, indexCount)
+	defer func() { _ = planRows.Close() }()
+
+	var planDetails []string
+	for planRows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		require.NoError(t, planRows.Scan(&id, &parent, &notUsed, &detail))
+		planDetails = append(planDetails, detail)
+	}
+	require.NoError(t, planRows.Err())
+	planText := strings.Join(planDetails, " | ")
+	require.Contains(t, planText, "SEARCH")
+	require.Contains(t, planText, "INDEX")
+	require.NotContains(t, planText, "SCAN")
 
 	_, err = store.ExecContext(t.Context(), `INSERT INTO anime_remux_episodes (
 		torrent_hash, episode_number, target_name, target_file_path, video_path, build_fingerprint
@@ -1289,6 +1318,14 @@ func TestNewWithContextHonorsCancellationAndSpecialPaths(t *testing.T) {
 		var busyTimeout int
 		require.NoError(t, store.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&busyTimeout))
 		require.Equal(t, dbBusyTimeoutMS, busyTimeout)
+
+		var journalMode string
+		require.NoError(t, store.QueryRowContext(t.Context(), "PRAGMA journal_mode").Scan(&journalMode))
+		require.Equal(t, "wal", strings.ToLower(journalMode))
+
+		var synchronousMode int
+		require.NoError(t, store.QueryRowContext(t.Context(), "PRAGMA synchronous").Scan(&synchronousMode))
+		require.Equal(t, 1, synchronousMode)
 	})
 }
 
