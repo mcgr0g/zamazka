@@ -131,6 +131,14 @@ func TestDownloadsBuiltBinaryBrowserSmoke(t *testing.T) {
 				}
 				http.SetCookie(w, &http.Cookie{Name: "e2e-sid", Value: "e2e-session", Path: "/"})
 				_, _ = io.WriteString(w, "Ok.")
+			case e2eQBCategoriesPath:
+				if !allowLogin.Load() {
+					unexpected.Add(1)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{}`)
 			case testTorrentsInfoPath:
 				if !allowLogin.Load() {
 					unexpected.Add(1)
@@ -236,6 +244,9 @@ func newDownloadsBrowserQBStub() *httptest.Server {
 		case e2eQBLoginPath:
 			http.SetCookie(w, &http.Cookie{Name: "e2e-sid", Value: "e2e-session", Path: "/"})
 			_, _ = io.WriteString(w, "Ok.")
+		case e2eQBCategoriesPath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
 		case testTorrentsInfoPath:
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Query().Get("category") {

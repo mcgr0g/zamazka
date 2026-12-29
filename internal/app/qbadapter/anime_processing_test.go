@@ -394,7 +394,7 @@ func TestRemuxRunnerAdapter(t *testing.T) {
 		require.NoError(t, os.WriteFile(videoPath, []byte("video"), 0o600))
 
 		fakeMKV := filepath.Join(fakeBin, "mkvmerge")
-		script := "#!/bin/sh\nout=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then shift; out=\"$1\"; break; fi\n  shift\ndone\nprintf '\\x1a\\x45\\xdf\\xa3ok' > \"$out\"\n"
+		script := "#!/bin/sh\nout=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then shift; out=\"$1\"; break; fi\n  shift\ndone\nprintf '\\032\\105\\337\\243ok' > \"$out\"\n"
 		//nolint:gosec // G306: тестовый исполняемый скрипт fake mkvmerge в t.TempDir()
 		require.NoError(t, os.WriteFile(fakeMKV, []byte(script), 0o755))
 		t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))

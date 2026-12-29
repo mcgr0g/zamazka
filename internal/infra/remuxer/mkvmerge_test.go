@@ -152,7 +152,7 @@ func TestRemuxPlanEpisode_PassesTrackMetadataFontsAndConvertedSubtitles(t *testi
 		"  if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n" +
 		"  prev=\"$a\"\n" +
 		"done\n" +
-		"printf '\\x1a\\x45\\xdf\\xa3remuxed-mkv' > \"$out\"\n" +
+		"printf '\\032\\105\\337\\243remuxed-mkv' > \"$out\"\n" +
 		"exit 0\n"
 	writeUtility(t, filepath.Join(bin, "mkvmerge"), script)
 	t.Setenv("PATH", bin)
@@ -252,7 +252,7 @@ func TestRemuxPlanEpisode_ExitCode1WarningHandling(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(sourceDir, "ep01.mkv"), []byte("video"), 0600))
 
 		script := "#!/bin/sh\n" +
-			"printf '\\x1a\\x45\\xdf\\xa3ok' > \"$2\"\n" +
+			"printf '\\032\\105\\337\\243ok' > \"$2\"\n" +
 			"printf 'minor warning\\n' >&2\n" +
 			"exit 1\n"
 		writeUtility(t, filepath.Join(bin, "mkvmerge"), script)
@@ -427,7 +427,7 @@ func TestRemuxPlanEpisode_FailureAndCancelCleanUpTmp(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(sourceDir, "01.ass"), cp1251Sub, 0600))
 
 		script := "#!/bin/sh\n" +
-			"printf '\\x1a\\x45\\xdf\\xa3ok' > \"$2\"\n" +
+			"printf '\\032\\105\\337\\243ok' > \"$2\"\n" +
 			"exit 0\n"
 		writeUtility(t, filepath.Join(bin, "mkvmerge"), script)
 		t.Setenv("PATH", bin)

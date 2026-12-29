@@ -32,7 +32,7 @@ func TestRemuxPlanEpisodePermissionsFollowProcessUmask(t *testing.T) {
 
 	binDir := t.TempDir()
 	// Fake mkvmerge writes in place to the pre-created -o file, matching mkvmerge behavior on NAS.
-	writeUtility(t, filepath.Join(binDir, "mkvmerge"), "#!/bin/sh\nout=''\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then\n    out=\"$2\"\n    shift 2\n    continue\n  fi\n  shift\ndone\nprintf '\\x1a\\x45\\xdf\\xa3mkv' > \"$out\"\n")
+	writeUtility(t, filepath.Join(binDir, "mkvmerge"), "#!/bin/sh\nout=''\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then\n    out=\"$2\"\n    shift 2\n    continue\n  fi\n  shift\ndone\nprintf '\\032\\105\\337\\243mkv' > \"$out\"\n")
 	t.Setenv("PATH", binDir)
 
 	sourceDir := t.TempDir()

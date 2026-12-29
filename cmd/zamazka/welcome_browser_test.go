@@ -148,35 +148,7 @@ func TestWelcomeBuiltBinaryBrowserSmoke(t *testing.T) {
 	t.Run("successful qBittorrent login renders connected status without repeat logins", func(t *testing.T) {
 		var logins atomic.Int32
 		var categoryFetches atomic.Int32
-		const categoriesJSON = `{
-			"e2e-series-pending":{"name":"e2e-series-pending","savePath":"/e2e-paths/series-pending"},
-			"e2e-series-enriched":{"name":"e2e-series-enriched","savePath":"/e2e-paths/series-enriched"},
-			"e2e-movies-pending":{"name":"e2e-movies-pending","savePath":"/e2e-paths/movies-pending"},
-			"e2e-movies-enriched":{"name":"e2e-movies-enriched","savePath":"/e2e-paths/movies-enriched"},
-			"e2e-anime-pending":{"name":"e2e-anime-pending","savePath":"/e2e-paths/anime-pending"},
-			"e2e-anime-enriched":{"name":"e2e-anime-enriched","savePath":"/e2e-paths/anime-enriched"}
-		}`
-		qbStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case r.Method == http.MethodPost && r.URL.Path == e2eQBLoginPath:
-				logins.Add(1)
-				http.SetCookie(w, &http.Cookie{Name: "e2e-sid", Value: "e2e-secret-cookie", Path: "/"})
-				_, _ = io.WriteString(w, "Ok.")
-			case r.Method == http.MethodGet && r.URL.Path == e2eQBCategoriesPath:
-				cookie, err := r.Cookie("e2e-sid")
-				if err != nil || cookie.Value != "e2e-secret-cookie" {
-					t.Errorf("categories request missing expected session cookie: %v", err)
-					w.WriteHeader(http.StatusForbidden)
-					return
-				}
-				categoryFetches.Add(1)
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, categoriesJSON)
-			default:
-				t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.Path)
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
+		qbStub := newConnectedWelcomeQBStub(t, &logins, &categoryFetches)
 		defer qbStub.Close()
 
 		cfg := writeE2EConfigFixture(t, qbStub.URL, false, domain.StrategyFlatRename)
@@ -564,4 +536,46 @@ func assertFileUnchanged(t *testing.T, path string, expected []byte, before os.F
 	require.True(t, os.SameFile(before, after))
 	require.Equal(t, before.Mode(), after.Mode())
 	require.True(t, before.ModTime().Equal(after.ModTime()))
+}
+
+func newConnectedWelcomeQBStub(t *testing.T, logins, categoryFetches *atomic.Int32) *httptest.Server {
+	t.Helper()
+	const categoriesJSON = `{
+		"e2e-series-pending":{"name":"e2e-series-pending","savePath":"/e2e-paths/series-pending"},
+		"e2e-series-enriched":{"name":"e2e-series-enriched","savePath":"/e2e-paths/series-enriched"},
+		"e2e-movies-pending":{"name":"e2e-movies-pending","savePath":"/e2e-paths/movies-pending"},
+		"e2e-movies-enriched":{"name":"e2e-movies-enriched","savePath":"/e2e-paths/movies-enriched"},
+		"e2e-anime-pending":{"name":"e2e-anime-pending","savePath":"/e2e-paths/anime-pending"},
+		"e2e-anime-enriched":{"name":"e2e-anime-enriched","savePath":"/e2e-paths/anime-enriched"}
+	}`
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == e2eQBLoginPath:
+			logins.Add(1)
+			http.SetCookie(w, &http.Cookie{Name: "e2e-sid", Value: "e2e-secret-cookie", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+		case r.Method == http.MethodGet && r.URL.Path == e2eQBCategoriesPath:
+			cookie, err := r.Cookie("e2e-sid")
+			if err != nil || cookie.Value != "e2e-secret-cookie" {
+				t.Errorf("categories request missing expected session cookie: %v", err)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			categoryFetches.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, categoriesJSON)
+		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath:
+			cookie, err := r.Cookie("e2e-sid")
+			if err != nil || cookie.Value != "e2e-secret-cookie" {
+				t.Errorf("torrents info request missing expected session cookie: %v", err)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			t.Errorf("unexpected qBittorrent request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
 }
