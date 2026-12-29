@@ -6,6 +6,7 @@ pre-commit = "latest"
 
 [env]
 APP_VERSION = "v0.1.0"
+# other dev envs from mise.local.toml or from shell envs will override this value
 
 [tasks.lint]
 description = "lint checks"
@@ -60,6 +61,24 @@ run = [
 description = "build the app"
 run ='''
 go build -ldflags "-X 'main.appVersion=${APP_VERSION}'" -o ./bin/zamazka ./cmd/zamazka
+'''
+
+[tasks.build-linux]
+description = "Сборка статического бинарника под Linux amd64"
+run = '''
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X 'main.appVersion=${APP_VERSION}-dev'" -o ./bin/zamazka-linux-amd64 ./cmd/zamazka
+'''
+
+[tasks.docker-build-dev]
+description = "Локальная сборка dev Docker-образа linux/amd64"
+run = '''
+docker buildx build --platform linux/amd64 --load --build-arg APP_VERSION="${APP_VERSION}-dev" --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -t zamazka:dev .
+'''
+
+[tasks.docker-deploy]
+description = "Сборка и доставка dev Docker-образа по SSH (параметры через mise.local.toml / DEPLOY_*)"
+run = '''
+APP_VERSION="${APP_VERSION}-dev" ./scripts/docker-deploy.sh
 '''
 
 [tasks.runb]

@@ -8,3 +8,4 @@ bin/
 /testdata/local/**
 !/testdata/local/**/
 !/testdata/local/**/.gitkeep
+mise.local.toml

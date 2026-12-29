@@ -18,6 +18,9 @@ go mod tidy
 - `mise run lint` — запуск `golangci-lint run ./...`;
 - `mise run test` — запуск всех тестов с детектором гонок (`go test -v -race ./...`);
 - `mise run build` — сборка `./cmd/zamazka` в `./bin/zamazka` с подстановкой `APP_VERSION` в `main.appVersion`;
+- `mise run build-linux` — статическая кросс-сборка под Linux `amd64` в `./bin/zamazka-linux-amd64`;
+- `mise run docker-build-dev` — локальная сборка dev Docker-образа `zamazka:dev` (`linux/amd64`);
+- `mise run docker-deploy` — доставка dev-образа на удалённый хост по SSH по параметрам `mise.local.toml` / `DEPLOY_*` (подробнее в [docker.md](docker.md));
 - `mise run runb` — запуск собранного `./bin/zamazka`;
 - `mise run rung` — запуск `./cmd/zamazka` через `go run`.
 

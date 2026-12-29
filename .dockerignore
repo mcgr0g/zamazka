@@ -1,0 +1,16 @@
+.git
+bin/
+data/
+config/
+local/
+docs/
+testdata/
+.vscode/
+.idea/
+.agents/
+.env
+*.db
+*.log
+scripts/
+**/._*
+**/.DS_Store
