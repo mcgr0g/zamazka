@@ -139,6 +139,8 @@ func TestMovieAnalysis_ThreeStatesAndSerialRegression(t *testing.T) {
 		require.Contains(t, headerText, "Анализ фильма")
 		require.NotContains(t, headerText, "Dune (2021)")
 		require.Contains(t, doc.Find(`[data-state="success"]`).Text(), "Dune (2021)")
+		require.Contains(t, doc.Find(`[data-state="success"]`).Text(), "Загрузка")
+		require.Equal(t, "Распознано", strings.TrimSpace(doc.Find(`[data-state="success"] .tag.is-success`).Text()))
 		require.Contains(t, doc.Text(), "Dune (2021).mkv")
 		require.Equal(t, "Dune (2021)/Dune (2021).mkv", doc.Find(`input[name="target_path"]`).AttrOr("value", ""))
 		require.Equal(t, "multipart/form-data", doc.Find(`form[action="/zamazka/analysis/apply"]`).AttrOr("enctype", ""))

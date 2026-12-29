@@ -59,7 +59,7 @@ func TestMovieAnalysisNavigationBrowserSmoke(t *testing.T) {
 		backHref: document.querySelector('a[href*="/downloads?type=kino"]')?.getAttribute("href") || "",
 	}))()`))
 	require.NoError(t, err)
-	require.Contains(t, dom.StateText, "Получится")
+	require.Contains(t, dom.StateText, "Распознано")
 	require.Contains(t, dom.BodyText, "Dune (2021).mkv")
 	require.Equal(t, e2eBasePath+"/downloads?type=kino", dom.BackHref)
 }

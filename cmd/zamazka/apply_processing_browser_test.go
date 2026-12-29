@@ -153,7 +153,7 @@ func runMovieApplyBrowserFlow(
 
 	analysisDOM := readApplyBrowserDOM(t, ctx, "kino", applyBrowserMovieHash)
 	assertApplyPageBaseDOM(t, &analysisDOM, expectedCSS, downloadsPath)
-	require.Contains(t, analysisDOM.StateText, "Получится")
+	require.Contains(t, analysisDOM.StateText, "Распознано")
 	require.Contains(t, analysisDOM.BodyText, "Dune (2021).mkv")
 
 	// Submit DryRun from the analysis page.
@@ -213,7 +213,7 @@ func runSeriesApplyBrowserFlow(
 
 	analysisDOM := readApplyBrowserDOM(t, ctx, "serial", applyBrowserSeriesHash)
 	assertApplyPageBaseDOM(t, &analysisDOM, expectedCSS, downloadsPath)
-	require.Contains(t, analysisDOM.StateText, "Получится")
+	require.Contains(t, analysisDOM.StateText, "Распознано")
 	require.Contains(t, analysisDOM.BodyText, "Stranger Things - S05E01.mkv")
 
 	// Submit DryRun from the series analysis page.

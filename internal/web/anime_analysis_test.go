@@ -275,7 +275,8 @@ func TestAnimeAnalysisGet_ThreeStatesAndScreenMap(t *testing.T) {
 		require.Equal(t, "/zamazka/downloads?type=anime", doc.Find(`header a[href="/zamazka/downloads?type=anime"]`).AttrOr("href", ""))
 
 		statusText := doc.Find(`[data-state="success"]`).Text()
-		require.Contains(t, statusText, "Получится")
+		require.Contains(t, statusText, "Распознано")
+		require.Equal(t, "Распознано", strings.TrimSpace(doc.Find(`[data-state="success"] .tag.is-success`).Text()))
 		require.Contains(t, statusText, "One Punch Man TV-2")
 		require.Contains(t, statusText, "не завершена")
 

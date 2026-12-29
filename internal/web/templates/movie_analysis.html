@@ -42,6 +42,26 @@
       flex-wrap: wrap;
       margin-bottom: 0.5rem;
     }
+    .status-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .status-title-group {
+      flex: 1 1 12rem;
+      min-width: 0;
+    }
+    .status-label {
+      font-size: 0.7rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      opacity: 0.75;
+    }
+    .status-badge {
+      flex-shrink: 0;
+    }
   </style>
 </head>
 <body>
@@ -66,11 +86,16 @@
 
       {{- if .IsSuccess}}
       <section class="notification is-success is-light" data-state="success" role="status">
-        <p class="has-text-weight-semibold">Получится</p>
-        {{- if .TorrentName}}
-        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.TorrentName}}</p>
-        {{- end}}
-        <p class="is-size-7 mt-1">Фильм однозначно распознан, предварительный план переименования готов.</p>
+        <div class="status-head">
+          {{- if .TorrentName}}
+          <div class="status-title-group">
+            <p class="status-label">Загрузка</p>
+            <p class="is-size-6 has-text-weight-semibold break-name">{{.TorrentName}}</p>
+          </div>
+          {{- end}}
+          <span class="tag is-success has-text-weight-semibold status-badge">Распознано</span>
+        </div>
+        <p class="is-size-7 mt-2">Фильм однозначно распознан, предварительный план переименования готов.</p>
         {{- if .Warnings}}
         <ul class="mt-2 is-size-7">
           {{- range .Warnings}}
@@ -81,11 +106,16 @@
       </section>
       {{- else if .IsConflicts}}
       <section class="notification is-warning is-light" data-state="conflicts" role="status">
-        <p class="has-text-weight-semibold">Нестыковки</p>
-        {{- if .TorrentName}}
-        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.TorrentName}}</p>
-        {{- end}}
-        <p class="is-size-7 mt-1">Обнаружены нестыковки или неоднозначность видеофайлов — проверьте выбор и сведения ниже.</p>
+        <div class="status-head">
+          {{- if .TorrentName}}
+          <div class="status-title-group">
+            <p class="status-label">Загрузка</p>
+            <p class="is-size-6 has-text-weight-semibold break-name">{{.TorrentName}}</p>
+          </div>
+          {{- end}}
+          <span class="tag is-warning has-text-weight-semibold status-badge">Нестыковки</span>
+        </div>
+        <p class="is-size-7 mt-2">Обнаружены нестыковки или неоднозначность видеофайлов — проверьте выбор и сведения ниже.</p>
         {{- if .Conflicts}}
         <ul class="mt-2 is-size-7">
           {{- range .Conflicts}}
@@ -103,11 +133,16 @@
       </section>
       {{- else}}
       <section class="notification is-danger is-light" data-state="unrecognized" role="status">
-        <p class="has-text-weight-semibold">Не распознано</p>
-        {{- if .TorrentName}}
-        <p class="is-size-6 has-text-weight-medium break-name mt-1">{{.TorrentName}}</p>
-        {{- end}}
-        <p class="is-size-7 mt-1">Не удалось автоматически распознать фильм. Уточните паттерн и сведения вручную.</p>
+        <div class="status-head">
+          {{- if .TorrentName}}
+          <div class="status-title-group">
+            <p class="status-label">Загрузка</p>
+            <p class="is-size-6 has-text-weight-semibold break-name">{{.TorrentName}}</p>
+          </div>
+          {{- end}}
+          <span class="tag is-danger has-text-weight-semibold status-badge">Не распознано</span>
+        </div>
+        <p class="is-size-7 mt-2">Не удалось автоматически распознать фильм. Уточните паттерн и сведения вручную.</p>
         {{- if .Warnings}}
         <ul class="mt-2 is-size-7">
           {{- range .Warnings}}
