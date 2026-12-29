@@ -28,6 +28,7 @@ type fakeTorrentReader struct {
 	mu          sync.Mutex
 	downloads   []TorrentDownload
 	filesByHash map[string][]domain.InputSnapshotFile
+	filesCalls  map[string]int
 	savePaths   map[string]string
 	listErr     error
 	filesErr    error
@@ -48,13 +49,34 @@ func (f *fakeTorrentReader) GetAllDownloads(context.Context) ([]TorrentDownload,
 func (f *fakeTorrentReader) GetFiles(_ context.Context, hash string) ([]domain.InputSnapshotFile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	norm := strings.ToLower(strings.TrimSpace(hash))
+	if f.filesCalls == nil {
+		f.filesCalls = make(map[string]int)
+	}
+	f.filesCalls[norm]++
 	if f.filesErr != nil {
 		return nil, f.filesErr
 	}
-	src := f.filesByHash[strings.ToLower(strings.TrimSpace(hash))]
+	src := f.filesByHash[norm]
 	out := make([]domain.InputSnapshotFile, len(src))
 	copy(out, src)
 	return out, nil
+}
+
+func (f *fakeTorrentReader) getFilesCalls(hash string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.filesCalls[strings.ToLower(strings.TrimSpace(hash))]
+}
+
+func (f *fakeTorrentReader) totalFilesCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, n := range f.filesCalls {
+		total += n
+	}
+	return total
 }
 
 func (f *fakeTorrentReader) GetCategorySavePath(_ context.Context, cat string) (string, error) {
@@ -563,4 +585,162 @@ func TestServiceBackgroundLifecycleAndRace(t *testing.T) {
 
 	cancel()
 	autoSvc.Wait()
+}
+
+func newCacheTestFixture() (*fakeTorrentReader, *fakeHistoryStore) {
+	cand1 := seriesCandidate("s1", "old-1", "Severance")
+	torrents := &fakeTorrentReader{
+		downloads: []TorrentDownload{
+			{Hash: "old-other-1", Name: "Unrelated1", Category: testSeriesEnriched, SavePath: "/dl/series", Size: 1000, NumFiles: 1, State: "stoppedUP", Progress: 1},
+			{Hash: "old-other-2", Name: "Unrelated2", Category: testSeriesEnriched, SavePath: "/dl/series", Size: 2000, NumFiles: 2, State: "stoppedUP", Progress: 1},
+			{Hash: "old-other-3", Name: "Andor", Category: testSeriesEnriched, SavePath: "/dl/series", Size: 8300, NumFiles: 2, State: "stoppedUP", Progress: 1},
+			{Hash: "match-target", Name: "SeveranceTarget", Category: testSeriesEnriched, SavePath: "/dl/series", Size: 3500, NumFiles: 2, State: "stoppedUP", Progress: 1},
+			{Hash: "match-pending", Name: "SeverancePending", Category: testSeriesPending, SavePath: "/dl/sonarr", Size: 3600, NumFiles: 2, State: "stoppedUP", Progress: 1},
+		},
+		filesByHash: map[string][]domain.InputSnapshotFile{
+			"old-other-1":   {{Path: "Unrelated1/ep01.mkv", Size: 1000}},
+			"old-other-2":   {{Path: "Unrelated2/ep01.mkv", Size: 1000}, {Path: "Unrelated2/ep02.mkv", Size: 1000}},
+			"old-other-3":   {{Path: "Andor/Andor.S01E01.mkv", Size: 4100}, {Path: "Andor/Andor.S01E02.mkv", Size: 4200}},
+			"match-target":  {{Path: "Severance/Show.S01E01.mkv", Size: 1500}, {Path: "Severance/Show.S01E02.mkv", Size: 2000}},
+			"match-pending": {{Path: "Severance/Show.S01E01.mkv", Size: 1600}, {Path: "Severance/Show.S01E02.mkv", Size: 2000}},
+		},
+	}
+	history := &fakeHistoryStore{
+		candidates: map[domain.DownloadCategory][]domain.RedownloadHistoryCandidate{
+			domain.CategorySerial: {cand1},
+		},
+		completed: map[string]struct{}{},
+	}
+	return torrents, history
+}
+
+func TestServiceEvaluateSectionCachesGetFilesAndNoMatch(t *testing.T) {
+	torrents, history := newCacheTestFixture()
+	svc := newTestService(torrents, history, &fakePlanApplier{}, domain.RedownloadManual, 5)
+
+	// Pass 1: fetches GetFiles once per complete torrent.
+	res1, err := svc.EvaluateSection(t.Context(), domain.CategorySerial, nil)
+	require.NoError(t, err)
+	require.Equal(t, 5, torrents.totalFilesCalls())
+	require.Len(t, res1.TargetItems, 1)
+	require.Contains(t, res1.Badges, "match-pending")
+
+	// Pass 2: identical state hits files cache and no-match cache with zero extra GetFiles calls.
+	res2, err := svc.EvaluateSection(t.Context(), domain.CategorySerial, nil)
+	require.NoError(t, err)
+	require.Equal(t, 5, torrents.totalFilesCalls())
+	require.Len(t, res2.TargetItems, 1)
+	require.Contains(t, res2.Badges, "match-pending")
+
+	// Pass 3: new history candidate changes candidatesDigest, invalidating no-match without re-fetching GetFiles.
+	andorFiles := []domain.InputSnapshotFile{
+		{Path: "Andor/Andor.S01E01.mkv", Size: 4100},
+		{Path: "Andor/Andor.S01E02.mkv", Size: 4200},
+	}
+	history.mu.Lock()
+	history.candidates[domain.CategorySerial] = append(history.candidates[domain.CategorySerial], domain.RedownloadHistoryCandidate{
+		Key:         domain.HistoryKey{ContentType: domain.CategorySerial, ID: "s2"},
+		TorrentHash: "old-2",
+		Revision:    "rev-1",
+		Orphaned:    true,
+		Title:       "Andor",
+		SavePath:    "/dl/series",
+		Snapshot:    domain.BuildInputSnapshot("old-2", andorFiles, "p1", "c1"),
+		Fact:        domain.EnrichmentFact{Summary: domain.HistorySummaryData{Title: "Andor", Subtitle: "S01"}},
+	})
+	history.mu.Unlock()
+	res3, err := svc.EvaluateSection(t.Context(), domain.CategorySerial, nil)
+	require.NoError(t, err)
+	require.Equal(t, 5, torrents.totalFilesCalls())
+	require.Len(t, res3.TargetItems, 2)
+
+	// Pass 4: changing metadata for one torrent refreshes only that hash.
+	torrents.mu.Lock()
+	torrents.downloads[0].Size = 1001
+	torrents.mu.Unlock()
+	_, err = svc.EvaluateSection(t.Context(), domain.CategorySerial, nil)
+	require.NoError(t, err)
+	require.Equal(t, 6, torrents.totalFilesCalls())
+	require.Equal(t, 2, torrents.getFilesCalls("old-other-1"))
+
+	// Pass 5: removing a torrent prunes it from both caches.
+	torrents.mu.Lock()
+	torrents.downloads = torrents.downloads[1:]
+	torrents.mu.Unlock()
+	_, err = svc.EvaluateSection(t.Context(), domain.CategorySerial, nil)
+	require.NoError(t, err)
+	svc.cache.mu.Lock()
+	_, inFiles := svc.cache.files["old-other-1"]
+	_, inNoMatch := svc.cache.noMatch[noMatchCacheKey{hash: "old-other-1", contentType: domain.CategorySerial}]
+	svc.cache.mu.Unlock()
+	require.False(t, inFiles)
+	require.False(t, inNoMatch)
+}
+
+func TestServiceFilesCacheTTLAndLiveBypass(t *testing.T) {
+	torrents, history := newCacheTestFixture()
+	applier := &fakePlanApplier{}
+	svc := NewService(torrents, history, applier, nil, testParsers(), &Options{
+		Strategy:      domain.RedownloadManual,
+		FilesCacheTTL: 25 * time.Millisecond,
+		Categories:    testCategories(),
+		ParserVersion: "p1",
+		ConfigVersion: "c1",
+	}, nil)
+
+	_, err := svc.EvaluateSection(t.Context(), domain.CategorySerial, nil)
+	require.NoError(t, err)
+	require.Equal(t, 5, torrents.totalFilesCalls())
+
+	// Warm cache: Inspect and IsTargetRedownload must always call live GetFiles.
+	_, err = svc.Inspect(t.Context(), domain.CategorySerial, "match-target")
+	require.NoError(t, err)
+	require.Equal(t, 2, torrents.getFilesCalls("match-target"))
+
+	isTarget, err := svc.IsTargetRedownload(t.Context(), domain.CategorySerial, "match-target")
+	require.NoError(t, err)
+	require.True(t, isTarget)
+	require.Equal(t, 3, torrents.getFilesCalls("match-target"))
+
+	// Non-dry-run Apply invalidates the hash in cache.
+	_, err = svc.Apply(t.Context(), &domain.RedownloadApplyRequest{
+		ContentType: domain.CategorySerial,
+		TorrentHash: "match-pending",
+	})
+	require.NoError(t, err)
+	svc.cache.mu.Lock()
+	_, stillCached := svc.cache.files["match-pending"]
+	svc.cache.mu.Unlock()
+	require.False(t, stillCached)
+
+	// After TTL expires, EvaluateSection refreshes all active hashes.
+	time.Sleep(35 * time.Millisecond)
+	before := torrents.totalFilesCalls()
+	_, err = svc.EvaluateSection(t.Context(), domain.CategorySerial, nil)
+	require.NoError(t, err)
+	require.Equal(t, before+5, torrents.totalFilesCalls())
+}
+
+func TestServiceEvaluateSectionSkipsGetFilesWhenCandidatesHaveNoSnapshot(t *testing.T) {
+	torrents := &fakeTorrentReader{
+		downloads: []TorrentDownload{
+			{Hash: "t1", Name: "Show", Category: testSeriesEnriched, SavePath: "/dl/series", Size: 1000, NumFiles: 1, State: "stoppedUP", Progress: 1},
+		},
+		filesByHash: map[string][]domain.InputSnapshotFile{
+			"t1": {{Path: "Show/ep01.mkv", Size: 1000}},
+		},
+	}
+	history := &fakeHistoryStore{
+		candidates: map[domain.DownloadCategory][]domain.RedownloadHistoryCandidate{
+			domain.CategorySerial: {{Key: domain.HistoryKey{ContentType: domain.CategorySerial, ID: "s-empty"}, TorrentHash: "old-empty"}},
+		},
+		completed: map[string]struct{}{},
+	}
+	svc := newTestService(torrents, history, &fakePlanApplier{}, domain.RedownloadManual, 5)
+
+	res, err := svc.EvaluateSection(t.Context(), domain.CategorySerial, nil)
+	require.NoError(t, err)
+	require.Empty(t, res.Badges)
+	require.Empty(t, res.TargetItems)
+	require.Zero(t, torrents.totalFilesCalls())
 }

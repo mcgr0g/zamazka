@@ -29,6 +29,7 @@ type Service struct {
 
 	failMu     sync.Mutex
 	failedAuto map[string]string
+	cache      *evalCache
 
 	bgMu      sync.Mutex
 	bgStarted bool
@@ -68,7 +69,14 @@ func NewService(
 		logger:       logger,
 		tickInterval: tickInterval,
 		failedAuto:   make(map[string]string),
+		cache:        newEvalCache(cfg.FilesCacheTTL),
 	}
+}
+
+type batchEvalOpts struct {
+	useCache         bool
+	bypassFilesCache bool
+	candidatesDigest string
 }
 
 // EvaluateSection оценивает загрузки категории ожидания и ищет подтверждённые перезагрузки
@@ -105,13 +113,22 @@ func (s *Service) EvaluateSection(
 	}
 
 	activeByHash := buildActiveIndex(allDownloads)
+	s.cache.prune(activeByHash)
 	completedSet := normalizeCompletedSet(completedRaw)
+	candidatesDigest := computeCandidatesDigest(candidates)
+	if candidatesDigest == "" {
+		return result, nil
+	}
+	evalOpts := batchEvalOpts{
+		useCache:         true,
+		candidatesDigest: candidatesDigest,
+	}
 	pendingCat, enrichedCat := s.opts.Categories.pair(contentType)
 
-	if err := s.evaluatePendingSection(ctx, contentType, pendingCat, pendingTorrents, allDownloads, candidates, activeByHash, completedSet, &result); err != nil {
+	if err := s.evaluatePendingSection(ctx, contentType, pendingCat, pendingTorrents, allDownloads, candidates, activeByHash, completedSet, evalOpts, &result); err != nil {
 		return result, err
 	}
-	if err := s.evaluateTargetSection(ctx, contentType, pendingCat, enrichedCat, allDownloads, candidates, activeByHash, completedSet, &result); err != nil {
+	if err := s.evaluateTargetSection(ctx, contentType, pendingCat, enrichedCat, allDownloads, candidates, activeByHash, completedSet, evalOpts, &result); err != nil {
 		return result, err
 	}
 
@@ -127,6 +144,7 @@ func (s *Service) evaluatePendingSection(
 	candidates []domain.RedownloadHistoryCandidate,
 	activeByHash map[string]*TorrentDownload,
 	completedSet map[string]struct{},
+	evalOpts batchEvalOpts,
 	result *domain.RedownloadSectionResult,
 ) error {
 	items := pendingTorrents
@@ -140,7 +158,7 @@ func (s *Service) evaluatePendingSection(
 			continue
 		}
 		dl := mergePendingDownload(&items[i], activeByHash[normHash])
-		eval, err := s.evaluateSingleTorrent(ctx, contentType, &dl, candidates, activeByHash)
+		eval, err := s.evaluateSingleTorrent(ctx, contentType, &dl, candidates, activeByHash, evalOpts)
 		if err != nil {
 			return err
 		}
@@ -159,6 +177,7 @@ func (s *Service) evaluateTargetSection(
 	candidates []domain.RedownloadHistoryCandidate,
 	activeByHash map[string]*TorrentDownload,
 	completedSet map[string]struct{},
+	evalOpts batchEvalOpts,
 	result *domain.RedownloadSectionResult,
 ) error {
 	if enrichedCat == "" || enrichedCat == pendingCat {
@@ -175,7 +194,7 @@ func (s *Service) evaluateTargetSection(
 		if !domain.IsDownloadCompleteForRedownload(dl.Progress, dl.State) {
 			continue
 		}
-		eval, err := s.evaluateSingleTorrent(ctx, contentType, dl, candidates, activeByHash)
+		eval, err := s.evaluateSingleTorrent(ctx, contentType, dl, candidates, activeByHash, evalOpts)
 		if err != nil {
 			return err
 		}
@@ -239,7 +258,7 @@ func (s *Service) IsTargetRedownload(
 	if err != nil || len(candidates) == 0 {
 		return false, err
 	}
-	eval, err := s.evaluateSingleTorrent(ctx, contentType, dl, candidates, activeByHash)
+	eval, err := s.evaluateSingleTorrent(ctx, contentType, dl, candidates, activeByHash, batchEvalOpts{})
 	if err != nil {
 		return false, err
 	}
@@ -292,7 +311,7 @@ func (s *Service) Inspect(
 	if err != nil {
 		return nil, err
 	}
-	eval, err := s.evaluateSingleTorrent(ctx, contentType, dl, candidates, activeByHash)
+	eval, err := s.evaluateSingleTorrent(ctx, contentType, dl, candidates, activeByHash, batchEvalOpts{})
 	if err != nil {
 		return nil, err
 	}
@@ -334,6 +353,7 @@ func (s *Service) Apply(
 	}
 	if !req.DryRun {
 		s.clearFailedAuto(req.TorrentHash)
+		s.cache.invalidateHash(normalizeHash(req.TorrentHash))
 	}
 	return outcome, nil
 }
@@ -372,6 +392,7 @@ func (s *Service) ScanAuto(ctx context.Context) (domain.RedownloadScanSummary, e
 	activeByHash := buildActiveIndex(allDownloads)
 	completedSet := normalizeCompletedSet(completedRaw)
 	s.pruneFailedAuto(activeByHash)
+	s.cache.prune(activeByHash)
 
 	contentTypes := []domain.DownloadCategory{
 		domain.CategorySerial,
@@ -420,12 +441,16 @@ func (s *Service) scanAutoSection(
 	if len(candidates) == 0 {
 		return
 	}
+	candidatesDigest := computeCandidatesDigest(candidates)
+	if candidatesDigest == "" {
+		return
+	}
 
 	for i := range sectionTorrents {
 		if ctx.Err() != nil {
 			return
 		}
-		s.processAutoTorrent(ctx, contentType, &sectionTorrents[i], candidates, activeByHash, completedSet, summary)
+		s.processAutoTorrent(ctx, contentType, &sectionTorrents[i], candidates, activeByHash, completedSet, candidatesDigest, summary)
 	}
 }
 
@@ -436,6 +461,7 @@ func (s *Service) processAutoTorrent(
 	candidates []domain.RedownloadHistoryCandidate,
 	activeByHash map[string]*TorrentDownload,
 	completedSet map[string]struct{},
+	candidatesDigest string,
 	summary *domain.RedownloadScanSummary,
 ) {
 	if !domain.IsDownloadCompleteForRedownload(dl.Progress, dl.State) {
@@ -443,7 +469,12 @@ func (s *Service) processAutoTorrent(
 	}
 	summary.Checked++
 
-	eval, err := s.evaluateSingleTorrent(ctx, contentType, dl, candidates, activeByHash)
+	evalOpts := batchEvalOpts{
+		useCache:         true,
+		bypassFilesCache: s.hasFailedAuto(dl.Hash),
+		candidatesDigest: candidatesDigest,
+	}
+	eval, err := s.evaluateSingleTorrent(ctx, contentType, dl, candidates, activeByHash, evalOpts)
 	if err != nil {
 		summary.Errors++
 		s.logger.WarnContext(ctx, "redownload auto evaluation failed", "type", contentType, "hash", dl.Hash, "error", err)
@@ -484,6 +515,7 @@ func (s *Service) processAutoTorrent(
 	}
 
 	s.clearFailedAuto(dl.Hash)
+	s.cache.invalidateHash(normalizeHash(dl.Hash))
 	completedSet[normalizeHash(dl.Hash)] = struct{}{}
 	summary.Applied++
 	oldHash := ""
@@ -548,6 +580,7 @@ func (s *Service) evaluateSingleTorrent(
 	dl *TorrentDownload,
 	candidates []domain.RedownloadHistoryCandidate,
 	activeByHash map[string]*TorrentDownload,
+	evalOpts batchEvalOpts,
 ) (*domain.RedownloadEvaluation, error) {
 	eval := &domain.RedownloadEvaluation{
 		ContentType: contentType,
@@ -560,7 +593,15 @@ func (s *Service) evaluateSingleTorrent(
 		return eval, nil
 	}
 
-	files, err := s.torrents.GetFiles(ctx, dl.Hash)
+	normHash := normalizeHash(dl.Hash)
+	metaKey, cacheable := buildTorrentMetaKey(dl)
+	now := time.Now()
+	if evalOpts.useCache && !evalOpts.bypassFilesCache && cacheable && s.cache.isNoMatch(normHash, contentType, metaKey, evalOpts.candidatesDigest, now) {
+		eval.Status = domain.RedownloadStatusNone
+		return eval, nil
+	}
+
+	files, err := s.loadTorrentFiles(ctx, dl.Hash, normHash, metaKey, cacheable, evalOpts, now)
 	if err != nil {
 		return nil, err
 	}
@@ -573,6 +614,9 @@ func (s *Service) evaluateSingleTorrent(
 	eval.AmbiguousTitles = match.AmbiguousTitles
 
 	if match.Status == domain.RedownloadStatusNone {
+		if evalOpts.useCache && cacheable {
+			s.cache.putNoMatch(normHash, contentType, metaKey, evalOpts.candidatesDigest, time.Now())
+		}
 		eval.Status = domain.RedownloadStatusNone
 		return eval, nil
 	}
@@ -613,6 +657,36 @@ func (s *Service) evaluateSingleTorrent(
 	eval.RemuxNewEpisodes = planRes.RemuxNewEpisodes
 	eval.Warnings = planRes.Warnings
 	return eval, nil
+}
+
+func (s *Service) loadTorrentFiles(
+	ctx context.Context,
+	rawHash, normHash string,
+	metaKey torrentMetaKey,
+	cacheable bool,
+	evalOpts batchEvalOpts,
+	now time.Time,
+) ([]domain.InputSnapshotFile, error) {
+	if evalOpts.useCache && !evalOpts.bypassFilesCache && cacheable {
+		if cached, ok := s.cache.getFiles(normHash, metaKey, now); ok {
+			return cached, nil
+		}
+	}
+	files, err := s.torrents.GetFiles(ctx, rawHash)
+	if err != nil {
+		return nil, err
+	}
+	if cacheable {
+		s.cache.putFiles(normHash, metaKey, files, time.Now())
+	}
+	return files, nil
+}
+
+func (s *Service) hasFailedAuto(rawHash string) bool {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	_, ok := s.failedAuto[normalizeHash(rawHash)]
+	return ok
 }
 
 func (s *Service) applyEvaluated(

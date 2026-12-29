@@ -2,6 +2,7 @@ package redownload
 
 import (
 	"context"
+	"time"
 
 	"zamazka/internal/domain"
 	"zamazka/internal/mediaparse"
@@ -37,6 +38,7 @@ type Categories struct {
 type Options struct {
 	Strategy        domain.RedownloadStrategy
 	ScanIntervalMin int
+	FilesCacheTTL   time.Duration
 	Categories      Categories
 	RemuxTag        string
 	ParserVersion   string
