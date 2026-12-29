@@ -213,6 +213,11 @@ jobs:
           config: cliff.toml
           args: --latest --strip header
 
+      - name: Derive Docker image tag
+        id: docker-tag
+        run: |
+          echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -224,7 +229,7 @@ jobs:
             ### Docker Image
 
             ```bash
-            docker pull ghcr.io/mcgr0g/zamazka:${{ github.ref_name }}
+            docker pull ghcr.io/mcgr0g/zamazka:${{ steps.docker-tag.outputs.tag }}
             ```
           files: |
             dist/zamazka_*
