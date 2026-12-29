@@ -33,9 +33,9 @@ if is_truthy "${remote_build}"; then
     printf -v q_ver '%q' "${app_version}"
     printf -v q_date '%q' "${build_date}"
     if is_truthy "${use_sudo}"; then
-        ssh -t "${host}" "sudo docker build --build-arg APP_VERSION=${q_ver} --build-arg BUILD_DATE=${q_date} -t ${q_tag} \"\$HOME/zamazka-build\""
+        ssh -t "${host}" "sudo DOCKER_BUILDKIT=1 docker build --build-arg APP_VERSION=${q_ver} --build-arg BUILD_DATE=${q_date} -t ${q_tag} \"\$HOME/zamazka-build\""
     else
-        ssh "${host}" "docker build --build-arg APP_VERSION=${q_ver} --build-arg BUILD_DATE=${q_date} -t ${q_tag} \"\$HOME/zamazka-build\""
+        ssh "${host}" "DOCKER_BUILDKIT=1 docker build --build-arg APP_VERSION=${q_ver} --build-arg BUILD_DATE=${q_date} -t ${q_tag} \"\$HOME/zamazka-build\""
     fi
     exit 0
 fi
