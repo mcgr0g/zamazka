@@ -882,7 +882,7 @@ func TestRunServesAnimeAnalysisFromConfigAndQBittorrent(t *testing.T) {
 	// Strip [anime_parser.extras] to verify runtime fallback to mediaparse.DefaultAnimeExtrasRules.
 	withoutExtras := strings.Replace(
 		string(fixture.contents),
-		"[anime_parser.extras]\ndirectories = [\"extra\", \"extras\", \"bonus\", \"bonuses\", \"special\", \"specials\", \"ncop\", \"nced\", \"creditless\"]\nmarkers = [\"ncop\", \"nced\", \"nc avant\", \"nc b-part\", \"creditless\", \"textless\", \"clean op\", \"clean ed\", \"clean opening\", \"clean ending\"]",
+		"[anime_parser.extras]\ndirectories = [\"extra\", \"extras\", \"bonus\", \"bonuses\", \"special\", \"specials\", \"sp\", \"ncop\", \"nced\", \"creditless\"]\nmarkers = [\"ncop\", \"nced\", \"nc avant\", \"nc b-part\", \"creditless\", \"textless\", \"clean op\", \"clean ed\", \"clean opening\", \"clean ending\"]",
 		"",
 		1,
 	)

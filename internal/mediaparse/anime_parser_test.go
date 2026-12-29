@@ -63,7 +63,7 @@ func TestAnimeParser_DefaultsAndConfig(t *testing.T) {
 
 	defaults := DefaultAnimeExtrasRules()
 	require.Equal(t, []string{
-		"extra", "extras", "bonus", "bonuses", "special", "specials",
+		"extra", "extras", "bonus", "bonuses", "special", "specials", "sp",
 		"ncop", "nced", "creditless",
 	}, defaults.Directories)
 	require.Equal(t, []string{
@@ -774,4 +774,64 @@ func TestAnimeParser_ParseRealWorldFixtures(t *testing.T) {
 			"Sub TeamB": 3,
 		}, subGroups)
 	})
+}
+
+func TestAnimeParser_SpaceSeparatedEpisodeAndSPExtras(t *testing.T) {
+	t.Parallel()
+
+	parser := NewAnimeParser(
+		[]ParseStrategy{
+			{Name: "Серия через дефис с тегом в начале", FilePattern: "[%*] %t - %e %*"},
+			{Name: "Серия через пробел перед тегом качества", FilePattern: "[%*] %t %e [%*]"},
+		},
+		MediaExtensions{
+			Video:     []string{"mkv", "mp4"},
+			Audio:     []string{"mka"},
+			Subtitles: []string{"ass"},
+		},
+		DefaultAnimeExtrasRules(),
+	)
+
+	root := "[Beatrice-Raws] Tensei Shitara Slime Datta Ken [BDRip 1920x1080 HEVC FLAC]_rev"
+	files := []string{
+		root + "/[Beatrice-Raws] Tensei Shitara Slime Datta Ken 01 [BDRip 1920x1080 HEVC FLAC].mkv",
+		root + "/RUS Sound/AniLibria/[Beatrice-Raws] Tensei Shitara Slime Datta Ken 01 [BDRip 1920x1080 HEVC FLAC].AniLibria.mka",
+		root + "/ENG Subs/[Beatrice-Raws] Tensei Shitara Slime Datta Ken 01 [BDRip 1920x1080 HEVC FLAC].Asakura.ass",
+		root + "/SP/[Beatrice-Raws] Tensei Shitara Slime Datta Ken SP Veldora Nikki [BDRip 1920x1080 HEVC FLAC].mkv",
+		root + "/SP/RUS Sound/AniLibria/[Beatrice-Raws] Tensei Shitara Slime Datta Ken SP Veldora Nikki [BDRip 1920x1080 HEVC FLAC].AniLibria.mka",
+		root + "/SP/ENG Subs/[Beatrice-Raws] Tensei Shitara Slime Datta Ken SP Veldora Nikki [BDRip 1920x1080 HEVC FLAC].Asakura.ass",
+		root + "/NC/[Beatrice-Raws] Tensei Shitara Slime Datta Ken (Creditless ED1) [BDRip 1920x1080 HEVC FLAC].mkv",
+	}
+
+	classified := parser.ClassifyAnimeFiles(files)
+	require.Len(t, classified.VideoFiles, 1)
+	require.Len(t, classified.AudioFiles, 1)
+	require.Len(t, classified.SubtitleFiles, 1)
+	require.Len(t, classified.ExtraVideos, 2)
+	require.Len(t, classified.ExtraTracks, 2)
+
+	outcome := parser.ParseAnimeWithStrategies(classified, root)
+	require.Equal(t, "[%*] %t %e [%*]", outcome.MatchedPattern)
+	require.Empty(t, outcome.UnrecognizedMedia)
+	require.Len(t, outcome.MatchedVideos, 1)
+	require.Equal(t, "Tensei Shitara Slime Datta Ken", outcome.MatchedVideos[0].Title)
+	require.Equal(t, "01", outcome.MatchedVideos[0].Episode)
+	require.Equal(t, 1, outcome.MatchedVideos[0].EpisodeNum)
+	require.Len(t, outcome.MatchedAudio, 1)
+	require.Equal(t, "AniLibria", outcome.MatchedAudio[0].GroupName)
+	require.Len(t, outcome.MatchedSubtitles, 1)
+	require.Equal(t, "Asakura", outcome.MatchedSubtitles[0].GroupName)
+	require.Equal(t, "en", outcome.MatchedSubtitles[0].Language)
+
+	// Verify numeric title is preserved when %e is anchored before [%*].
+	meta, _, ok := ExtractMetadata("[Beatrice-Raws] Mob Psycho 100 01 [BDRip 1920x1080 HEVC FLAC].mkv", "[%*] %t %e [%*]")
+	require.True(t, ok)
+	require.Equal(t, "Mob Psycho 100", meta["title"])
+	require.Equal(t, "01", meta["episode"])
+
+	// Verify bonus names without episode numbers do not match.
+	_, _, spMatched := ExtractMetadata("[Beatrice-Raws] Tensei Shitara Slime Datta Ken SP Veldora Nikki [BDRip 1920x1080 HEVC FLAC].mkv", "[%*] %t %e [%*]")
+	require.False(t, spMatched)
+	_, _, edMatched := ExtractMetadata("[Beatrice-Raws] Tensei Shitara Slime Datta Ken (Creditless ED1) [BDRip 1920x1080 HEVC FLAC].mkv", "[%*] %t %e [%*]")
+	require.False(t, edMatched)
 }

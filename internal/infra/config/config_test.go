@@ -103,7 +103,7 @@ func TestLoadAnimeParserExtras(t *testing.T) {
 	sourceEnvironment(t)
 
 	wantDefaultDirs := []string{
-		"extra", "extras", "bonus", "bonuses", "special", "specials",
+		"extra", "extras", "bonus", "bonuses", "special", "specials", "sp",
 		"ncop", "nced", "creditless",
 	}
 	wantDefaultMarkers := []string{

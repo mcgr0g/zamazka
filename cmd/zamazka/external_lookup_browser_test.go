@@ -272,8 +272,8 @@ func enableExternalLookupInConfig(t *testing.T, configPath, endpoint string) {
 	raw, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	content := string(raw)
-	oldBlock := "[external_lookup]\nenabled = false\nprovider = \"\"\nendpoint = \"\"\ntimeout = \"5s\"\nlanguage = \"\"\napi_key = \"\""
-	newBlock := fmt.Sprintf("[external_lookup]\nenabled = true\nprovider = \"openserp:mega\"\nendpoint = %q\ntimeout = \"5s\"\nlanguage = \"ru\"\napi_key = \"\"", endpoint)
+	oldBlock := "[external_lookup]\nenabled = false\nprovider = \"\"\nendpoint = \"\"\ntimeout = \"25s\"\nlanguage = \"\"\napi_key = \"\""
+	newBlock := fmt.Sprintf("[external_lookup]\nenabled = true\nprovider = \"openserp:mega\"\nendpoint = %q\ntimeout = \"25s\"\nlanguage = \"ru\"\napi_key = \"\"", endpoint)
 	require.Contains(t, content, oldBlock)
 	content = strings.Replace(content, oldBlock, newBlock, 1)
 	//nolint:gosec // G703: test writes temporary config.toml inside t.TempDir()

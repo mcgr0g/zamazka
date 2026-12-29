@@ -216,7 +216,7 @@ func (m *animeExtrasMatcher) isExplicitBonus(rawPath, commonRoot string) bool {
 func DefaultAnimeExtrasRules() AnimeExtrasRules {
 	return AnimeExtrasRules{
 		Directories: []string{
-			"extra", "extras", "bonus", "bonuses", "special", "specials",
+			"extra", "extras", "bonus", "bonuses", "special", "specials", "sp",
 			"ncop", "nced", "creditless",
 		},
 		Markers: []string{

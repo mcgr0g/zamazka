@@ -55,7 +55,7 @@
 | `EXT_LOOKUP_ENABLED` | `external_lookup.enabled` | Логическое значение (`true`/`false` и др. в формате Go `strconv.ParseBool`); невалидное значение останавливает запуск |
 | `EXT_LOOKUP_PROVIDER` | `external_lookup.provider` | Провайдер: `openserp`, `openserp:mega` или `openserp:<engine>` (`google`, `yandex`, `baidu`, `bing`, `duck`, `ecosia`) |
 | `EXT_LOOKUP_ENDPOINT` | `external_lookup.endpoint` | Базовый URL сервиса (`http`/`https`, непустой хост, без userinfo, `#fragment` и управляющих символов; loopback и LAN разрешены) |
-| `EXT_LOOKUP_TIMEOUT` | `external_lookup.timeout` | Строка длительности в формате Go (`> 0`, например `"5s"`) |
+| `EXT_LOOKUP_TIMEOUT` | `external_lookup.timeout` | Строка длительности в формате Go (`> 0`, по умолчанию `"25s"`; для `openserp:mega` в Docker/на NAS рекомендуется `"20s"`–`"25s"`) |
 | `EXT_LOOKUP_LANGUAGE` | `external_lookup.language` | Необязательный глобальный язык поиска и ответа (например, `"ru"`, `"en"`); пустое значение оставляет поведение движка по умолчанию |
 
 Переменная `EXT_LOOKUP_API_KEY` не поддерживается: ключ доступа внешнего поиска в окружение не выносится.
@@ -126,7 +126,7 @@ subtitles = ["ass", "srt", "vtt"]
 
 ```toml
 [anime_parser.extras]
-directories = ["extra", "extras", "bonus", "bonuses", "special", "specials", "ncop", "nced", "creditless"]
+directories = ["extra", "extras", "bonus", "bonuses", "special", "specials", "sp", "ncop", "nced", "creditless"]
 markers = ["ncop", "nced", "nc avant", "nc b-part", "creditless", "textless", "clean op", "clean ed", "clean opening", "clean ending"]
 ```
 
@@ -179,7 +179,7 @@ scan_min = 5
 enabled = false
 provider = ""
 endpoint = ""
-timeout = "5s"
+timeout = "25s"
 language = ""
 api_key = ""
 ```
@@ -191,13 +191,13 @@ api_key = ""
 enabled = true
 provider = "openserp:mega"
 endpoint = "http://127.0.0.1:7000"
-timeout = "5s"
+timeout = "25s"
 language = "ru"
 ```
 
 - `provider` (приводится к нижнему регистру без пробелов по краям) — допустимые значения: `"openserp"`, `"openserp:mega"` или `"openserp:<engine>"`, где `<engine>` — одно из `google`, `yandex`, `baidu`, `bing`, `duck`, `ecosia`.
 - `endpoint` — URL со схемой `http` или `https`, непустым именем хоста, без userinfo, `#fragment` и управляющих символов. Локальные loopback- и LAN-адреса разрешены.
-- `timeout` — строка длительности в формате Go (`> 0`, например `"5s"`).
+- `timeout` — строка длительности в формате Go (`> 0`, по умолчанию `"25s"`; для `openserp:mega` в Docker или на NAS с программным рендерингом обычно нужно `"20s"`–`"25s"`).
 - `language` — необязательный глобальный язык поиска и ответа (например, `"ru"`, `"en"`). Пустое значение оставляет поведение движка по умолчанию; движки без поддержки языка безопасно игнорируют параметр.
 - `api_key` — необязательный секрет, который не выводится в диагностические ошибки, очищается в `zamazka --example-config` и не имеет переменной окружения (`EXT_LOOKUP_API_KEY` не поддерживается).
 - **Фатальные ошибки vs мягкая деградация:**

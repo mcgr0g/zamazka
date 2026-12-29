@@ -695,7 +695,7 @@ func assertEmbeddedDefaults(t *testing.T, cfg *Config) {
 		t.Fatalf("embedded redownload values do not match defaults: %#v", cfg.Redownload)
 	}
 	if cfg.ExternalLookup.Enabled ||
-		cfg.ExternalLookup.Timeout != 5*time.Second ||
+		cfg.ExternalLookup.Timeout != 25*time.Second ||
 		cfg.ExternalLookup.Language != "" ||
 		cfg.ExternalLookup.APIKey != "" ||
 		cfg.ExternalLookup.Status != domain.ExternalLookupDisabled ||

@@ -38,7 +38,7 @@ scan_min = 5
 enabled = false
 provider = ""
 endpoint = ""
-timeout = "5s"
+timeout = "25s"
 language = ""
 api_key = ""
 
@@ -113,6 +113,11 @@ folder_pattern = "%t TV-%s"
 file_pattern = "%* %e.%*"
 # Пример совпадения: Kusuriya no Hitorigoto TV-2 / Kusuriya no Hitorigoto TV-2 01.mkv
 
+[[anime_parser.strategies]]
+name = "Серия через пробел перед тегом качества"
+file_pattern = "[%*] %t %e [%*]"
+# Пример совпадения: [Beatrice-Raws] Tensei Shitara Slime Datta Ken 01 [BDRip 1920x1080 HEVC FLAC].mkv
+
 [anime_parser.extras]
-directories = ["extra", "extras", "bonus", "bonuses", "special", "specials", "ncop", "nced", "creditless"]
+directories = ["extra", "extras", "bonus", "bonuses", "special", "specials", "sp", "ncop", "nced", "creditless"]
 markers = ["ncop", "nced", "nc avant", "nc b-part", "creditless", "textless", "clean op", "clean ed", "clean opening", "clean ending"]
