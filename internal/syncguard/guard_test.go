@@ -83,3 +83,41 @@ func TestGuard_EmptyHashIsNoOp(t *testing.T) {
 	require.NoError(t, err)
 	release()
 }
+
+func TestGuard_CaseInsensitiveHash(t *testing.T) {
+	t.Parallel()
+
+	guard := New()
+	ctx := t.Context()
+
+	releaseUpper, err := guard.Lock(ctx, "ABCDEF0123")
+	require.NoError(t, err)
+
+	acquired := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		rel, lockErr := guard.Lock(ctx, " abcdef0123 ")
+		if lockErr != nil {
+			errCh <- lockErr
+			return
+		}
+		close(acquired)
+		rel()
+		errCh <- nil
+	}()
+
+	select {
+	case <-acquired:
+		t.Fatal("lowercase hash acquired lock while uppercase hash held it")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	releaseUpper()
+
+	select {
+	case <-acquired:
+	case <-time.After(time.Second):
+		t.Fatal("waiting goroutine did not acquire lock after release")
+	}
+	require.NoError(t, <-errCh)
+}

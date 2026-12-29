@@ -16,7 +16,7 @@ if [[ -z "${host}" ]]; then
 error: DEPLOY_HOST is not set. Create mise.local.toml (gitignored):
 
 [env]
-DEPLOY_HOST = "stone"
+DEPLOY_HOST = "my-nas"
 DEPLOY_REMOTE_BUILD = "1"
 DEPLOY_SUDO = "0"
 EOF

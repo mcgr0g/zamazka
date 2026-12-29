@@ -22,7 +22,7 @@ func (c *client) GetCategories(ctx context.Context) (map[string]qbtypes.Category
 		return nil, err
 	}
 	defer func() {
-		if errClose := resp.Body.Close(); errClose != nil {
+		if errClose := drainAndCloseBody(resp.Body); errClose != nil {
 			c.logger.Error("failed to close response body in get categories", "err", errClose)
 		}
 	}()
@@ -93,7 +93,7 @@ func (c *client) doFormPost(ctx context.Context, path string, form url.Values, o
 		return fmt.Errorf("qbittorrent: failed to execute %s request: %w", op, err)
 	}
 	defer func() {
-		if errClose := resp.Body.Close(); errClose != nil {
+		if errClose := drainAndCloseBody(resp.Body); errClose != nil {
 			c.logger.Error("failed to close response body", "operation", op, "err", errClose)
 		}
 	}()

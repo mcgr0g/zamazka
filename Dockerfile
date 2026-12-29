@@ -35,7 +35,9 @@ RUN chmod +x \
 ENV CONFIG_DIR=/config \
     DATA_DIR=/data \
     WEB_HOST=0.0.0.0 \
-    WEB_PORT=20260
+    WEB_PORT=20260 \
+    S6_SERVICES_GRACETIME=25000 \
+    S6_KILL_GRACETIME=5000
 
 EXPOSE 20260
 VOLUME ["/config", "/data"]

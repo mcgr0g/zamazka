@@ -16,22 +16,49 @@ const (
 	logDirPerm  = 0750
 )
 
+type syncWriter struct {
+	mu     sync.Mutex
+	w      io.Writer
+	c      io.Closer
+	closed bool
+}
+
+func (sw *syncWriter) Write(p []byte) (int, error) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	return sw.w.Write(p)
+}
+
+func (sw *syncWriter) Close() error {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if sw.closed {
+		return nil
+	}
+	sw.closed = true
+	sw.w = io.Discard
+	c := sw.c
+	sw.c = nil
+	if c == nil {
+		return nil
+	}
+	return c.Close()
+}
+
 // Manager хранит настройки уровней и общий писатель логов для одного экземпляра приложения.
 type Manager struct {
 	mu           sync.RWMutex
 	globalLevel  *slog.LevelVar
 	levelVars    map[string]*slog.LevelVar
-	writer       io.Writer
-	closer       io.Closer
+	sink         *syncWriter
 	moduleLevels map[string]string
-	closed       bool
 }
 
 // NewManager создаёт изолированный менеджер модульных JSON-логгеров.
 // Если file пуст, используется os.Stdout без закрытия стандартного потока.
 func NewManager(level, file string, levels map[string]string) (*Manager, error) {
 	var writer io.Writer = os.Stdout
-	var closer io.Closer = nopCloser{}
+	var closer io.Closer
 
 	if file != "" {
 		if err := os.MkdirAll(filepath.Dir(file), logDirPerm); err != nil {
@@ -52,8 +79,7 @@ func NewManager(level, file string, levels map[string]string) (*Manager, error) 
 	return &Manager{
 		globalLevel:  globalLevel,
 		levelVars:    make(map[string]*slog.LevelVar),
-		writer:       writer,
-		closer:       closer,
+		sink:         &syncWriter{w: writer, c: closer},
 		moduleLevels: maps.Clone(levels),
 	}, nil
 }
@@ -63,69 +89,59 @@ func NewManager(level, file string, levels map[string]string) (*Manager, error) 
 // 1. Специфичный уровень модуля (LOG_LEVEL_<MODULE>)
 // 2. Глобальный уровень (LOG_LEVEL_GLOBAL)
 func (m *Manager) Logger(module string) *slog.Logger {
-	lvlVar, writer := m.getLevelVarAndWriter(module)
+	lvlVar := m.getLevelVar(module)
 	opts := &slog.HandlerOptions{
 		Level: lvlVar,
 	}
-	handler := slog.NewJSONHandler(writer, opts)
+	handler := slog.NewJSONHandler(m.sink, opts)
 	return slog.New(handler).With("module", module)
 }
 
 // SetLevel динамически изменяет уровень логирования для модуля внутри данного менеджера.
 func (m *Manager) SetLevel(module string, level slog.Level) {
+	key := strings.ToLower(module)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, exists := m.levelVars[module]; !exists {
-		m.levelVars[module] = new(slog.LevelVar)
+	if _, exists := m.levelVars[key]; !exists {
+		m.levelVars[key] = new(slog.LevelVar)
 	}
-	m.levelVars[module].Set(level)
+	m.levelVars[key].Set(level)
 }
 
 // Close безопасно и идемпотентно закрывает ресурс вывода логов этого менеджера.
 func (m *Manager) Close() error {
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
+	if m == nil || m.sink == nil {
 		return nil
 	}
-	m.closed = true
-	closer := m.closer
-	m.writer = io.Discard
-	m.closer = nopCloser{}
-	m.mu.Unlock()
-
-	if closer == nil {
-		return nil
-	}
-	return closer.Close()
+	return m.sink.Close()
 }
 
-func (m *Manager) getLevelVarAndWriter(module string) (*slog.LevelVar, io.Writer) {
+func (m *Manager) getLevelVar(module string) *slog.LevelVar {
+	key := strings.ToLower(module)
 	m.mu.RLock()
-	lvlVar, exists := m.levelVars[module]
-	writer := m.writer
+	lvlVar, exists := m.levelVars[key]
 	m.mu.RUnlock()
 	if exists {
-		return lvlVar, writer
+		return lvlVar
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if lvlVar, exists = m.levelVars[module]; exists {
-		return lvlVar, m.writer
+	if lvlVar, exists = m.levelVars[key]; exists {
+		return lvlVar
 	}
 
 	lvlVar = new(slog.LevelVar)
-	if level, ok := m.moduleLevels[strings.ToLower(module)]; ok {
+	if level, ok := m.moduleLevels[key]; ok {
 		lvlVar.Set(parseLevel(level))
 	} else {
 		lvlVar.Set(m.globalLevel.Level())
 	}
 
-	m.levelVars[module] = lvlVar
-	return lvlVar, m.writer
+	m.levelVars[key] = lvlVar
+	return lvlVar
 }
 
 func parseLevel(levelStr string) slog.Level {
@@ -140,7 +156,3 @@ func parseLevel(levelStr string) slog.Level {
 		return slog.LevelInfo
 	}
 }
-
-type nopCloser struct{}
-
-func (nopCloser) Close() error { return nil }

@@ -19,7 +19,7 @@ func (c *client) GetFiles(ctx context.Context, hash string) ([]qbtypes.File, err
 	}
 
 	defer func() {
-		err = resp.Body.Close()
+		err = drainAndCloseBody(resp.Body)
 		if err != nil {
 			c.logger.Error("failed to get files from download task", "error", err)
 		}

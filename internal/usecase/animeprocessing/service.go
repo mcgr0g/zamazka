@@ -173,13 +173,17 @@ func (s *Service) lockMutation(ctx context.Context, hash string) (func(), error)
 	return s.guard.Lock(ctx, hash)
 }
 
+func normalizeHashKey(hash string) string {
+	return strings.ToLower(strings.TrimSpace(hash))
+}
+
 func (s *Service) lockMutationPair(ctx context.Context, hashA, hashB string) (func(), error) {
 	if s.guard == nil {
 		return func() {}, nil
 	}
-	a := strings.TrimSpace(hashA)
-	b := strings.TrimSpace(hashB)
-	if b == "" || strings.EqualFold(a, b) {
+	a := normalizeHashKey(hashA)
+	b := normalizeHashKey(hashB)
+	if b == "" || a == b {
 		return s.guard.Lock(ctx, a)
 	}
 	if a == "" {
@@ -578,32 +582,35 @@ func (s *Service) RecoverStaleProcessing(ctx context.Context) (int64, error) {
 }
 
 func (s *Service) isActive(hash string) bool {
+	key := normalizeHashKey(hash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.active[hash]
+	_, ok := s.active[key]
 	return ok
 }
 
 func (s *Service) tryAcquireActive(hash string) (context.CancelFunc, bool) {
+	key := normalizeHashKey(hash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active == nil {
 		s.active = make(map[string]context.CancelFunc)
 	}
-	if _, exists := s.active[hash]; exists {
+	if _, exists := s.active[key]; exists {
 		return nil, false
 	}
 	_, cancel := context.WithCancel(s.bgCtx)
-	s.active[hash] = cancel
+	s.active[key] = cancel
 	return cancel, true
 }
 
 func (s *Service) releaseActive(hash string) {
+	key := normalizeHashKey(hash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.active, hash)
+	delete(s.active, key)
 	for pathKey, owner := range s.reservedPaths {
-		if owner == hash {
+		if owner == key {
 			delete(s.reservedPaths, pathKey)
 		}
 	}
@@ -614,10 +621,11 @@ func (s *Service) reservedOwner(targetPath, excludeHash string) string {
 	if key == "" {
 		return ""
 	}
+	excludeKey := normalizeHashKey(excludeHash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	owner := s.reservedPaths[key]
-	if owner == "" || owner == excludeHash {
+	if owner == "" || owner == excludeKey {
 		return ""
 	}
 	return owner
@@ -628,10 +636,11 @@ func (s *Service) reservedPosterInDir(targetDir, excludeHash string) string {
 	if dirKey == "" {
 		return ""
 	}
+	excludeKey := normalizeHashKey(excludeHash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for pathKey, owner := range s.reservedPaths {
-		if owner == "" || owner == excludeHash {
+		if owner == "" || owner == excludeKey {
 			continue
 		}
 		if filepath.Dir(pathKey) == dirKey && isSeasonPosterFileName(filepath.Base(pathKey)) {
@@ -645,6 +654,7 @@ func (s *Service) tryAcquireRemuxJob(
 	hash string,
 	built *remuxBuildPlan,
 ) (jobCtx context.Context, cancel context.CancelFunc, posterWarning string, err error) {
+	hashKey := normalizeHashKey(hash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -654,17 +664,17 @@ func (s *Service) tryAcquireRemuxJob(
 	if s.reservedPaths == nil {
 		s.reservedPaths = make(map[string]string)
 	}
-	if _, exists := s.active[hash]; exists {
+	if _, exists := s.active[hashKey]; exists {
 		return nil, nil, "", domain.ErrAnimeProcAlreadyActive
 	}
 
-	toReserve, err := s.collectEpisodeAndExtraReservationsLocked(hash, built)
+	toReserve, err := s.collectEpisodeAndExtraReservationsLocked(hashKey, built)
 	if err != nil {
 		return nil, nil, "", err
 	}
 
 	if built.poster != nil && !built.poster.SkipCopy {
-		posterKey, warn := s.checkPosterReservationLocked(hash, built)
+		posterKey, warn := s.checkPosterReservationLocked(hashKey, built)
 		if warn != "" {
 			posterWarning = warn
 		} else if posterKey != "" {
@@ -674,27 +684,27 @@ func (s *Service) tryAcquireRemuxJob(
 
 	for _, key := range toReserve {
 		if key != "" {
-			s.reservedPaths[key] = hash
+			s.reservedPaths[key] = hashKey
 		}
 	}
 
 	jobCtx, cancel = context.WithCancel(s.bgCtx)
-	s.active[hash] = cancel
+	s.active[hashKey] = cancel
 	return jobCtx, cancel, posterWarning, nil
 }
 
-func (s *Service) collectEpisodeAndExtraReservationsLocked(hash string, built *remuxBuildPlan) ([]string, error) {
+func (s *Service) collectEpisodeAndExtraReservationsLocked(hashKey string, built *remuxBuildPlan) ([]string, error) {
 	toReserve := make([]string, 0, len(built.episodes)+len(built.extras)+1)
 	for i := range built.episodes {
 		key := normalizeTargetPathKey(built.episodes[i].TargetFilePath)
-		if owner := s.reservedPaths[key]; owner != "" && owner != hash {
+		if owner := s.reservedPaths[key]; owner != "" && owner != hashKey {
 			return nil, fmt.Errorf("%w: episode path %q is actively reserved by %s", domain.ErrAnimeProcTargetPathConflict, built.episodes[i].TargetFilePath, owner)
 		}
 		toReserve = append(toReserve, key)
 	}
 	for i := range built.extras {
 		key := normalizeTargetPathKey(built.extras[i].targetAbs)
-		if owner := s.reservedPaths[key]; owner != "" && owner != hash {
+		if owner := s.reservedPaths[key]; owner != "" && owner != hashKey {
 			return nil, fmt.Errorf("%w: extra path %q is actively reserved by %s", domain.ErrAnimeProcTargetPathConflict, built.extras[i].targetAbs, owner)
 		}
 		toReserve = append(toReserve, key)
@@ -702,16 +712,16 @@ func (s *Service) collectEpisodeAndExtraReservationsLocked(hash string, built *r
 	return toReserve, nil
 }
 
-func (s *Service) checkPosterReservationLocked(hash string, built *remuxBuildPlan) (posterKey, warning string) {
+func (s *Service) checkPosterReservationLocked(hashKey string, built *remuxBuildPlan) (posterKey, warning string) {
 	posterKey = normalizeTargetPathKey(built.poster.targetAbs)
 	posterDirKey := filepath.Dir(posterKey)
 	posterConflict := s.reservedPaths[posterKey]
-	if posterConflict == hash {
+	if posterConflict == hashKey {
 		posterConflict = ""
 	}
 	if posterConflict == "" {
 		for pathKey, owner := range s.reservedPaths {
-			if owner != "" && owner != hash && filepath.Dir(pathKey) == posterDirKey && isSeasonPosterFileName(filepath.Base(pathKey)) {
+			if owner != "" && owner != hashKey && filepath.Dir(pathKey) == posterDirKey && isSeasonPosterFileName(filepath.Base(pathKey)) {
 				posterConflict = owner
 				break
 			}

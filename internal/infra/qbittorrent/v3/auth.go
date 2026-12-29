@@ -3,7 +3,6 @@ package v3
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -11,8 +10,6 @@ import (
 
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 )
-
-const maxLoginDrainBytes = 4096
 
 func (c *client) Login(ctx context.Context) error {
 	c.loginMu.Lock()
@@ -43,8 +40,7 @@ func (c *client) loginLocked(ctx context.Context) error {
 		return err
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxLoginDrainBytes))
-		_ = resp.Body.Close()
+		_ = drainAndCloseBody(resp.Body)
 	}()
 
 	if resp.StatusCode == http.StatusForbidden {

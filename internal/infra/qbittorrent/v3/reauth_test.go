@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -467,4 +468,36 @@ func TestAutoReloginOn403CoalescesConcurrentRequests(t *testing.T) {
 		require.NoError(t, reqErr)
 	}
 	require.Equal(t, int32(2), logins.Load(), "expected 1 initial login plus 1 coalesced relogin")
+}
+
+func TestHTTPKeepAliveConnectionReuse(t *testing.T) {
+	var newConns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/renameFile":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "Ok.")
+		case "/api/v2/torrents/files":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, "[]\n")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	cli := newTestClient(t, srv.URL)
+	require.NoError(t, cli.RenameFile(t.Context(), "h1", "a.mkv", "b.mkv"))
+	require.NoError(t, cli.RenameFile(t.Context(), "h1", "b.mkv", "c.mkv"))
+	_, err := cli.GetFiles(t.Context(), "h1")
+	require.NoError(t, err)
+	_, err = cli.GetFiles(t.Context(), "h1")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), newConns.Load(), "expected HTTP keep-alive connection reuse across requests")
 }

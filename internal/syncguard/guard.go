@@ -34,7 +34,7 @@ func (g *Guard) Lock(ctx context.Context, hash string) (func(), error) {
 		return nil, err
 	}
 
-	key := strings.TrimSpace(hash)
+	key := strings.ToLower(strings.TrimSpace(hash))
 	if key == "" {
 		return func() {}, nil
 	}

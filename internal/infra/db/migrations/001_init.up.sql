@@ -6,7 +6,7 @@ CREATE TABLE kino (
     detected_base TEXT,                  -- Общая часть имени файла/каталога фильма
     detected_parts TEXT,                 -- Плоский JSON-массив исходных переменных частиц: '["2024.1080p"]'
     custom_pattern TEXT NOT NULL DEFAULT '',
-    poster_url TEXT,
+    poster_url TEXT NOT NULL DEFAULT '',
     mode TEXT NOT NULL CHECK(mode IN ('auto', 'manual')),
     applied BOOLEAN NOT NULL DEFAULT 0,
     orphaned BOOLEAN NOT NULL DEFAULT 0, -- признак потеряшки
@@ -34,8 +34,8 @@ CREATE TABLE serial (
     title TEXT NOT NULL,
     detected_base TEXT,                  -- Общая неизменяемая часть имени ("Stranger Things S01E")
     detected_parts TEXT,                 -- Плоский JSON-массив исходных переменных частиц серий ('["01 Chapter One...", "02..."]')
-    custom_pattern TEXT,                 -- Шаблон регулярного выражения для извлечения номеров
-    poster_url TEXT,
+    custom_pattern TEXT NOT NULL DEFAULT '', -- Шаблон регулярного выражения для извлечения номеров
+    poster_url TEXT NOT NULL DEFAULT '',
     mode TEXT NOT NULL CHECK(mode IN ('auto', 'manual')),
     applied BOOLEAN NOT NULL DEFAULT 0,
     orphaned BOOLEAN NOT NULL DEFAULT 0, -- признак потеряшки
@@ -87,7 +87,7 @@ CREATE TABLE anime (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_anime_orphaned ON anime(orphaned) WHERE orphaned = 1;
+CREATE INDEX idx_anime_orphaned ON anime(orphaned) WHERE orphaned = 1;
 CREATE INDEX idx_anime_orphaned_path ON anime(save_path)
     WHERE applied = 1 AND processing_status = 'completed' AND completed_at IS NOT NULL
       AND history_revision <> '' AND remux_finalization_json IS NULL; -- ищем завершённые записи (включая orphaned = 1) для перезагрузки

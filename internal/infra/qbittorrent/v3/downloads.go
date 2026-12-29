@@ -73,7 +73,7 @@ func (c *client) fetchDownloadsAttempt(ctx context.Context, params url.Values) (
 		return nil, err
 	}
 	defer func() {
-		err = resp.Body.Close()
+		err = drainAndCloseBody(resp.Body)
 		if err != nil {
 			c.logger.Error("failed close response body to get downloads attempt", "err", err)
 		}
@@ -106,7 +106,7 @@ func (c *client) GetProperties(ctx context.Context, hash string) (*qbtypes.Prope
 		return nil, err
 	}
 	defer func() {
-		err = resp.Body.Close()
+		err = drainAndCloseBody(resp.Body)
 		if err != nil {
 			c.logger.Error("failed to fetch download properties", "error", err)
 		}

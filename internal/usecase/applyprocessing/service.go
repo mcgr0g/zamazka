@@ -100,9 +100,9 @@ func (s *Service) lockMutationPair(ctx context.Context, hashA, hashB string) (fu
 	if s.guard == nil {
 		return func() {}, nil
 	}
-	a := strings.TrimSpace(hashA)
-	b := strings.TrimSpace(hashB)
-	if b == "" || strings.EqualFold(a, b) {
+	a := strings.ToLower(strings.TrimSpace(hashA))
+	b := strings.ToLower(strings.TrimSpace(hashB))
+	if b == "" || a == b {
 		return s.guard.Lock(ctx, a)
 	}
 	if a == "" {

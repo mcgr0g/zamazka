@@ -1184,8 +1184,8 @@ func TestRepositoryKinoPlanDigestRoundTripAndNullScan(t *testing.T) {
 	require.Equal(t, want.PlanDigest, updated.PlanDigest)
 
 	_, err = repo.store.ExecContext(ctx, `INSERT INTO kino (
-		id, torrent_hash, title, year, detected_base, detected_parts, poster_url, mode, save_path
-	) VALUES ('k-null', 'hk-null', 'Null Kino', NULL, NULL, NULL, NULL, 'auto', '/dl/k-null')`)
+		id, torrent_hash, title, year, detected_base, detected_parts, mode, save_path
+	) VALUES ('k-null', 'hk-null', 'Null Kino', NULL, NULL, NULL, 'auto', '/dl/k-null')`)
 	require.NoError(t, err)
 
 	nullRow, err := repo.GetKinoByHash(ctx, "hk-null")
@@ -1241,8 +1241,8 @@ func TestRepositorySerialPlanDigestRoundTripAndNullScan(t *testing.T) {
 	require.Equal(t, want.PlanDigest, updated.PlanDigest)
 
 	_, err = repo.store.ExecContext(ctx, `INSERT INTO serial (
-		id, torrent_hash, title, detected_base, detected_parts, custom_pattern, poster_url, mode, save_path
-	) VALUES ('s-null', 'hs-null', 'Null Serial', NULL, NULL, NULL, NULL, 'auto', '/dl/s-null')`)
+		id, torrent_hash, title, detected_base, detected_parts, mode, save_path
+	) VALUES ('s-null', 'hs-null', 'Null Serial', NULL, NULL, 'auto', '/dl/s-null')`)
 	require.NoError(t, err)
 
 	nullRow, err := repo.GetSerialByHash(ctx, "hs-null")

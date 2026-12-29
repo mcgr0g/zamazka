@@ -125,9 +125,12 @@ func TestManagerSetLevelDynamic(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close() })
 
 	worker := mgr.Logger("worker")
+	workerUpper := mgr.Logger("Worker")
 	worker.Debug("before change")
+	workerUpper.Debug("upper before change")
 	mgr.SetLevel("worker", slog.LevelDebug)
 	worker.Debug("after change")
+	workerUpper.Debug("upper after change")
 
 	//nolint:gosec // G304: файл лога создан в t.TempDir()
 	data, err := os.ReadFile(file)
@@ -135,8 +138,55 @@ func TestManagerSetLevelDynamic(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := string(data)
-	if strings.Contains(content, "before change") || !strings.Contains(content, "after change") {
+	if strings.Contains(content, "before change") || !strings.Contains(content, "after change") || !strings.Contains(content, "upper after change") {
 		t.Fatalf("unexpected dynamic log content: %q", content)
+	}
+}
+
+func TestManagerCloseRedirectsExistingLoggersConcurrently(t *testing.T) {
+	t.Parallel()
+
+	file := filepath.Join(t.TempDir(), "concurrent_close.log")
+	mgr, err := NewManager("INFO", file, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	worker := mgr.Logger("worker")
+	appLog := mgr.Logger("app")
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			worker.Info("worker tick")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			appLog.Warn("app tick")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if closeErr := mgr.Close(); closeErr != nil {
+			t.Errorf("close manager: %v", closeErr)
+		}
+	}()
+	wg.Wait()
+
+	worker.Error("must not appear")
+	appLog.Error("must not appear")
+
+	//nolint:gosec // G304: файл лога создан в t.TempDir()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "must not appear") {
+		t.Fatalf("existing logger wrote after Close: %q", string(data))
 	}
 }
 

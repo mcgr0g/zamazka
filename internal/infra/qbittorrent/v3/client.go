@@ -157,8 +157,7 @@ func (c *client) doAuthorizedRequest(ctx context.Context, method, path, formBody
 		if resp.StatusCode != http.StatusForbidden {
 			return resp, nil
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
-		_ = resp.Body.Close()
+		_ = drainAndCloseBody(resp.Body)
 		if attempt == 1 {
 			return nil, &qbtypes.AuthError{Message: errSessionExpired}
 		}
@@ -167,6 +166,14 @@ func (c *client) doAuthorizedRequest(ctx context.Context, method, path, formBody
 		}
 	}
 	return nil, &qbtypes.AuthError{Message: errSessionExpired}
+}
+
+func drainAndCloseBody(body io.ReadCloser) error {
+	if body == nil {
+		return nil
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxErrorBodyBytes))
+	return body.Close()
 }
 
 func newAPIStatusError(op string, resp *http.Response) *qbtypes.APIStatusError {
