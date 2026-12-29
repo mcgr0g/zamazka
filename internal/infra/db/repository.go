@@ -497,9 +497,12 @@ func (r *Repository) ListAnimeStatesByHashes(ctx context.Context, hashes []strin
 	}
 
 	query := fmt.Sprintf(
-		`SELECT torrent_hash, processing_status, processing_error, applied,
-		        remux_finalization_json IS NOT NULL AND remux_finalization_json <> ''
-		 FROM anime WHERE torrent_hash IN (%s)`,
+		`SELECT a.torrent_hash, a.processing_status, a.processing_error, a.applied,
+		        a.remux_finalization_json IS NOT NULL AND a.remux_finalization_json <> '',
+		        a.plan_json,
+		        (SELECT COUNT(*) FROM anime_remux_episodes e WHERE e.torrent_hash = a.torrent_hash)
+		 FROM anime a
+		 WHERE a.torrent_hash IN (%s)`,
 		strings.Join(placeholders, ", "),
 	)
 
@@ -511,11 +514,20 @@ func (r *Repository) ListAnimeStatesByHashes(ctx context.Context, hashes []strin
 
 	for rows.Next() {
 		var st domain.AnimeHistoryState
-		var status string
-		if err := rows.Scan(&st.TorrentHash, &status, &st.ProcessingError, &st.Applied, &st.HasPreparedFinalization); err != nil {
+		var status, planJSON string
+		var completed int
+		if err := rows.Scan(&st.TorrentHash, &status, &st.ProcessingError, &st.Applied, &st.HasPreparedFinalization, &planJSON, &completed); err != nil {
 			return nil, fmt.Errorf("failed to scan anime state: %w", err)
 		}
 		st.ProcessingStatus = domain.AnimeProcessingStatus(status)
+		if total := countPlannedAnimeEpisodes(planJSON); total > 0 {
+			st.RemuxTotalEpisodes = total
+			if st.HasPreparedFinalization {
+				st.RemuxCompletedEpisodes = total
+			} else {
+				st.RemuxCompletedEpisodes = min(max(completed, 0), total)
+			}
+		}
 		states[st.TorrentHash] = st
 	}
 	if err := rows.Err(); err != nil {
@@ -523,6 +535,20 @@ func (r *Repository) ListAnimeStatesByHashes(ctx context.Context, hashes []strin
 	}
 
 	return states, nil
+}
+
+func countPlannedAnimeEpisodes(planJSON string) int {
+	trimmed := strings.TrimSpace(planJSON)
+	if trimmed == "" {
+		return 0
+	}
+	var payload struct {
+		Episodes []json.RawMessage `json:"Episodes"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return 0
+	}
+	return len(payload.Episodes)
 }
 
 // DeletePendingByHash транзакционно удаляет незавершённую (applied = 0) запись попытки

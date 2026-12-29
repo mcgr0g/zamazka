@@ -13,4 +13,6 @@ type AnimeHistoryState struct {
 	ProcessingError         string
 	Applied                 bool
 	HasPreparedFinalization bool
+	RemuxCompletedEpisodes  int
+	RemuxTotalEpisodes      int
 }

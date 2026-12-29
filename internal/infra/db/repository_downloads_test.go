@@ -154,6 +154,111 @@ func assertAnimeStatesMap(t *testing.T, states map[string]domain.AnimeHistorySta
 	}
 }
 
+func TestRepositoryListAnimeStatesByHashesRemuxProgress(t *testing.T) {
+	repo := openTestRepository(t)
+	ctx := t.Context()
+
+	plan3 := `{"Episodes":[{"EpisodeNumber":1},{"EpisodeNumber":2},{"EpisodeNumber":3}]}`
+	fixtures := []*domain.Anime{
+		{
+			ID:               "a-prog",
+			TorrentHash:      "h-prog",
+			Title:            "In Progress",
+			Strategy:         string(domain.StrategyRemux),
+			Mode:             "auto",
+			ProcessingStatus: string(domain.StatusProcessing),
+			SavePath:         "/dl/prog",
+			PlanJSON:         plan3,
+		},
+		{
+			ID:               "a-clamp",
+			TorrentHash:      "h-clamp",
+			Title:            "Clamped Progress",
+			Strategy:         string(domain.StrategyRemux),
+			Mode:             "auto",
+			ProcessingStatus: string(domain.StatusProcessing),
+			SavePath:         "/dl/clamp",
+			PlanJSON:         `{"Episodes":[{"EpisodeNumber":1}]}`,
+		},
+		{
+			ID:               "a-staged",
+			TorrentHash:      "h-staged",
+			Title:            "Staged Progress",
+			Strategy:         string(domain.StrategyRemux),
+			Mode:             "auto",
+			ProcessingStatus: string(domain.StatusProcessing),
+			SavePath:         "/dl/staged",
+			PlanJSON:         plan3,
+		},
+		{
+			ID:               "a-bad",
+			TorrentHash:      "h-bad",
+			Title:            "Bad Plan JSON",
+			Strategy:         string(domain.StrategyRemux),
+			Mode:             "auto",
+			ProcessingStatus: string(domain.StatusProcessing),
+			SavePath:         "/dl/bad",
+			PlanJSON:         `{not-valid-json`,
+		},
+		{
+			ID:               "a-empty",
+			TorrentHash:      "h-empty",
+			Title:            "Empty Plan JSON",
+			Strategy:         string(domain.StrategyRemux),
+			Mode:             "auto",
+			ProcessingStatus: string(domain.StatusProcessing),
+			SavePath:         "/dl/empty",
+		},
+	}
+	for _, a := range fixtures {
+		if err := repo.SaveAnime(ctx, a); err != nil {
+			t.Fatalf("SaveAnime(%s): %v", a.TorrentHash, err)
+		}
+	}
+
+	for _, rec := range []struct {
+		hash string
+		ep   int
+	}{
+		{"h-prog", 1}, {"h-prog", 2},
+		{"h-clamp", 1}, {"h-clamp", 2},
+	} {
+		if err := repo.UpsertRemuxEpisode(ctx, rec.hash, domain.AnimeCompletedEpisodeRecord{
+			EpisodeNumber:    rec.ep,
+			TargetName:       "ep",
+			TargetFilePath:   "/media/ep.mkv",
+			VideoPath:        "ep.mkv",
+			BuildFingerprint: "fp",
+		}); err != nil {
+			t.Fatalf("UpsertRemuxEpisode(%s, %d): %v", rec.hash, rec.ep, err)
+		}
+	}
+	if _, err := repo.store.ExecContext(ctx, `UPDATE anime SET remux_finalization_json = '{"id":"stage-1"}' WHERE torrent_hash = ?`, "h-staged"); err != nil {
+		t.Fatalf("set remux_finalization_json: %v", err)
+	}
+
+	states, err := repo.ListAnimeStatesByHashes(ctx, []string{"h-prog", "h-clamp", "h-staged", "h-bad", "h-empty"})
+	if err != nil {
+		t.Fatalf("ListAnimeStatesByHashes: %v", err)
+	}
+	for _, tc := range []struct {
+		hash      string
+		completed int
+		total     int
+	}{
+		{"h-prog", 2, 3},
+		{"h-clamp", 1, 1},
+		{"h-staged", 3, 3},
+		{"h-bad", 0, 0},
+		{"h-empty", 0, 0},
+	} {
+		st := states[tc.hash]
+		if st.RemuxCompletedEpisodes != tc.completed || st.RemuxTotalEpisodes != tc.total {
+			t.Fatalf("%s progress = %d/%d, want %d/%d", tc.hash, st.RemuxCompletedEpisodes, st.RemuxTotalEpisodes, tc.completed, tc.total)
+		}
+	}
+}
+
 func TestRepositoryDeletePendingByHash(t *testing.T) {
 	repo := openTestRepository(t)
 	ctx := t.Context()

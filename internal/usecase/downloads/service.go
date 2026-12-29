@@ -44,20 +44,22 @@ type Torrent struct {
 
 // Item представляет элемент списка необработанных загрузок для отображения и действий.
 type Item struct {
-	Hash            string
-	Name            string
-	Category        string
-	ContentType     domain.DownloadCategory
-	Size            int64
-	NumFiles        int
-	AddedOn         int64
-	State           string
-	Progress        float64
-	AnimeStatus     domain.AnimeProcessingStatus
-	ProcessingError string
-	CanAnalyze      bool
-	CanRetry        bool
-	CanDelete       bool
+	Hash                   string
+	Name                   string
+	Category               string
+	ContentType            domain.DownloadCategory
+	Size                   int64
+	NumFiles               int
+	AddedOn                int64
+	State                  string
+	Progress               float64
+	AnimeStatus            domain.AnimeProcessingStatus
+	ProcessingError        string
+	RemuxCompletedEpisodes int
+	RemuxTotalEpisodes     int
+	CanAnalyze             bool
+	CanRetry               bool
+	CanDelete              bool
 	// ExternalArtifactNames содержит имена внешних артефактов незавершённой переупаковки,
 	// которые будут удалены вместе со сбойной аниме-загрузкой (пути других загрузок исключены).
 	ExternalArtifactNames []string
@@ -409,7 +411,7 @@ func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent, fallb
 	for i := range torrents {
 		t := &torrents[i]
 		st, hasState := states[t.Hash]
-		item, keep := s.buildAnimeItem(t, fallbackCategory, st, hasState)
+		item, keep := s.buildAnimeItem(t, fallbackCategory, &st, hasState)
 		if keep {
 			items = append(items, item)
 		}
@@ -418,7 +420,7 @@ func (s *Service) buildAnimeItems(ctx context.Context, torrents []Torrent, fallb
 	return items, nil
 }
 
-func (s *Service) buildAnimeItem(t *Torrent, fallbackCategory string, st domain.AnimeHistoryState, hasState bool) (Item, bool) {
+func (s *Service) buildAnimeItem(t *Torrent, fallbackCategory string, st *domain.AnimeHistoryState, hasState bool) (Item, bool) {
 	item := Item{
 		Hash:        t.Hash,
 		Name:        t.Name,
@@ -446,6 +448,8 @@ func (s *Service) buildAnimeItem(t *Torrent, fallbackCategory string, st domain.
 		case st.ProcessingStatus == domain.StatusProcessing || st.ProcessingStatus == "":
 			// Фоновая финализация активна или только что подготовлена без ошибки — не показываем кнопку Retry поверх работы.
 			item.AnimeStatus = domain.StatusProcessing
+			item.RemuxCompletedEpisodes = st.RemuxCompletedEpisodes
+			item.RemuxTotalEpisodes = st.RemuxTotalEpisodes
 			item.CanRetry = false
 		default:
 			item.AnimeStatus = domain.StatusFailed
@@ -463,6 +467,8 @@ func (s *Service) buildAnimeItem(t *Torrent, fallbackCategory string, st domain.
 		switch st.ProcessingStatus {
 		case domain.StatusProcessing:
 			item.AnimeStatus = domain.StatusProcessing
+			item.RemuxCompletedEpisodes = st.RemuxCompletedEpisodes
+			item.RemuxTotalEpisodes = st.RemuxTotalEpisodes
 			item.CanAnalyze = false
 			item.CanRetry = false
 			item.CanDelete = false

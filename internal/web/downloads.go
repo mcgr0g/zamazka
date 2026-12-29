@@ -52,6 +52,7 @@ type downloadItemView struct {
 	ProgressLabel        string
 	State                string
 	IsProcessing         bool
+	ProcessingBadgeLabel string
 	IsFailed             bool
 	ProcessingError      string
 	IsRedownload         bool
@@ -578,6 +579,14 @@ func (h *appHandler) toDownloadItemView(item *downloads.Item) downloadItemView {
 		AnalyzeURL:      h.prefix + "/analysis?" + q,
 		DeleteURL:       h.prefix + "/downloads/delete?" + q,
 		RetryActionURL:  h.prefix + "/anime/retry",
+	}
+	if v.IsProcessing {
+		if item.RemuxTotalEpisodes > 0 {
+			completed := min(max(item.RemuxCompletedEpisodes, 0), item.RemuxTotalEpisodes)
+			v.ProcessingBadgeLabel = fmt.Sprintf("Переупаковывается: %d из %d", completed, item.RemuxTotalEpisodes)
+		} else {
+			v.ProcessingBadgeLabel = "Переупаковывается…"
+		}
 	}
 	if !v.IsFailed {
 		v.ProcessingError = ""

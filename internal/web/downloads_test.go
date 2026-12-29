@@ -795,3 +795,77 @@ func TestDownloadsListRedownloadsSortFilterAnd409Delete(t *testing.T) {
 		require.Contains(t, recPost.Body.String(), "История")
 	})
 }
+
+func TestDownloadsRemuxProgressAndMetadataLabels(t *testing.T) {
+	items := []downloads.Item{
+		{
+			Hash:                   "ani-prog",
+			Name:                   "Kimetsu no Yaiba",
+			ContentType:            domain.CategoryAnime,
+			Size:                   1024,
+			NumFiles:               0,
+			Progress:               1,
+			State:                  "stalledUP",
+			AnimeStatus:            domain.StatusProcessing,
+			RemuxCompletedEpisodes: 12,
+			RemuxTotalEpisodes:     26,
+		},
+		{
+			Hash:        "ani-no-total",
+			Name:        "Unknown Plan Anime",
+			ContentType: domain.CategoryAnime,
+			Size:        2048,
+			NumFiles:    8,
+			Progress:    1,
+			State:       "stalledUP",
+			AnimeStatus: domain.StatusProcessing,
+		},
+	}
+	dlStub := &stubDownloadsService{
+		listFn: func(_ context.Context, _ domain.DownloadCategory) ([]downloads.Item, error) {
+			return items, nil
+		},
+		candidateFn: func(_ context.Context, _ domain.DownloadCategory, hash string) (downloads.Item, error) {
+			for i := range items {
+				if items[i].Hash == hash {
+					return items[i], nil
+				}
+			}
+			return downloads.Item{}, downloads.ErrDownloadNotFound
+		},
+	}
+	handler, err := NewHandler("/zamazka", Dependencies{Overview: sampleWelcomeInfo(), Downloads: dlStub})
+	require.NoError(t, err)
+
+	rec := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads?type=anime")
+	require.Equal(t, http.StatusOK, rec.Code)
+	doc, err := goquery.NewDocumentFromReader(rec.Body)
+	require.NoError(t, err)
+
+	articles := doc.Find("article.box")
+	require.Equal(t, 2, articles.Length())
+
+	progCard := articles.Eq(0)
+	progText := progCard.Text()
+	require.Contains(t, progText, "Переупаковывается: 12 из 26")
+	require.Contains(t, progText, "Скачано: 100%")
+	require.NotContains(t, progText, "Прогресс:")
+	require.NotContains(t, progText, "Файлов:")
+	require.Zero(t, progCard.Find("a, button, form").Length())
+
+	fallbackCard := articles.Eq(1)
+	fallbackText := fallbackCard.Text()
+	require.Contains(t, fallbackText, "Переупаковывается…")
+	require.Contains(t, fallbackText, "Файлов: 8")
+	require.Contains(t, fallbackText, "Скачано: 100%")
+	require.NotContains(t, fallbackText, "Прогресс:")
+
+	// Verify /downloads/delete hides Файлов: 0 and shows Файлов: 8.
+	delZero := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads/delete?type=anime&hash=ani-prog")
+	require.Equal(t, http.StatusOK, delZero.Code)
+	require.NotContains(t, delZero.Body.String(), "Файлов:")
+
+	delEight := doWelcomeRequest(t, handler, http.MethodGet, "/zamazka/downloads/delete?type=anime&hash=ani-no-total")
+	require.Equal(t, http.StatusOK, delEight.Code)
+	require.Contains(t, delEight.Body.String(), "Файлов: 8")
+}

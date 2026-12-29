@@ -540,6 +540,62 @@ func TestGetDeleteCandidateAndDeleteRejectPreparedFinalization(t *testing.T) {
 	}
 }
 
+func TestListPropagatesAnimeRemuxProgress(t *testing.T) {
+	client := &fakeTorrentClient{
+		torrentsByCategory: map[string][]downloads.Torrent{
+			"ani-raw": {
+				{Hash: "h-active", Name: "Active Remux"},
+				{Hash: "h-staged", Name: "Staged Remux", Tags: []string{"zamazano"}},
+				{Hash: "h-failed", Name: "Failed Remux"},
+			},
+		},
+	}
+	history := &fakeHistoryStore{
+		animeStates: map[string]domain.AnimeHistoryState{
+			"h-active": {
+				TorrentHash:            "h-active",
+				ProcessingStatus:       domain.StatusProcessing,
+				RemuxCompletedEpisodes: 12,
+				RemuxTotalEpisodes:     26,
+			},
+			"h-staged": {
+				TorrentHash:             "h-staged",
+				ProcessingStatus:        domain.StatusProcessing,
+				HasPreparedFinalization: true,
+				RemuxCompletedEpisodes:  26,
+				RemuxTotalEpisodes:      26,
+			},
+			"h-failed": {
+				TorrentHash:            "h-failed",
+				ProcessingStatus:       domain.StatusFailed,
+				ProcessingError:        "disk full",
+				RemuxCompletedEpisodes: 5,
+				RemuxTotalEpisodes:     12,
+			},
+		},
+	}
+
+	svc := downloads.NewService(client, history, defaultOptions())
+	items, err := svc.List(t.Context(), domain.CategoryAnime)
+	if err != nil {
+		t.Fatalf("List anime: %v", err)
+	}
+	byHash := make(map[string]downloads.Item, len(items))
+	for i := range items {
+		byHash[items[i].Hash] = items[i]
+	}
+
+	if got := byHash["h-active"]; got.RemuxCompletedEpisodes != 12 || got.RemuxTotalEpisodes != 26 {
+		t.Fatalf("h-active progress = %d/%d, want 12/26", got.RemuxCompletedEpisodes, got.RemuxTotalEpisodes)
+	}
+	if got := byHash["h-staged"]; got.RemuxCompletedEpisodes != 26 || got.RemuxTotalEpisodes != 26 {
+		t.Fatalf("h-staged progress = %d/%d, want 26/26", got.RemuxCompletedEpisodes, got.RemuxTotalEpisodes)
+	}
+	if got := byHash["h-failed"]; got.RemuxCompletedEpisodes != 0 || got.RemuxTotalEpisodes != 0 {
+		t.Fatalf("h-failed progress = %d/%d, want 0/0", got.RemuxCompletedEpisodes, got.RemuxTotalEpisodes)
+	}
+}
+
 type fakeMutationGuard struct {
 	events   []string
 	lockErr  error

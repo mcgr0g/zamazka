@@ -33,7 +33,7 @@
       <section class="box mb-4">
         <p class="is-size-7 has-text-grey mb-1">{{.ContentTypeLabel}}</p>
         <h2 class="title is-5 break-name">{{.ItemName}}</h2>
-        <p class="is-size-7 has-text-grey">Размер: {{.SizeLabel}} · Файлов: {{.NumFiles}}</p>
+        <p class="is-size-7 has-text-grey">Размер: {{.SizeLabel}}{{if gt .NumFiles 0}} · Файлов: {{.NumFiles}}{{end}}</p>
       </section>
       {{- end}}
 
