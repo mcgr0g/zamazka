@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -130,7 +131,7 @@ func TestQBRedownloadAdapterMapsErrors(t *testing.T) {
 
 	t.Run("GetFiles maps 404 to ErrRedownloadNotFound", func(t *testing.T) {
 		adapter := newQBRedownloadAdapter(&fakeQBAnalysisClient{
-			filesErr: errors.New("API error 404: Not Found"),
+			filesErr: &qbtypes.APIStatusError{Operation: "get files", StatusCode: http.StatusNotFound, Body: "Not Found"},
 		})
 		_, err := adapter.GetFiles(t.Context(), "missing")
 		require.ErrorIs(t, err, domain.ErrRedownloadNotFound)

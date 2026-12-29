@@ -19,9 +19,10 @@ type fakeQBPostActionsClient struct {
 	filesErr  error
 	renameErr error
 
-	listCategories []string
-	filesHashes    []string
-	renameCalls    []renameCall
+	listCategories  []string
+	requestedHashes [][]string
+	filesHashes     []string
+	renameCalls     []renameCall
 }
 
 type renameCall struct {
@@ -32,6 +33,14 @@ type renameCall struct {
 
 func (f *fakeQBPostActionsClient) GetDownloads(_ context.Context, category string) ([]qbtypes.Download, error) {
 	f.listCategories = append(f.listCategories, category)
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.downloads, nil
+}
+
+func (f *fakeQBPostActionsClient) GetDownloadsByHashes(_ context.Context, hashes []string) ([]qbtypes.Download, error) {
+	f.requestedHashes = append(f.requestedHashes, append([]string(nil), hashes...))
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -86,7 +95,7 @@ func TestQBPostActionsAdapterInspectWithFilesSuccess(t *testing.T) {
 		{Path: "Season 01/Ep01.mkv", Size: 1024},
 		{Path: "Season 01/Ep02.mkv", Size: 2048},
 	}, view.Files)
-	require.Equal(t, []string{""}, client.listCategories)
+	require.Equal(t, [][]string{{"abc"}}, client.requestedHashes)
 	require.Equal(t, []string{"abc"}, client.filesHashes)
 }
 

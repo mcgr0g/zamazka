@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strings"
 
 	"zamazka/internal/domain"
@@ -34,7 +35,7 @@ func (a *qbApplyAdapter) GetDownload(ctx context.Context, hash string) (applypro
 		return applyprocessing.TorrentDownload{}, domain.ErrApplyDownloadNotFound
 	}
 
-	items, err := a.client.GetDownloads(ctx, "")
+	items, err := a.client.GetDownloadsByHashes(ctx, []string{targetHash})
 	if err != nil {
 		return applyprocessing.TorrentDownload{}, mapQBApplyReadError(err)
 	}
@@ -195,6 +196,6 @@ func mapQBApplyError(err, timeoutSentinel error) error {
 }
 
 func isQBNotFoundError(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, "API error 404") || strings.Contains(msg, "status 404")
+	var apiErr *qbtypes.APIStatusError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }

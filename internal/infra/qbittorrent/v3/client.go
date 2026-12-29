@@ -11,6 +11,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,13 +21,66 @@ import (
 
 var _ qbtypes.Client = (*client)(nil)
 
-const defaultClientTimeout = 10 * time.Second
+const (
+	defaultClientTimeout = 10 * time.Second
+	maxErrorBodyBytes    = 4096
+	maxBodyPreview       = 200
+)
+
+type sessionJar struct {
+	mu  sync.RWMutex
+	jar http.CookieJar
+	gen uint64
+}
+
+func (s *sessionJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	s.mu.RLock()
+	j := s.jar
+	s.mu.RUnlock()
+	if j != nil {
+		j.SetCookies(u, cookies)
+	}
+}
+
+func (s *sessionJar) Cookies(u *url.URL) []*http.Cookie {
+	s.mu.RLock()
+	j := s.jar
+	s.mu.RUnlock()
+	if j == nil {
+		return nil
+	}
+	return j.Cookies(u)
+}
+
+func (s *sessionJar) Clear() {
+	s.mu.Lock()
+	s.jar = nil
+	s.mu.Unlock()
+}
+
+func (s *sessionJar) Replace(jar http.CookieJar) uint64 {
+	s.mu.Lock()
+	s.jar = jar
+	s.gen++
+	gen := s.gen
+	s.mu.Unlock()
+	return gen
+}
+
+func (s *sessionJar) Generation() uint64 {
+	s.mu.RLock()
+	gen := s.gen
+	s.mu.RUnlock()
+	return gen
+}
 
 type client struct {
 	config     *config.QBittorrentConfig
 	origin     string
 	referer    string
 	httpClient *http.Client
+	session    *sessionJar
+	loginMu    sync.Mutex
 	logger     *slog.Logger
 }
 
@@ -72,9 +126,11 @@ func New(cfg *config.QBittorrentConfig, logger *slog.Logger) (qbtypes.Client, er
 		timeout = defaultClientTimeout
 	}
 
+	session := &sessionJar{}
 	httpClient := &http.Client{
 		Timeout:   timeout,
 		Transport: transport,
+		Jar:       session,
 	}
 
 	return &client{
@@ -83,7 +139,43 @@ func New(cfg *config.QBittorrentConfig, logger *slog.Logger) (qbtypes.Client, er
 		referer:    referer,
 		logger:     logger.With("api_version", "v3"),
 		httpClient: httpClient,
+		session:    session,
 	}, nil
+}
+
+func (c *client) doAuthorizedRequest(ctx context.Context, method, path, formBody string, params url.Values) (*http.Response, error) {
+	for attempt := range 2 {
+		gen := c.session.Generation()
+		var body io.Reader
+		if formBody != "" {
+			body = strings.NewReader(formBody)
+		}
+		resp, err := c.doRequest(ctx, method, path, body, params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusForbidden {
+			return resp, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
+		_ = resp.Body.Close()
+		if attempt == 1 {
+			return nil, &qbtypes.AuthError{Message: errSessionExpired}
+		}
+		if loginErr := c.reloginIfStale(ctx, gen); loginErr != nil {
+			return nil, loginErr
+		}
+	}
+	return nil, &qbtypes.AuthError{Message: errSessionExpired}
+}
+
+func newAPIStatusError(op string, resp *http.Response) *qbtypes.APIStatusError {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+	return &qbtypes.APIStatusError{
+		Operation:  op,
+		StatusCode: resp.StatusCode,
+		Body:       string(body),
+	}
 }
 
 // обертка для добавления common параметров к переданному http запросу:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"zamazka/internal/domain"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
@@ -21,16 +22,20 @@ func newQBPostActionsAdapter(client qbtypes.Client) *qbPostActionsAdapter {
 }
 
 func (a *qbPostActionsAdapter) InspectWithFiles(ctx context.Context, hash string) (domain.PostActionTorrentView, error) {
-	downloads, err := a.client.GetDownloads(ctx, "")
+	targetHash := strings.TrimSpace(hash)
+	if targetHash == "" {
+		return domain.PostActionTorrentView{Hash: hash, Present: false}, nil
+	}
+	downloads, err := a.client.GetDownloadsByHashes(ctx, []string{targetHash})
 	if err != nil {
 		return domain.PostActionTorrentView{}, mapQBPostActionReadError(err)
 	}
 	for i := range downloads {
 		d := &downloads[i]
-		if d.Hash != hash {
+		if d.Hash != targetHash {
 			continue
 		}
-		rawFiles, err := a.client.GetFiles(ctx, hash)
+		rawFiles, err := a.client.GetFiles(ctx, targetHash)
 		if err != nil {
 			return domain.PostActionTorrentView{}, mapQBPostActionReadError(err)
 		}

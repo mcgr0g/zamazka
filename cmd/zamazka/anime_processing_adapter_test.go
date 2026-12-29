@@ -29,6 +29,7 @@ type fakeQBAnimeProcessingClient struct {
 	createTagsErr   error
 	addTagsErr      error
 	lastListCat     string
+	lastHashes      []string
 	getCategoriesN  int
 	renameCalls     []string
 	setCatCalls     []string
@@ -40,6 +41,15 @@ type fakeQBAnimeProcessingClient struct {
 func (f *fakeQBAnimeProcessingClient) GetDownloads(_ context.Context, category string) ([]qbtypes.Download, error) {
 	f.lastListCat = category
 	f.callOrder = append(f.callOrder, "GetDownloads:"+category)
+	if f.downloadsErr != nil {
+		return nil, f.downloadsErr
+	}
+	return f.downloads, nil
+}
+
+func (f *fakeQBAnimeProcessingClient) GetDownloadsByHashes(_ context.Context, hashes []string) ([]qbtypes.Download, error) {
+	f.lastHashes = append([]string(nil), hashes...)
+	f.callOrder = append(f.callOrder, "GetDownloadsByHashes:"+filepath.Join(hashes...))
 	if f.downloadsErr != nil {
 		return nil, f.downloadsErr
 	}
@@ -131,7 +141,7 @@ func TestQBAnimeProcessingAdapter_GetDownload(t *testing.T) {
 
 		dl, err := adapter.GetDownload(ctx, " h1 ")
 		require.NoError(t, err)
-		require.Empty(t, client.lastListCat)
+		require.Equal(t, []string{"h1"}, client.lastHashes)
 		require.Equal(t, animeprocessing.TorrentDownload{
 			Hash:        "h1",
 			Name:        "Frieren",

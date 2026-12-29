@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"zamazka/internal/domain"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
@@ -21,13 +22,17 @@ func newQBHistoryAdapter(client qbtypes.Client) *qbHistoryAdapter {
 }
 
 func (a *qbHistoryAdapter) Inspect(ctx context.Context, hash string) (domain.HistoryTorrentView, error) {
-	downloads, err := a.client.GetDownloads(ctx, "")
+	targetHash := strings.TrimSpace(hash)
+	if targetHash == "" {
+		return domain.HistoryTorrentView{Hash: hash, Present: false}, nil
+	}
+	downloads, err := a.client.GetDownloadsByHashes(ctx, []string{targetHash})
 	if err != nil {
 		return domain.HistoryTorrentView{}, mapQBHistoryReadError(err)
 	}
 	for i := range downloads {
 		d := &downloads[i]
-		if d.Hash != hash {
+		if d.Hash != targetHash {
 			continue
 		}
 		return domain.HistoryTorrentView{

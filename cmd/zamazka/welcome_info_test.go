@@ -28,6 +28,9 @@ func (stubStartupClient) GetProperties(context.Context, string) (*qbtypes.Proper
 func (stubStartupClient) GetDownloads(context.Context, string) ([]qbtypes.Download, error) {
 	return nil, nil
 }
+func (stubStartupClient) GetDownloadsByHashes(context.Context, []string) ([]qbtypes.Download, error) {
+	return nil, nil
+}
 func (stubStartupClient) GetFiles(context.Context, string) ([]qbtypes.File, error) {
 	return nil, nil
 }

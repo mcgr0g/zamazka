@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 
@@ -14,7 +13,7 @@ import (
 func (c *client) GetFiles(ctx context.Context, hash string) ([]qbtypes.File, error) {
 	c.logger.Debug("fetching files from download task", "hash", hash)
 	params := url.Values{"hash": []string{hash}}
-	resp, err := c.doRequest(ctx, "GET", "/api/v2/torrents/files", nil, params)
+	resp, err := c.doAuthorizedRequest(ctx, http.MethodGet, "/api/v2/torrents/files", "", params)
 	if err != nil {
 		return nil, err
 	}
@@ -26,13 +25,8 @@ func (c *client) GetFiles(ctx context.Context, hash string) ([]qbtypes.File, err
 		}
 	}()
 
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, &qbtypes.AuthError{Message: errSessionExpired}
-	}
-
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
+		return nil, newAPIStatusError("get files", resp)
 	}
 
 	var files []qbtypes.File

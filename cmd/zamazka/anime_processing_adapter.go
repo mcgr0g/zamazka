@@ -33,7 +33,7 @@ func (a *qbAnimeProcessingAdapter) GetDownload(ctx context.Context, hash string)
 		return animeprocessing.TorrentDownload{}, domain.ErrAnimeProcDownloadNotFound
 	}
 
-	items, err := a.client.GetDownloads(ctx, "")
+	items, err := a.client.GetDownloadsByHashes(ctx, []string{targetHash})
 	if err != nil {
 		return animeprocessing.TorrentDownload{}, mapQBAnimeProcessingError(err)
 	}

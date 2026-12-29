@@ -51,3 +51,18 @@ func (e *ConnectionError) Error() string {
 func (e *ConnectionError) Unwrap() error {
 	return e.Cause
 }
+
+// APIStatusError describes a non-2xx HTTP response returned by qBittorrent WebUI API.
+// Error omits Body so raw upstream payloads are never leaked into logs or UI messages.
+type APIStatusError struct {
+	Operation  string
+	StatusCode int
+	Body       string
+}
+
+func (e *APIStatusError) Error() string {
+	if e.Operation != "" {
+		return fmt.Sprintf("qbittorrent: %s failed with status %d", e.Operation, e.StatusCode)
+	}
+	return fmt.Sprintf("qbittorrent: API error %d", e.StatusCode)
+}

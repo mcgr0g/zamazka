@@ -8,6 +8,7 @@ import (
 type Client interface {
 	Login(ctx context.Context) error
 	GetDownloads(ctx context.Context, category string) ([]Download, error)
+	GetDownloadsByHashes(ctx context.Context, hashes []string) ([]Download, error)
 	GetFiles(ctx context.Context, hash string) ([]File, error)
 	GetProperties(ctx context.Context, hash string) (*Properties, error)
 	GetCategories(ctx context.Context) (map[string]Category, error)

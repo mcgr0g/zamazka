@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -18,12 +19,14 @@ type fakeQBAnalysisClient struct {
 	qbtypes.Client
 	downloads     []qbtypes.Download
 	downloadsFn   func(ctx context.Context, category string) ([]qbtypes.Download, error)
+	byHashesFn    func(ctx context.Context, hashes []string) ([]qbtypes.Download, error)
 	files         []qbtypes.File
 	filesFn       func(ctx context.Context, hash string) ([]qbtypes.File, error)
 	filesErr      error
 	categories    map[string]qbtypes.Category
 	categoriesErr error
 	lastCategory  string
+	lastHashes    []string
 	lastFilesHash string
 	mutations     []string
 }
@@ -66,6 +69,17 @@ func (f *fakeQBAnalysisClient) GetDownloads(ctx context.Context, category string
 	f.lastCategory = category
 	if f.downloadsFn != nil {
 		return f.downloadsFn(ctx, category)
+	}
+	return f.downloads, nil
+}
+
+func (f *fakeQBAnalysisClient) GetDownloadsByHashes(ctx context.Context, hashes []string) ([]qbtypes.Download, error) {
+	f.lastHashes = append([]string(nil), hashes...)
+	if f.byHashesFn != nil {
+		return f.byHashesFn(ctx, hashes)
+	}
+	if f.downloadsFn != nil {
+		return f.downloadsFn(ctx, "")
 	}
 	return f.downloads, nil
 }
@@ -168,7 +182,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 
 		movieAdapter := newQBMovieAnalysisAdapter(&fakeQBAnalysisClient{
 			downloads: []qbtypes.Download{{Hash: "other", Name: "Other", Category: "radarr"}},
-			filesErr:  errors.New("API error 404: Not Found"),
+			filesErr:  &qbtypes.APIStatusError{Operation: "get files", StatusCode: http.StatusNotFound, Body: "Not Found"},
 		}, "radarr", "", nil)
 		_, err := movieAdapter.GetDownload(ctx, "missing")
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
@@ -194,7 +208,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 
 		seriesAdapter := newQBSeriesAnalysisAdapter(&fakeQBAnalysisClient{
 			downloads: []qbtypes.Download{{Hash: "other", Name: "Other", Category: "sonarr"}},
-			filesErr:  errors.New("API error 404: Not Found"),
+			filesErr:  &qbtypes.APIStatusError{Operation: "get files", StatusCode: http.StatusNotFound, Body: "Not Found"},
 		}, "sonarr", "", nil)
 		_, err = seriesAdapter.GetDownload(ctx, "missing")
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
@@ -203,7 +217,7 @@ func TestQBAnalysisAdapter_NilClientAndErrors(t *testing.T) {
 
 		animeClient := &fakeQBAnalysisClient{
 			downloads: []qbtypes.Download{{Hash: "other", Name: "Other", Category: "ani-raw"}},
-			filesErr:  errors.New("API error 404: Not Found"),
+			filesErr:  &qbtypes.APIStatusError{Operation: "get files", StatusCode: http.StatusNotFound, Body: "Not Found"},
 		}
 		animeAdapter := newQBAnimeAnalysisAdapter(animeClient, "ani-raw", "", nil)
 		_, err = animeAdapter.GetDownload(ctx, "missing")
@@ -230,7 +244,7 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 
 		dl, err := adapter.GetDownload(ctx, " h1 ")
 		require.NoError(t, err)
-		require.Equal(t, "radarr", client.lastCategory)
+		require.Equal(t, []string{"h1"}, client.lastHashes)
 		require.Equal(t, movieanalysis.TorrentDownload{
 			Hash:     "h1",
 			Name:     "Dune (2021)",
@@ -265,7 +279,7 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 
 		dl, err := adapter.GetDownload(ctx, " s1 ")
 		require.NoError(t, err)
-		require.Equal(t, "sonarr", client.lastCategory)
+		require.Equal(t, []string{"s1"}, client.lastHashes)
 		require.Equal(t, seriesanalysis.TorrentDownload{
 			Hash:     "s1",
 			Name:     "Frieren S01",
@@ -308,7 +322,7 @@ func TestQBAnalysisAdapter_FindsDownloadAndFiles(t *testing.T) {
 
 		dl, err := adapter.GetDownload(ctx, " a1 ")
 		require.NoError(t, err)
-		require.Equal(t, "ani-raw", client.lastCategory)
+		require.Equal(t, []string{"a1"}, client.lastHashes)
 		require.Equal(t, animeanalysis.TorrentDownload{
 			Hash:     "a1",
 			Name:     "Dungeon Meshi",
@@ -375,15 +389,12 @@ func TestQBAnalysisAdapter_TargetCategoryFallback(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
-	makeClient := func() (*fakeQBAnalysisClient, *[]string) {
-		var queried []string
+	makeClient := func() (*fakeQBAnalysisClient, *[][]string) {
+		var queried [][]string
 		client := &fakeQBAnalysisClient{
-			downloadsFn: func(_ context.Context, cat string) ([]qbtypes.Download, error) {
-				queried = append(queried, cat)
-				if cat == "series" {
-					return []qbtypes.Download{{Hash: "h-target", Name: "Severance", Category: "series"}}, nil
-				}
-				return nil, nil
+			byHashesFn: func(_ context.Context, hashes []string) ([]qbtypes.Download, error) {
+				queried = append(queried, append([]string(nil), hashes...))
+				return []qbtypes.Download{{Hash: "h-target", Name: "Severance", Category: "series"}}, nil
 			},
 		}
 		return client, &queried
@@ -395,15 +406,15 @@ func TestQBAnalysisAdapter_TargetCategoryFallback(t *testing.T) {
 		dl, err := adapter.GetDownload(ctx, "h-target")
 		require.NoError(t, err)
 		require.Equal(t, "series", dl.Category)
-		require.Equal(t, []string{"sonarr", "series"}, *queried)
+		require.Equal(t, [][]string{{"h-target"}}, *queried)
 	})
 
-	t.Run("rejects completed torrent in target category without querying target", func(t *testing.T) {
+	t.Run("rejects completed torrent in target category", func(t *testing.T) {
 		client, queried := makeClient()
 		adapter := newQBSeriesAnalysisAdapter(client, "sonarr", "series", stubCompletedHashChecker{done: true})
 		_, err := adapter.GetDownload(ctx, "h-target")
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
-		require.Equal(t, []string{"sonarr"}, *queried)
+		require.Equal(t, [][]string{{"h-target"}}, *queried)
 	})
 
 	t.Run("refuses target category fallback when checker is nil", func(t *testing.T) {
@@ -411,7 +422,18 @@ func TestQBAnalysisAdapter_TargetCategoryFallback(t *testing.T) {
 		adapter := newQBSeriesAnalysisAdapter(client, "sonarr", "series", nil)
 		_, err := adapter.GetDownload(ctx, "h-target")
 		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
-		require.Equal(t, []string{"sonarr"}, *queried)
+		require.Equal(t, [][]string{{"h-target"}}, *queried)
+	})
+
+	t.Run("rejects torrent from unrelated category without calling checker", func(t *testing.T) {
+		client := &fakeQBAnalysisClient{
+			byHashesFn: func(_ context.Context, _ []string) ([]qbtypes.Download, error) {
+				return []qbtypes.Download{{Hash: "h-other", Name: "Other", Category: "radarr"}}, nil
+			},
+		}
+		adapter := newQBSeriesAnalysisAdapter(client, "sonarr", "series", stubCompletedHashChecker{err: errors.New("must not be called")})
+		_, err := adapter.GetDownload(ctx, "h-other")
+		require.ErrorIs(t, err, domain.ErrAnalysisDownloadNotFound)
 	})
 
 	t.Run("propagates checker error", func(t *testing.T) {
@@ -420,6 +442,6 @@ func TestQBAnalysisAdapter_TargetCategoryFallback(t *testing.T) {
 		adapter := newQBSeriesAnalysisAdapter(client, "sonarr", "series", stubCompletedHashChecker{err: wantErr})
 		_, err := adapter.GetDownload(ctx, "h-target")
 		require.ErrorIs(t, err, wantErr)
-		require.Equal(t, []string{"sonarr"}, *queried)
+		require.Equal(t, [][]string{{"h-target"}}, *queried)
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -69,7 +70,7 @@ func TestQBExternalLookupAdapter(t *testing.T) {
 
 		input, err := adapter.GetLookupInput(ctx, " done-1 ")
 		require.NoError(t, err)
-		require.Empty(t, client.lastCategory)
+		require.Equal(t, []string{"done-1"}, client.lastHashes)
 		require.Equal(t, "done-1", client.lastFilesHash)
 		require.Equal(t, domain.ExternalLookupTorrentInput{
 			Name: "Frieren (2023)",
@@ -96,7 +97,7 @@ func TestQBExternalLookupAdapter(t *testing.T) {
 
 		input, err := adapter.GetLookupInput(ctx, "wip-1")
 		require.NoError(t, err)
-		require.Empty(t, client.lastCategory)
+		require.Equal(t, []string{"wip-1"}, client.lastHashes)
 		require.Equal(t, "wip-1", client.lastFilesHash)
 		require.Equal(t, domain.ExternalLookupTorrentInput{
 			Name:      "Dune.Part.Two.2024",
@@ -127,7 +128,7 @@ func TestQBExternalLookupAdapter(t *testing.T) {
 	t.Run("404 from GetFiles maps to ErrAnalysisDownloadNotFound without raw body", func(t *testing.T) {
 		t.Parallel()
 
-		rawErr := errors.New("API error 404: secret missing payload")
+		rawErr := &qbtypes.APIStatusError{Operation: "get files", StatusCode: http.StatusNotFound, Body: "secret missing payload"}
 		client := &fakeQBAnalysisClient{
 			downloads: []qbtypes.Download{{Hash: "h1", Name: "Gone", Category: "series-pending"}},
 			filesErr:  rawErr,

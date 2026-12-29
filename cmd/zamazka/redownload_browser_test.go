@@ -99,12 +99,30 @@ func (s *rdE2EQBStub) GetDownloads(_ context.Context, category string) ([]qbtype
 	return out, nil
 }
 
+func (s *rdE2EQBStub) GetDownloadsByHashes(_ context.Context, hashes []string) ([]qbtypes.Download, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wanted := make(map[string]struct{}, len(hashes))
+	for _, h := range hashes {
+		if trimmed := strings.TrimSpace(h); trimmed != "" {
+			wanted[trimmed] = struct{}{}
+		}
+	}
+	out := make([]qbtypes.Download, 0, len(wanted))
+	for i := range s.downloads {
+		if _, ok := wanted[s.downloads[i].Hash]; ok {
+			out = append(out, s.downloads[i])
+		}
+	}
+	return out, nil
+}
+
 func (s *rdE2EQBStub) GetFiles(_ context.Context, hash string) ([]qbtypes.File, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	files, ok := s.filesByHash[strings.TrimSpace(hash)]
 	if !ok {
-		return nil, errors.New("status 404: not found")
+		return nil, &qbtypes.APIStatusError{Operation: "get files", StatusCode: http.StatusNotFound, Body: "not found"}
 	}
 	return append([]qbtypes.File(nil), files...), nil
 }

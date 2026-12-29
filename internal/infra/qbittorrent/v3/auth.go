@@ -15,8 +15,23 @@ import (
 const maxLoginDrainBytes = 4096
 
 func (c *client) Login(ctx context.Context) error {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+	return c.loginLocked(ctx)
+}
+
+func (c *client) reloginIfStale(ctx context.Context, failedGen uint64) error {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+	if c.session.Generation() != failedGen {
+		return nil
+	}
+	return c.loginLocked(ctx)
+}
+
+func (c *client) loginLocked(ctx context.Context) error {
 	// A new attempt must neither send nor retain the previous session.
-	c.httpClient.Jar = nil
+	c.session.Clear()
 	formData := url.Values{
 		"username": []string{c.config.Username},
 		"password": []string{c.config.Password},
@@ -54,7 +69,7 @@ func (c *client) Login(ctx context.Context) error {
 	}
 	for _, cookie := range session.Cookies(downloadsURL) {
 		if cookie.Value != "" {
-			c.httpClient.Jar = session
+			c.session.Replace(session)
 			c.logger.Debug("qBittorrent login succeeded", "status_code", resp.StatusCode, "response_cookies", len(respCookies))
 			return nil
 		}

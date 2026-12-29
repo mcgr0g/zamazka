@@ -658,7 +658,12 @@ func TestRunServesSeriesAnalysisFromConfigAndQBittorrent(t *testing.T) {
 			_, _ = io.WriteString(w, "Ok.")
 		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath:
 			cat := r.URL.Query().Get("category")
+			hashes := r.URL.Query().Get("hashes")
 			w.Header().Set("Content-Type", "application/json")
+			if hashes == applyBrowserSeriesHash {
+				_, _ = io.WriteString(w, `[{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","size":2048,"progress":1,"state":"uploading"}]`)
+				return
+			}
 			if cat == "" {
 				_, _ = io.WriteString(w, `[]`)
 				return
@@ -827,6 +832,33 @@ func TestEmbeddedConfigAnimeParserRecognizesRealWorldReleases(t *testing.T) {
 	})
 }
 
+func writeAnimeAnalysisTestInfo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if hashes := r.URL.Query().Get("hashes"); hashes != "" {
+		switch hashes {
+		case "animehash1":
+			_, _ = io.WriteString(w, `[{"hash":"animehash1","name":"One Punch Man TV-2","category":"ani-raw","save_path":"/downloads/ani-raw","size":4096,"progress":1,"state":"uploading"}]`)
+		case applyBrowserMovieHash:
+			_, _ = io.WriteString(w, `[{"hash":"moviehash1","name":"Dune (2021).mkv","category":"radarr","size":2048,"progress":1,"state":"uploading"}]`)
+		case applyBrowserSeriesHash:
+			_, _ = io.WriteString(w, `[{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","size":2048,"progress":1,"state":"uploading"}]`)
+		default:
+			_, _ = io.WriteString(w, `[]`)
+		}
+		return
+	}
+	switch r.URL.Query().Get("category") {
+	case "", testAnimePendingCategory:
+		_, _ = io.WriteString(w, `[{"hash":"animehash1","name":"One Punch Man TV-2","category":"ani-raw","save_path":"/downloads/ani-raw","size":4096,"progress":1,"state":"uploading"}]`)
+	case "radarr":
+		_, _ = io.WriteString(w, `[{"hash":"moviehash1","name":"Dune (2021).mkv","category":"radarr","size":2048,"progress":1,"state":"uploading"}]`)
+	case "sonarr":
+		_, _ = io.WriteString(w, `[{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","size":2048,"progress":1,"state":"uploading"}]`)
+	default:
+		_, _ = io.WriteString(w, `[]`)
+	}
+}
+
 func TestRunServesAnimeAnalysisFromConfigAndQBittorrent(t *testing.T) {
 	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -834,18 +866,7 @@ func TestRunServesAnimeAnalysisFromConfigAndQBittorrent(t *testing.T) {
 			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok", Path: "/"})
 			_, _ = io.WriteString(w, "Ok.")
 		case r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath:
-			cat := r.URL.Query().Get("category")
-			w.Header().Set("Content-Type", "application/json")
-			switch cat {
-			case "", testAnimePendingCategory:
-				_, _ = io.WriteString(w, `[{"hash":"animehash1","name":"One Punch Man TV-2","category":"ani-raw","save_path":"/downloads/ani-raw","size":4096,"progress":1,"state":"uploading"}]`)
-			case "radarr":
-				_, _ = io.WriteString(w, `[{"hash":"moviehash1","name":"Dune (2021).mkv","category":"radarr","size":2048,"progress":1,"state":"uploading"}]`)
-			case "sonarr":
-				_, _ = io.WriteString(w, `[{"hash":"serieshash1","name":"Stranger Things S05","category":"sonarr","size":2048,"progress":1,"state":"uploading"}]`)
-			default:
-				_, _ = io.WriteString(w, `[]`)
-			}
+			writeAnimeAnalysisTestInfo(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == testTorrentsFilesPath:
 			hash := r.URL.Query().Get("hash")
 			w.Header().Set("Content-Type", "application/json")
@@ -1087,6 +1108,21 @@ func (rec *animeProcessingQBRecorder) handlePost(t *testing.T, w http.ResponseWr
 
 func writeAnimeProcessingTestInfo(w http.ResponseWriter, r *http.Request, sourceRoot string) {
 	w.Header().Set("Content-Type", "application/json")
+	if hashes := r.URL.Query().Get("hashes"); hashes != "" {
+		wanted := make(map[string]struct{})
+		for _, h := range strings.Split(hashes, "|") {
+			wanted[strings.TrimSpace(h)] = struct{}{}
+		}
+		var parts []string
+		if _, ok := wanted["animehash1"]; ok {
+			parts = append(parts, fmt.Sprintf(`{"hash":"animehash1","name":"One Punch Man TV-2","category":"ani-raw","save_path":%q,"size":4096,"progress":1,"state":"uploading","auto_tmm":false}`, sourceRoot))
+		}
+		if _, ok := wanted["stalehash"]; ok {
+			parts = append(parts, fmt.Sprintf(`{"hash":"stalehash","name":"Stale Anime TV-1","category":"ani-raw","save_path":%q,"size":2048,"progress":1,"state":"uploading","auto_tmm":false}`, sourceRoot))
+		}
+		_, _ = io.WriteString(w, "["+strings.Join(parts, ",")+"]")
+		return
+	}
 	cat := r.URL.Query().Get("category")
 	if cat != "" && cat != testAnimePendingCategory {
 		_, _ = io.WriteString(w, `[]`)

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
@@ -19,10 +19,25 @@ func (c *client) GetDownloads(ctx context.Context, category string) ([]qbtypes.D
 	if category != "" {
 		params.Add("category", category)
 	}
+	return c.fetchDownloads(ctx, params)
+}
 
+func (c *client) GetDownloadsByHashes(ctx context.Context, hashes []string) ([]qbtypes.Download, error) {
+	cleaned := cleanUniqueValues(hashes)
+	if len(cleaned) == 0 {
+		return []qbtypes.Download{}, nil
+	}
+	c.logger.Debug("fetching downloads by hashes", "count", len(cleaned))
+	params := url.Values{
+		"hashes": []string{strings.Join(cleaned, "|")},
+	}
+	return c.fetchDownloads(ctx, params)
+}
+
+func (c *client) fetchDownloads(ctx context.Context, params url.Values) ([]qbtypes.Download, error) {
 	attempts := max(1, c.config.MaxRetries)
 	for attempt := range attempts {
-		downloads, err := c.getDownloadsAttempt(ctx, params)
+		downloads, err := c.fetchDownloadsAttempt(ctx, params)
 		if err == nil {
 			return downloads, nil
 		}
@@ -52,8 +67,8 @@ func (c *client) GetDownloads(ctx context.Context, category string) ([]qbtypes.D
 	return nil, fmt.Errorf("failed to get downloads after %d attempts", attempts)
 }
 
-func (c *client) getDownloadsAttempt(ctx context.Context, params url.Values) ([]qbtypes.Download, error) {
-	resp, err := c.doRequest(ctx, "GET", "/api/v2/torrents/info", nil, params)
+func (c *client) fetchDownloadsAttempt(ctx context.Context, params url.Values) ([]qbtypes.Download, error) {
+	resp, err := c.doAuthorizedRequest(ctx, http.MethodGet, "/api/v2/torrents/info", "", params)
 	if err != nil {
 		return nil, err
 	}
@@ -64,21 +79,15 @@ func (c *client) getDownloadsAttempt(ctx context.Context, params url.Values) ([]
 		}
 	}()
 
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, &qbtypes.AuthError{Message: errSessionExpired}
-	}
-
 	if resp.StatusCode != http.StatusOK {
-		const maxErrorBodyBytes = 4096
-		const maxBodyPreview = 200
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+		apiErr := newAPIStatusError("get downloads", resp)
 		c.logger.Debug(
 			"qBittorrent API error response",
-			"status_code", resp.StatusCode,
-			"body_preview", string(body[:min(len(body), maxBodyPreview)]),
+			"status_code", apiErr.StatusCode,
+			"body_preview", apiErr.Body[:min(len(apiErr.Body), maxBodyPreview)],
 			"url", "/api/v2/torrents/info",
 		)
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
+		return nil, apiErr
 	}
 
 	var downloads []qbtypes.Download
@@ -92,7 +101,7 @@ func (c *client) getDownloadsAttempt(ctx context.Context, params url.Values) ([]
 func (c *client) GetProperties(ctx context.Context, hash string) (*qbtypes.Properties, error) {
 	c.logger.Debug("fetching download properties", "hash", hash)
 	params := url.Values{"hash": []string{hash}}
-	resp, err := c.doRequest(ctx, "GET", "/api/v2/torrents/properties", nil, params)
+	resp, err := c.doAuthorizedRequest(ctx, http.MethodGet, "/api/v2/torrents/properties", "", params)
 	if err != nil {
 		return nil, err
 	}
@@ -103,14 +112,8 @@ func (c *client) GetProperties(ctx context.Context, hash string) (*qbtypes.Prope
 		}
 	}()
 
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, &qbtypes.AuthError{Message: errSessionExpired}
-	}
-
 	if resp.StatusCode != http.StatusOK {
-		const maxErrorBodyBytes = 4096
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
+		return nil, newAPIStatusError("get properties", resp)
 	}
 
 	var props qbtypes.Properties
@@ -119,6 +122,23 @@ func (c *client) GetProperties(ctx context.Context, hash string) (*qbtypes.Prope
 	}
 
 	return &props, nil
+}
+
+func cleanUniqueValues(values []string) []string {
+	cleaned := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		cleaned = append(cleaned, trimmed)
+	}
+	return cleaned
 }
 
 func (c *client) Delete(ctx context.Context, hash string, deleteFiles bool) error {

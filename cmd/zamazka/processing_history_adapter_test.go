@@ -18,9 +18,10 @@ type fakeQBHistoryClient struct {
 	deleteErr     error
 	removeTagsErr error
 
-	listCategories []string
-	deleteCalls    []deleteCall
-	removeCalls    []removeTagsCall
+	listCategories  []string
+	requestedHashes [][]string
+	deleteCalls     []deleteCall
+	removeCalls     []removeTagsCall
 }
 
 type deleteCall struct {
@@ -35,6 +36,14 @@ type removeTagsCall struct {
 
 func (f *fakeQBHistoryClient) GetDownloads(_ context.Context, category string) ([]qbtypes.Download, error) {
 	f.listCategories = append(f.listCategories, category)
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.downloads, nil
+}
+
+func (f *fakeQBHistoryClient) GetDownloadsByHashes(_ context.Context, hashes []string) ([]qbtypes.Download, error) {
+	f.requestedHashes = append(f.requestedHashes, append([]string(nil), hashes...))
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -74,7 +83,7 @@ func TestQBHistoryAdapterInspectSearchesFullListAndFillsView(t *testing.T) {
 	require.Equal(t, "/dl/frieren", view.SavePath)
 	require.Equal(t, "/dl/frieren/Frieren.mkv", view.ContentPath)
 	require.Equal(t, []string{"zamazano", "subs"}, view.Tags)
-	require.Equal(t, []string{""}, client.listCategories)
+	require.Equal(t, [][]string{{"abc"}}, client.requestedHashes)
 }
 
 func TestQBHistoryAdapterInspectMissingHashIsAbsent(t *testing.T) {

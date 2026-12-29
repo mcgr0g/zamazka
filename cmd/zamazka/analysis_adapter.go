@@ -45,15 +45,27 @@ func (c qbAnalysisClient) getDownload(ctx context.Context, hash string) (qbtypes
 	}
 
 	targetHash := strings.TrimSpace(hash)
-	items, err := c.client.GetDownloads(ctx, c.pendingCategory)
+	if targetHash == "" {
+		return qbtypes.Download{}, domain.ErrAnalysisDownloadNotFound
+	}
+	items, err := c.client.GetDownloadsByHashes(ctx, []string{targetHash})
 	if err != nil {
 		return qbtypes.Download{}, mapQBAnalysisError(err)
 	}
-	if found, ok := findDownloadByHash(items, targetHash); ok {
+	found, ok := findDownloadByHash(items, targetHash)
+	if !ok {
+		return qbtypes.Download{}, domain.ErrAnalysisDownloadNotFound
+	}
+	if c.pendingCategory == "" {
 		return found, nil
 	}
 
-	if c.targetCategory != "" && c.targetCategory != c.pendingCategory && c.completed != nil {
+	foundCategory := strings.TrimSpace(found.Category)
+	if foundCategory == c.pendingCategory {
+		return found, nil
+	}
+
+	if c.targetCategory != "" && c.targetCategory != c.pendingCategory && c.completed != nil && foundCategory == c.targetCategory {
 		done, chkErr := c.completed.IsCompletedHash(ctx, targetHash)
 		if chkErr != nil {
 			return qbtypes.Download{}, fmt.Errorf("check completed history hash: %w", chkErr)
@@ -61,13 +73,7 @@ func (c qbAnalysisClient) getDownload(ctx context.Context, hash string) (qbtypes
 		if done {
 			return qbtypes.Download{}, domain.ErrAnalysisDownloadNotFound
 		}
-		targetItems, targetErr := c.client.GetDownloads(ctx, c.targetCategory)
-		if targetErr != nil {
-			return qbtypes.Download{}, mapQBAnalysisError(targetErr)
-		}
-		if found, ok := findDownloadByHash(targetItems, targetHash); ok {
-			return found, nil
-		}
+		return found, nil
 	}
 
 	return qbtypes.Download{}, domain.ErrAnalysisDownloadNotFound

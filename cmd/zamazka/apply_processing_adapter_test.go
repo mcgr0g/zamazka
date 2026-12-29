@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,7 @@ type fakeQBApplyClient struct {
 	setCategoryErr error
 
 	lastListCat    string
+	lastHashes     []string
 	lastFilesHash  string
 	getCategoriesN int
 	renameCalls    []string
@@ -34,6 +36,14 @@ type fakeQBApplyClient struct {
 
 func (f *fakeQBApplyClient) GetDownloads(_ context.Context, category string) ([]qbtypes.Download, error) {
 	f.lastListCat = category
+	if f.downloadsErr != nil {
+		return nil, f.downloadsErr
+	}
+	return f.downloads, nil
+}
+
+func (f *fakeQBApplyClient) GetDownloadsByHashes(_ context.Context, hashes []string) ([]qbtypes.Download, error) {
+	f.lastHashes = append([]string(nil), hashes...)
 	if f.downloadsErr != nil {
 		return nil, f.downloadsErr
 	}
@@ -114,7 +124,7 @@ func TestQBApplyAdapter_GetDownloadAndFiles(t *testing.T) {
 
 		dl, err := adapter.GetDownload(ctx, " h1 ")
 		require.NoError(t, err)
-		require.Empty(t, client.lastListCat)
+		require.Equal(t, []string{"h1"}, client.lastHashes)
 		require.Equal(t, applyprocessing.TorrentDownload{
 			Hash:        "h1",
 			Name:        "Dune (2021)",
@@ -187,7 +197,7 @@ func TestQBApplyAdapter_GetDownloadAndFiles(t *testing.T) {
 		t.Parallel()
 
 		client := &fakeQBApplyClient{
-			filesErr: errors.New("API error 404: Not Found"),
+			filesErr: &qbtypes.APIStatusError{Operation: "get files", StatusCode: http.StatusNotFound, Body: "Not Found"},
 		}
 		adapter := newQBApplyAdapter(client)
 
@@ -376,9 +386,9 @@ func TestQBApplyAdapter_ErrorMapping(t *testing.T) {
 		t.Parallel()
 
 		adapter := newQBApplyAdapter(&fakeQBApplyClient{
-			filesErr:       errors.New("API error 404: Not Found"),
-			renameErr:      errors.New("qbittorrent: rename file failed with status 404: Not Found"),
-			setCategoryErr: errors.New("qbittorrent: set category failed with status 404: Not Found"),
+			filesErr:       &qbtypes.APIStatusError{Operation: "get files", StatusCode: http.StatusNotFound, Body: "Not Found"},
+			renameErr:      &qbtypes.APIStatusError{Operation: "rename file", StatusCode: http.StatusNotFound, Body: "Not Found"},
+			setCategoryErr: &qbtypes.APIStatusError{Operation: "set category", StatusCode: http.StatusNotFound, Body: "Not Found"},
 		})
 
 		_, err := adapter.GetFiles(ctx, "h1")

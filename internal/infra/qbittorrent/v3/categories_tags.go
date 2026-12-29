@@ -3,8 +3,8 @@ package v3
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,7 +17,7 @@ const errSessionExpired = "session expired, re-authentication required"
 // GetCategories возвращает словарь категорий qBittorrent и их путей сохранения.
 func (c *client) GetCategories(ctx context.Context) (map[string]qbtypes.Category, error) {
 	c.logger.Debug("fetching categories from qBit")
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v2/torrents/categories", nil, nil)
+	resp, err := c.doAuthorizedRequest(ctx, http.MethodGet, "/api/v2/torrents/categories", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -27,13 +27,8 @@ func (c *client) GetCategories(ctx context.Context) (map[string]qbtypes.Category
 		}
 	}()
 
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, &qbtypes.AuthError{Message: errSessionExpired}
-	}
-
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("qbittorrent: get categories failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, newAPIStatusError("get categories", resp)
 	}
 
 	var categories map[string]qbtypes.Category
@@ -89,8 +84,12 @@ func (c *client) RemoveTags(ctx context.Context, hash string, tags []string) err
 }
 
 func (c *client) doFormPost(ctx context.Context, path string, form url.Values, op string) error {
-	resp, err := c.doRequest(ctx, http.MethodPost, path, strings.NewReader(form.Encode()), nil)
+	resp, err := c.doAuthorizedRequest(ctx, http.MethodPost, path, form.Encode(), nil)
 	if err != nil {
+		var authErr *qbtypes.AuthError
+		if errors.As(err, &authErr) {
+			return err
+		}
 		return fmt.Errorf("qbittorrent: failed to execute %s request: %w", op, err)
 	}
 	defer func() {
@@ -99,14 +98,8 @@ func (c *client) doFormPost(ctx context.Context, path string, form url.Values, o
 		}
 	}()
 
-	if resp.StatusCode == http.StatusForbidden {
-		return &qbtypes.AuthError{Message: errSessionExpired}
-	}
-
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		const maxErrorBodyBytes = 4096
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-		return fmt.Errorf("qbittorrent: %s failed with status %d: %s", op, resp.StatusCode, string(body))
+		return newAPIStatusError(op, resp)
 	}
 
 	return nil
