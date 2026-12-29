@@ -44,7 +44,35 @@ const (
 	animeProcessingShutdownTimeout   = 5 * time.Second
 	orphanScannerShutdownTimeout     = 5 * time.Second
 	redownloadScannerShutdownTimeout = 5 * time.Second
+	startupConnectMaxBudget          = 18 * time.Second
+	startupRetryDelay1               = 500 * time.Millisecond
+	startupRetryDelay2               = 1 * time.Second
+	startupRetryDelay3               = 2 * time.Second
+	startupRetryDelay4               = 3 * time.Second
+	startupRetryDelay5               = 4 * time.Second
 )
+
+type startupRetryPolicy struct {
+	delays    []time.Duration
+	maxBudget time.Duration
+}
+
+func defaultStartupRetryPolicy() startupRetryPolicy {
+	return startupRetryPolicy{
+		delays: []time.Duration{
+			startupRetryDelay1,
+			startupRetryDelay2,
+			startupRetryDelay3,
+			startupRetryDelay4,
+			startupRetryDelay5,
+		},
+		maxBudget: startupConnectMaxBudget,
+	}
+}
+
+func singleAttemptStartupPolicy() startupRetryPolicy {
+	return startupRetryPolicy{}
+}
 
 var (
 	_ downloads.MutationGuard         = (*syncguard.Guard)(nil)
@@ -62,28 +90,127 @@ type startupConnection struct {
 }
 
 func connectQBittorrent(ctx context.Context, cfg *config.QBittorrentConfig, appLog *slog.Logger) startupConnection {
+	return connectQBittorrentWithPolicy(ctx, cfg, appLog, defaultStartupRetryPolicy())
+}
+
+func connectQBittorrentWithPolicy(
+	ctx context.Context,
+	cfg *config.QBittorrentConfig,
+	appLog *slog.Logger,
+	policy startupRetryPolicy,
+) startupConnection {
 	if ctx.Err() != nil {
 		return startupConnection{}
 	}
 	settings := *cfg // The adapter normalizes its address; keep the caller's settings unchanged.
-	attemptCtx, cancel := startupLoginContext(ctx, settings.Timeout)
-	defer cancel()
-
 	client, err := qbittorrent.New(&settings, appLog)
-	if err == nil {
-		err = client.Login(attemptCtx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return startupConnection{}
+		}
+		return startupConnection{Failure: startupConnectionFailure(err)}
 	}
-	// Process shutdown is not a failed connection, even if both deadlines expired.
+
+	budgetCtx := ctx
+	if policy.maxBudget > 0 && len(policy.delays) > 0 {
+		var cancelBudget context.CancelFunc
+		budgetCtx, cancelBudget = context.WithTimeout(ctx, policy.maxBudget)
+		defer cancelBudget()
+	}
+
+	var lastErr error
+	for attempt := 0; attempt <= len(policy.delays); attempt++ {
+		loginErr, parentCanceled := attemptStartupLogin(ctx, budgetCtx, client, settings.Timeout)
+		if parentCanceled {
+			return startupConnection{}
+		}
+		if loginErr == nil {
+			return startupConnection{Client: client}
+		}
+		lastErr = loginErr
+		if !shouldRetryStartupAttempt(budgetCtx, policy, attempt, loginErr) {
+			break
+		}
+		delay := policy.delays[attempt]
+		logStartupRetry(appLog, attempt+1, len(policy.delays)+1, loginErr, delay)
+		if !waitStartupRetryDelay(ctx, budgetCtx, delay) {
+			if ctx.Err() != nil {
+				return startupConnection{}
+			}
+			break
+		}
+	}
 	if ctx.Err() != nil {
 		return startupConnection{}
 	}
-	if attemptCtx.Err() != nil {
-		err = attemptCtx.Err()
+	return startupConnection{Failure: startupConnectionFailure(lastErr)}
+}
+
+func attemptStartupLogin(
+	parentCtx context.Context,
+	budgetCtx context.Context,
+	client qbtypes.Client,
+	timeout time.Duration,
+) (err error, parentCanceled bool) {
+	attemptCtx, cancelAttempt := startupLoginContext(budgetCtx, timeout)
+	err = client.Login(attemptCtx)
+	attemptErr := attemptCtx.Err()
+	cancelAttempt()
+	// Process shutdown is not a failed connection, even if both deadlines expired.
+	if parentCtx.Err() != nil {
+		return nil, true
 	}
-	if err != nil {
-		return startupConnection{Failure: startupConnectionFailure(err)}
+	if attemptErr != nil {
+		err = attemptErr
 	}
-	return startupConnection{Client: client}
+	return err, false
+}
+
+func shouldRetryStartupAttempt(budgetCtx context.Context, policy startupRetryPolicy, attempt int, err error) bool {
+	if !isRetryableStartupError(err) || attempt >= len(policy.delays) || budgetCtx.Err() != nil {
+		return false
+	}
+	if deadline, ok := budgetCtx.Deadline(); ok && time.Until(deadline) <= policy.delays[attempt] {
+		return false
+	}
+	return true
+}
+
+func logStartupRetry(appLog *slog.Logger, attempt, maxAttempts int, err error, delay time.Duration) {
+	if appLog == nil {
+		return
+	}
+	appLog.Warn(
+		"qBittorrent startup connection attempt failed; retrying",
+		"attempt", attempt,
+		"max_attempts", maxAttempts,
+		"reason", startupConnectionFailure(err),
+		"retry_in", delay.String(),
+	)
+}
+
+func waitStartupRetryDelay(parentCtx, budgetCtx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-parentCtx.Done():
+		return false
+	case <-budgetCtx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func isRetryableStartupError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var connectionErr *qbtypes.ConnectionError
+	if errors.As(err, &connectionErr) {
+		return connectionErr.Kind == qbtypes.ConnectionNetwork || connectionErr.Kind == qbtypes.ConnectionTimeout
+	}
+	return false
 }
 
 func startupLoginContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -326,6 +453,7 @@ func runConnected(
 	)
 	applyProcessingSvc.SetMutationGuard(guard)
 	applyProcessingSvc.SetScopeCleaner(historyCleaner)
+	applyProcessingSvc.SetLifecycleContext(ctx)
 
 	redownloadSvc := redownload.NewService(
 		qbadapter.NewRedownload(qbClient),
@@ -382,6 +510,7 @@ func runConnected(
 		MovieParser:  movieParser,
 		SeriesParser: seriesParser,
 		AnimeParser:  animeParser,
+		LifecycleCtx: ctx,
 		Log:          logger.New("postactions"),
 	})
 	if err != nil {

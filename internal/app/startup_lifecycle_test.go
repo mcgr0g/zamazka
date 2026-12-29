@@ -637,3 +637,48 @@ func logContainsAllMessages(t *testing.T, logPath string, messages []string) boo
 	}
 	return true
 }
+
+func TestRunRetriesTransientTimeoutAndStartsConnected(t *testing.T) {
+	var logins atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == testQBLoginPath {
+			if logins.Add(1) == 1 {
+				_, _ = io.Copy(io.Discard, r.Body)
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "retry-sid", Value: "ok-after-retry", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == testTorrentsInfoPath {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	defer close(release)
+
+	fixture := newCLIConfigFixture(t, server.URL, false)
+	updated := strings.Replace(string(fixture.contents), `timeout = "800ms"`, `timeout = "80ms"`, 1)
+	if err := os.WriteFile(fixture.path, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WEB_PORT", strconv.Itoa(reserveLoopbackPort(t)))
+
+	err, logs := observeRunLogs(t, fixture.log, []string{"qBittorrent authentication successful", "application ready"}, 4*time.Second, run)
+	if err != nil {
+		t.Fatalf("startup with transient login timeout must succeed: %v", err)
+	}
+	if logins.Load() != 2 {
+		t.Fatalf("got %d login attempts, want 2", logins.Load())
+	}
+	assertCLIContains(t, logs, "qBittorrent startup connection attempt failed; retrying", "qBittorrent authentication successful", "application ready")
+	assertCLINoSecrets(t, logs, err, server.URL, "ok-after-retry", cliEnvPassword)
+}

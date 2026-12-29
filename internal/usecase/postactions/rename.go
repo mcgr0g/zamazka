@@ -113,7 +113,15 @@ func (s *Service) ApplyRename(ctx context.Context, req *domain.PostActionRenameR
 		return nil, err
 	}
 
-	return s.executeRenamePlan(ctx, rec, plan)
+	// После проверки ревизии, доступности и плана не обрываем мутации при закрытии браузера;
+	// выполнение ограничивается контекстом жизненного цикла приложения и таймаутом.
+	if err := ctx.Err(); err != nil {
+		s.logAction(context.WithoutCancel(ctx), req.Key, actionRename, "pre_execute", err)
+		return nil, err
+	}
+	mutCtx, cancelMut := s.mutationContext()
+	defer cancelMut()
+	return s.executeRenamePlan(mutCtx, rec, plan)
 }
 
 func (s *Service) applyRenameDryRun(ctx context.Context, req *domain.PostActionRenameRequest) (*domain.PostActionRenameOutcome, error) {

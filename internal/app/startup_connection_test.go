@@ -118,7 +118,7 @@ func TestConnectQBittorrentRejectsLoginOnceWithoutSecrets(t *testing.T) {
 			cfg := startupTestConfig(address.String())
 			before := cfg
 			var logs bytes.Buffer
-			result := connectQBittorrent(t.Context(), &cfg, startupTestLogger(&logs))
+			result := connectQBittorrentWithPolicy(t.Context(), &cfg, startupTestLogger(&logs), singleAttemptStartupPolicy())
 			if result.Client != nil || result.Failure == "" {
 				t.Fatalf("expected only a safe failure, got %+v", result)
 			}
@@ -166,7 +166,7 @@ func TestConnectQBittorrentFailureCategories(t *testing.T) {
 			cfg := startupTestConfig(tc.address)
 			cfg.ApiVersion = tc.version
 			var logs bytes.Buffer
-			result := connectQBittorrent(t.Context(), &cfg, startupTestLogger(&logs))
+			result := connectQBittorrentWithPolicy(t.Context(), &cfg, startupTestLogger(&logs), singleAttemptStartupPolicy())
 			if result.Client != nil || !strings.Contains(result.Failure, tc.want) {
 				t.Fatalf("expected a %s failure without a client, got %+v", tc.name, result)
 			}
@@ -213,7 +213,7 @@ func runCancellationOrTimeoutCase(t *testing.T, mode string) {
 	var logs bytes.Buffer
 	finished := make(chan startupConnection, 1)
 	go func() {
-		finished <- connectQBittorrent(parent, &cfg, startupTestLogger(&logs))
+		finished <- connectQBittorrentWithPolicy(parent, &cfg, startupTestLogger(&logs), singleAttemptStartupPolicy())
 	}()
 	select {
 	case <-started:
@@ -352,7 +352,7 @@ func TestConnectQBittorrentDoesNotFollowLoginRedirects(t *testing.T) {
 
 			cfg := startupTestConfig(source.URL)
 			var logs bytes.Buffer
-			result := connectQBittorrent(t.Context(), &cfg, startupTestLogger(&logs))
+			result := connectQBittorrentWithPolicy(t.Context(), &cfg, startupTestLogger(&logs), singleAttemptStartupPolicy())
 			if result.Client != nil || !strings.Contains(result.Failure, "authentication failed") {
 				t.Fatalf("a redirected login must fail without a client, got %+v", result)
 			}
@@ -366,6 +366,298 @@ func TestConnectQBittorrentDoesNotFollowLoginRedirects(t *testing.T) {
 				if strings.Contains(result.Failure+logs.String(), secret) {
 					t.Errorf("redirect diagnostics expose %q", secret)
 				}
+			}
+		})
+	}
+}
+
+func TestDefaultStartupRetryPolicyBounds(t *testing.T) {
+	policy := defaultStartupRetryPolicy()
+	if policy.maxBudget < 15*time.Second || policy.maxBudget > 20*time.Second {
+		t.Fatalf("maxBudget = %v, want within [15s, 20s]", policy.maxBudget)
+	}
+	if len(policy.delays) < 4 {
+		t.Fatalf("got %d retry delays, want at least 4", len(policy.delays))
+	}
+	var totalDelay time.Duration
+	for _, d := range policy.delays {
+		if d <= 0 {
+			t.Fatalf("retry delay must be positive, got %v", d)
+		}
+		totalDelay += d
+	}
+	if totalDelay >= 15*time.Second {
+		t.Fatalf("total backoff delay = %v, must stay below 15s for fast ECONNREFUSED fallback", totalDelay)
+	}
+}
+
+func TestConnectQBittorrentRetriesTransientErrorsUntilSuccess(t *testing.T) {
+	fastPolicy := startupRetryPolicy{
+		delays:    []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond},
+		maxBudget: 2 * time.Second,
+	}
+
+	t.Run("network error recovers on third attempt", func(t *testing.T) {
+		runStartupRetryNetworkRecovery(t, fastPolicy)
+	})
+	t.Run("attempt timeout recovers on second attempt", func(t *testing.T) {
+		runStartupRetryTimeoutRecovery(t, fastPolicy)
+	})
+}
+
+func runStartupRetryNetworkRecovery(t *testing.T, policy startupRetryPolicy) {
+	t.Helper()
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == testQBLoginPath {
+			if attempts.Add(1) < 3 {
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					t.Error("expected http.Hijacker")
+					return
+				}
+				conn, _, err := hj.Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = conn.Close()
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "recovered-cookie-secret", Path: "/"})
+			_, _ = io.WriteString(w, "Ok.")
+			return
+		}
+		if r.URL.Path == testTorrentsInfoPath {
+			cookie, err := r.Cookie("sid")
+			if err != nil || cookie.Value != "recovered-cookie-secret" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = io.WriteString(w, "[]")
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	cfg := startupTestConfig(server.URL)
+	var logs bytes.Buffer
+	result := connectQBittorrentWithPolicy(t.Context(), &cfg, startupTestLogger(&logs), policy)
+	if result.Client == nil || result.Failure != "" {
+		t.Fatalf("expected recovered client, got %+v", result)
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("got %d login attempts, want 3", attempts.Load())
+	}
+	if _, err := result.Client.GetDownloads(t.Context(), "pending"); err != nil {
+		t.Fatalf("authenticated request failed after retry recovery: %v", err)
+	}
+	logText := logs.String()
+	if !strings.Contains(logText, "retrying") {
+		t.Fatalf("expected retry log entry, got %s", logText)
+	}
+	for _, secret := range []string{server.URL, cfg.Password, "recovered-cookie-secret"} {
+		if strings.Contains(logText, secret) {
+			t.Errorf("retry logs expose %q", secret)
+		}
+	}
+}
+
+func runStartupRetryTimeoutRecovery(t *testing.T, policy startupRetryPolicy) {
+	t.Helper()
+	var attempts atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "ok-after-timeout", Path: "/"})
+		_, _ = io.WriteString(w, "Ok.")
+	}))
+	defer server.Close()
+	defer close(release)
+
+	cfg := startupTestConfig(server.URL)
+	cfg.Timeout = 40 * time.Millisecond
+	var logs bytes.Buffer
+	result := connectQBittorrentWithPolicy(t.Context(), &cfg, startupTestLogger(&logs), policy)
+	if result.Client == nil || result.Failure != "" {
+		t.Fatalf("expected client after timeout retry, got %+v", result)
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("got %d login attempts, want 2", attempts.Load())
+	}
+	if !strings.Contains(logs.String(), "retrying") {
+		t.Fatalf("expected retry log entry, got %s", logs.String())
+	}
+}
+
+func TestConnectQBittorrentRetriesExhaustedEntersFailureWithoutSecrets(t *testing.T) {
+	closedServer := httptest.NewServer(http.NotFoundHandler())
+	closedServer.Close()
+
+	policy := startupRetryPolicy{
+		delays:    []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond},
+		maxBudget: time.Second,
+	}
+	cfg := startupTestConfig(closedServer.URL)
+	var logs bytes.Buffer
+	result := connectQBittorrentWithPolicy(t.Context(), &cfg, startupTestLogger(&logs), policy)
+	if result.Client != nil || !strings.Contains(result.Failure, "network") {
+		t.Fatalf("expected network failure after retries exhausted, got %+v", result)
+	}
+	logText := logs.String()
+	if got := strings.Count(logText, "retrying"); got != 3 {
+		t.Fatalf("got %d retry log entries, want 3; logs: %s", got, logText)
+	}
+	for _, secret := range []string{closedServer.URL, cfg.Password} {
+		if strings.Contains(result.Failure+logText, secret) {
+			t.Errorf("exhausted retry diagnostics expose %q", secret)
+		}
+	}
+}
+
+func TestConnectQBittorrentStopsRetriesOnBudgetExpiry(t *testing.T) {
+	var attempts atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+
+	policy := startupRetryPolicy{
+		delays:    []time.Duration{30 * time.Millisecond, 30 * time.Millisecond, 30 * time.Millisecond},
+		maxBudget: 80 * time.Millisecond,
+	}
+	cfg := startupTestConfig(server.URL)
+	cfg.Timeout = 60 * time.Millisecond
+	result := connectQBittorrentWithPolicy(t.Context(), &cfg, startupTestLogger(io.Discard), policy)
+	if result.Client != nil || !strings.Contains(result.Failure, "timed out") {
+		t.Fatalf("expected timeout failure on budget expiry, got %+v", result)
+	}
+	if attempts.Load() >= 4 {
+		t.Fatalf("expected budget to cut retries short, got %d attempts", attempts.Load())
+	}
+}
+
+func TestConnectQBittorrentCancelDuringBackoffReturnsZero(t *testing.T) {
+	var attempts atomic.Int32
+	failed := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("expected http.Hijacker")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+		close(failed)
+	}))
+	defer server.Close()
+
+	policy := startupRetryPolicy{
+		delays:    []time.Duration{2 * time.Second},
+		maxBudget: 5 * time.Second,
+	}
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	cfg := startupTestConfig(server.URL)
+	finished := make(chan startupConnection, 1)
+	go func() {
+		finished <- connectQBittorrentWithPolicy(parent, &cfg, startupTestLogger(io.Discard), policy)
+	}()
+
+	select {
+	case <-failed:
+	case <-time.After(time.Second):
+		t.Fatal("first attempt did not reach server")
+	}
+	start := time.Now()
+	cancel()
+
+	select {
+	case result := <-finished:
+		if time.Since(start) > 500*time.Millisecond {
+			t.Fatalf("cancellation during backoff took too long: %v", time.Since(start))
+		}
+		if result.Client != nil || result.Failure != "" || attempts.Load() != 1 {
+			t.Fatalf("expected zero result with 1 attempt, got %+v, attempts=%d", result, attempts.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("did not exit promptly after cancellation during backoff")
+	}
+}
+
+func TestConnectQBittorrentDoesNotRetryNonTransientErrors(t *testing.T) {
+	policy := startupRetryPolicy{
+		delays:    []time.Duration{5 * time.Millisecond, 5 * time.Millisecond},
+		maxBudget: time.Second,
+	}
+
+	tlsServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("untrusted TLS server must not receive request")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	tlsServer.Config.ErrorLog = log.New(io.Discard, "", 0)
+	tlsServer.StartTLS()
+	defer tlsServer.Close()
+
+	for _, tc := range []struct {
+		name      string
+		status    int
+		version   string
+		useTLS    bool
+		wantReqs  int32
+		wantError string
+	}{
+		{name: "HTTP 403", status: http.StatusForbidden, version: "v3", wantReqs: 1, wantError: "authentication failed"},
+		{name: "HTTP 500", status: http.StatusInternalServerError, version: "v3", wantReqs: 1, wantError: "authentication failed"},
+		{name: "HTTP 200 missing cookie", status: http.StatusOK, version: "v3", wantReqs: 1, wantError: "authentication failed"},
+		{name: "adapter error", version: "unknown", wantReqs: 0, wantError: "client creation"},
+		{name: "TLS error", version: "v3", useTLS: true, wantReqs: 0, wantError: "TLS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reqs atomic.Int32
+			addr := tlsServer.URL
+			if !tc.useTLS {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					reqs.Add(1)
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, "Ok.")
+				}))
+				defer srv.Close()
+				addr = srv.URL
+			}
+			cfg := startupTestConfig(addr)
+			cfg.ApiVersion = tc.version
+			var logs bytes.Buffer
+			result := connectQBittorrentWithPolicy(t.Context(), &cfg, startupTestLogger(&logs), policy)
+			if result.Client != nil || !strings.Contains(result.Failure, tc.wantError) {
+				t.Fatalf("expected failure containing %q, got %+v", tc.wantError, result)
+			}
+			if reqs.Load() != tc.wantReqs {
+				t.Fatalf("got %d requests, want %d", reqs.Load(), tc.wantReqs)
+			}
+			if strings.Contains(logs.String(), "retrying") {
+				t.Fatalf("non-transient error must not retry; logs: %s", logs.String())
 			}
 		})
 	}

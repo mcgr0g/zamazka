@@ -2059,3 +2059,139 @@ func TestApplyRedownloadInPlaceAndReplacement(t *testing.T) {
 		require.Equal(t, target, anime.lastProcess.Plan.ReplaceHistory)
 	})
 }
+
+type hookTorrentClient struct {
+	*fakeTorrentClient
+	onRename func(ctx context.Context, call int) error
+}
+
+func (h *hookTorrentClient) RenameFile(ctx context.Context, hash, oldPath, newPath string) error {
+	if h.onRename != nil {
+		if err := h.onRename(ctx, h.renameCalls+1); err != nil {
+			h.renameCalls++
+			return err
+		}
+	}
+	return h.fakeTorrentClient.RenameFile(ctx, hash, oldPath, newPath)
+}
+
+func TestService_ApplySyncDetachedFromRequestContext(t *testing.T) {
+	const hash = "h-detach"
+
+	newFixture := func() (domain.SeriesRenamePlan, *fakeTorrentClient, *fakeHistoryStore) {
+		snap := newTestSnapshot(hash)
+		plan := newTestSeriesPlan(&snap)
+		plan.TorrentHash = hash
+		plan.Changes = append(plan.Changes, domain.SeriesRenameChange{
+			EpisodeNumber: 1,
+			SourcePath:    "Show/Subs/Ep01.ass",
+			TargetPath:    "Show/Season 01/Show - S01E01.ass",
+			TargetName:    "Show - S01E01.ass",
+		})
+		tc := &fakeTorrentClient{
+			download: applyprocessing.TorrentDownload{Hash: hash, Category: "series-pending", SavePath: "/dl/pending"},
+			files: []applyprocessing.TorrentFile{
+				{Name: "Show/Ep01.mkv", Size: 1000},
+				{Name: "Show/Subs/Ep01.ass", Size: 250},
+			},
+			categorySavePaths: map[string]string{"series-enriched": "/dl/pending"},
+		}
+		return plan, tc, &fakeHistoryStore{}
+	}
+
+	t.Run("canceling request context mid-rename still finishes all steps and saves history", func(t *testing.T) {
+		plan, baseTC, hs := newFixture()
+		reqCtx, cancelReq := context.WithCancel(t.Context())
+		defer cancelReq()
+
+		tc := &hookTorrentClient{
+			fakeTorrentClient: baseTC,
+			onRename: func(ctx context.Context, call int) error {
+				if call == 1 {
+					cancelReq()
+				}
+				return ctx.Err()
+			},
+		}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			SeriesPendingCategory:  "series-pending",
+			SeriesEnrichedCategory: "series-enriched",
+		}, nil)
+		svc.SetLifecycleContext(t.Context())
+
+		res, err := svc.ApplySeries(reqCtx, &domain.SeriesApplyRequest{Plan: plan})
+		require.NoError(t, err)
+		require.Equal(t, domain.ApplyStateCompleted, res.State)
+		require.Len(t, baseTC.renames, 2)
+		require.Len(t, baseTC.categories, 1)
+		require.Equal(t, 1, hs.saveSerialCalls)
+	})
+
+	t.Run("canceled request context before mutation aborts with zero renames", func(t *testing.T) {
+		plan, tc, hs := newFixture()
+		reqCtx, cancelReq := context.WithCancel(t.Context())
+		cancelReq()
+
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			SeriesPendingCategory:  "series-pending",
+			SeriesEnrichedCategory: "series-enriched",
+		}, nil)
+
+		_, err := svc.ApplySeries(reqCtx, &domain.SeriesApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, tc.renameCalls)
+		require.Zero(t, tc.setCategoryCalls)
+		require.Zero(t, hs.saveSerialCalls)
+	})
+
+	t.Run("canceling lifecycle context stops remaining mutations", func(t *testing.T) {
+		plan, baseTC, hs := newFixture()
+		lifeCtx, cancelLife := context.WithCancel(t.Context())
+		defer cancelLife()
+
+		tc := &hookTorrentClient{
+			fakeTorrentClient: baseTC,
+			onRename: func(ctx context.Context, call int) error {
+				if call == 1 {
+					cancelLife()
+					return nil
+				}
+				return ctx.Err()
+			},
+		}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			SeriesPendingCategory:  "series-pending",
+			SeriesEnrichedCategory: "series-enriched",
+		}, nil)
+		svc.SetLifecycleContext(lifeCtx)
+
+		_, err := svc.ApplySeries(t.Context(), &domain.SeriesApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Len(t, baseTC.renames, 1)
+		require.Zero(t, baseTC.setCategoryCalls)
+		require.Zero(t, hs.saveSerialCalls)
+	})
+
+	t.Run("mutation timeout bounds blocking rename", func(t *testing.T) {
+		plan, baseTC, hs := newFixture()
+		tc := &hookTorrentClient{
+			fakeTorrentClient: baseTC,
+			onRename: func(ctx context.Context, _ int) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		}
+		svc := applyprocessing.NewService(tc, hs, nil, applyprocessing.Options{
+			SeriesPendingCategory:  "series-pending",
+			SeriesEnrichedCategory: "series-enriched",
+			MutationTimeout:        20 * time.Millisecond,
+		}, nil)
+		svc.SetLifecycleContext(t.Context())
+
+		_, err := svc.ApplySeries(t.Context(), &domain.SeriesApplyRequest{Plan: plan})
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Zero(t, hs.saveSerialCalls)
+	})
+}

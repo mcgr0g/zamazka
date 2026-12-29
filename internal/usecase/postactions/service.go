@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"zamazka/internal/domain"
 )
@@ -23,35 +24,40 @@ const (
 	actionNFOSave      = "nfo_save"
 	actionNFODelete    = "nfo_delete"
 
-	parentDirSegment  = ".."
-	extrasDirName     = "extras"
-	baseLogAttrsCount = 8
+	parentDirSegment       = ".."
+	extrasDirName          = "extras"
+	baseLogAttrsCount      = 8
+	defaultMutationTimeout = 2 * time.Minute
 )
 
 // Dependencies содержит зависимости прикладного сервиса пост-действий.
 type Dependencies struct {
-	Repo         Repository
-	Torrents     TorrentOperations
-	Fetcher      PosterFetcher
-	Files        FileOperations
-	Guard        MutationGuard
-	MovieParser  MovieParser
-	SeriesParser SeriesParser
-	AnimeParser  AnimeParser
-	Log          *slog.Logger
+	Repo            Repository
+	Torrents        TorrentOperations
+	Fetcher         PosterFetcher
+	Files           FileOperations
+	Guard           MutationGuard
+	MovieParser     MovieParser
+	SeriesParser    SeriesParser
+	AnimeParser     AnimeParser
+	LifecycleCtx    context.Context
+	MutationTimeout time.Duration
+	Log             *slog.Logger
 }
 
 // Service координирует проверку доступности, повторное переименование, постеры и nfo-файлы.
 type Service struct {
-	repo         Repository
-	torrents     TorrentOperations
-	fetcher      PosterFetcher
-	files        FileOperations
-	guard        MutationGuard
-	movieParser  MovieParser
-	seriesParser SeriesParser
-	animeParser  AnimeParser
-	log          *slog.Logger
+	lifecycleCtx    context.Context
+	mutationTimeout time.Duration
+	repo            Repository
+	torrents        TorrentOperations
+	fetcher         PosterFetcher
+	files           FileOperations
+	guard           MutationGuard
+	movieParser     MovieParser
+	seriesParser    SeriesParser
+	animeParser     AnimeParser
+	log             *slog.Logger
 }
 
 // NewService создаёт прикладной сервис действий после обогащения.
@@ -69,18 +75,40 @@ func NewService(deps *Dependencies) (*Service, error) {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	lifecycleCtx := deps.LifecycleCtx
+	if lifecycleCtx == nil {
+		lifecycleCtx = context.Background()
+	}
+	mutationTimeout := deps.MutationTimeout
+	if mutationTimeout <= 0 {
+		mutationTimeout = defaultMutationTimeout
+	}
 
 	return &Service{
-		repo:         deps.Repo,
-		torrents:     deps.Torrents,
-		fetcher:      deps.Fetcher,
-		files:        deps.Files,
-		guard:        deps.Guard,
-		movieParser:  deps.MovieParser,
-		seriesParser: deps.SeriesParser,
-		animeParser:  deps.AnimeParser,
-		log:          log,
+		lifecycleCtx:    lifecycleCtx,
+		mutationTimeout: mutationTimeout,
+		repo:            deps.Repo,
+		torrents:        deps.Torrents,
+		fetcher:         deps.Fetcher,
+		files:           deps.Files,
+		guard:           deps.Guard,
+		movieParser:     deps.MovieParser,
+		seriesParser:    deps.SeriesParser,
+		animeParser:     deps.AnimeParser,
+		log:             log,
 	}, nil
+}
+
+func (s *Service) mutationContext() (context.Context, context.CancelFunc) {
+	base := s.lifecycleCtx
+	if base == nil {
+		base = context.Background()
+	}
+	timeout := s.mutationTimeout
+	if timeout <= 0 {
+		timeout = defaultMutationTimeout
+	}
+	return context.WithTimeout(base, timeout)
 }
 
 func (s *Service) lockMutation(ctx context.Context, hash string) (func(), error) {

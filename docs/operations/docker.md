@@ -32,6 +32,26 @@
 
 Файлы медиатеки (`.ignore`, постеры, `.nfo`, переупакованные MKV и копируемые `extras`) создаются с режимами `0o666` / `0o777` без принудительного `chmod`, поэтому при `UMASK=002` и `setgid` / POSIX default ACL на NAS они остаются доступны для Jellyfin и SMB. Приватные файлы (`zamazka.db`, логи, временные перекодированные субтитры) сохраняют права `0o750` / `0o600`.
 
+## Холодный старт и проверка готовности (`/healthz`)
+
+При одновременном запуске контейнеров на NAS `zamazka` выполняет короткий стартовый `retry/backoff` входа в qBittorrent (до 6 попыток, паузы `500ms`, `1s`, `2s`, `3s`, `4s`, общий бюджет `18s`) только для временных сетевых ошибок и таймаутов попытки. Ошибки аутентификации (`403` / неверный пароль / нет cookie), TLS и неверный тип адаптера не повторяются, чтобы не спровоцировать блокировку IP в qBittorrent. Если после исчерпания попыток qBittorrent недоступен, приложение стартует в режиме «Только Обзор» до перезапуска контейнера.
+
+Для проверки готовности доступен лёгкий JSON-эндпоинт `<base>/healthz` (`GET` / `HEAD`, без обращений к qBittorrent, OpenSERP и БД, без раскрытия URL и детальных причин отказа):
+
+- подключённый режим — `200 OK`: `{"status":"ok","mode":"connected","version":"..."}`;
+- режим «Только Обзор» — `503 Service Unavailable`: `{"status":"degraded","mode":"overview_only","reason":"qbittorrent_failed","version":"..."}` (либо `"restricted"`).
+
+Пример проверки для Docker Compose (подставьте ваш `WEB_BASE_PATH` и `WEB_PORT`):
+
+```yaml
+healthcheck:
+  test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:${WEB_PORT:-20260}${WEB_BASE_PATH:-/zamazka}/healthz || exit 1"]
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 25s
+```
+
 ## Работа в bridge-сети и за Traefik
 
 - В образе задан `WEB_HOST=0.0.0.0`, поэтому сервис доступен из общей Docker-сети (например, `jumper2kamartaj`) по имени контейнера и порту `20260`.

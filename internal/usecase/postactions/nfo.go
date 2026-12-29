@@ -58,16 +58,23 @@ func (s *Service) SaveNFO(ctx context.Context, req *domain.PostActionNFORequest)
 		return nil, err
 	}
 
-	existedBefore, _ := s.files.PathExists(ctx, root, nfoPath)
+	if err = ctx.Err(); err != nil {
+		s.logAction(context.WithoutCancel(ctx), req.Key, actionNFOSave, "pre_execute", err)
+		return nil, err
+	}
+	mutCtx, cancelMut := s.mutationContext()
+	defer cancelMut()
+
+	existedBefore, _ := s.files.PathExists(mutCtx, root, nfoPath)
 	nfo := buildEpisodeNFO(rec.Title, epInfo.seasonNum, epInfo.episodeNum)
-	identity, err := s.files.WriteEpisodeNFO(ctx, root, nfoPath, nfo)
+	identity, err := s.files.WriteEpisodeNFO(mutCtx, root, nfoPath, nfo)
 	if err != nil {
 		wrapped := fmt.Errorf("%w: %w", domain.ErrPostActionFilesystemFailed, err)
-		s.logAction(ctx, req.Key, actionNFOSave, "write", wrapped)
+		s.logAction(mutCtx, req.Key, actionNFOSave, "write", wrapped)
 		return nil, wrapped
 	}
 
-	return s.commitNFOUpdate(ctx, req, rec, root, nfoPath, oldNFOPath, identity, existedBefore)
+	return s.commitNFOUpdate(mutCtx, req, rec, root, nfoPath, oldNFOPath, identity, existedBefore)
 }
 
 func (s *Service) validateNFOTarget(
@@ -207,10 +214,17 @@ func (s *Service) DeleteNFO(ctx context.Context, req *domain.PostActionNFOReques
 		root = resolveRemuxMediaRoot(rec)
 	}
 
-	alreadyAbsent, err := s.files.RemoveFile(ctx, root, oldNFO.FilePath)
+	if err = ctx.Err(); err != nil {
+		s.logAction(context.WithoutCancel(ctx), req.Key, actionNFODelete, "pre_execute", err)
+		return nil, err
+	}
+	mutCtx, cancelMut := s.mutationContext()
+	defer cancelMut()
+
+	alreadyAbsent, err := s.files.RemoveFile(mutCtx, root, oldNFO.FilePath)
 	if err != nil {
 		wrapped := fmt.Errorf("%w: %w", domain.ErrPostActionFilesystemFailed, err)
-		s.logAction(ctx, req.Key, actionNFODelete, "remove", wrapped)
+		s.logAction(mutCtx, req.Key, actionNFODelete, "remove", wrapped)
 		return nil, wrapped
 	}
 
@@ -235,13 +249,13 @@ func (s *Service) DeleteNFO(ctx context.Context, req *domain.PostActionNFOReques
 		RemoveArtifactPaths: []string{oldNFO.FilePath},
 	}
 
-	if dbErr := s.repo.UpdateCompletedPostActions(ctx, dbUpdate); dbErr != nil {
+	if dbErr := s.repo.UpdateCompletedPostActions(mutCtx, dbUpdate); dbErr != nil {
 		wrapped := fmt.Errorf("%w: %w", domain.ErrPostActionHistorySaveFailed, dbErr)
-		s.logAction(ctx, req.Key, actionNFODelete, "db_commit", wrapped)
+		s.logAction(mutCtx, req.Key, actionNFODelete, "db_commit", wrapped)
 		return nil, wrapped
 	}
 
-	s.logAction(ctx, req.Key, actionNFODelete, "done", nil, "already_absent", alreadyAbsent)
+	s.logAction(mutCtx, req.Key, actionNFODelete, "done", nil, "already_absent", alreadyAbsent)
 	return &domain.PostActionNFOOutcome{
 		Key:           req.Key,
 		NewRevision:   newRev,

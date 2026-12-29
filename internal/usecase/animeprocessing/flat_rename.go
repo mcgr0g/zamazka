@@ -81,17 +81,25 @@ func (s *Service) executeFlatRename(ctx context.Context, dl *TorrentDownload, re
 		return result, nil
 	}
 
-	executedSteps, err := s.applyFlatRenameChanges(ctx, hash, dl, finalSavePath, ops, ignorePaths, inPlace)
+	// После проверок и подготовки плана не обрываем flat_rename при закрытии браузера;
+	// выполнение ограничивается жизненным контекстом приложения и таймаутом.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return domain.AnimeProcessResult{}, ctxErr
+	}
+	mutCtx, cancelMut := s.syncMutationContext()
+	defer cancelMut()
+
+	executedSteps, err := s.applyFlatRenameChanges(mutCtx, hash, dl, finalSavePath, ops, ignorePaths, inPlace)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
 
-	historyKey, replacedSuperseded, err := s.saveFlatRenameHistory(ctx, hash, dl.SavePath, finalSavePath, targetDisplayPath, &req.Plan, ops, ignorePaths, executedSteps)
+	historyKey, replacedSuperseded, err := s.saveFlatRenameHistory(mutCtx, hash, dl.SavePath, finalSavePath, targetDisplayPath, &req.Plan, ops, ignorePaths, executedSteps)
 	if err != nil {
 		return domain.AnimeProcessResult{}, err
 	}
 	supersededScopes = append(supersededScopes, replacedSuperseded...)
-	if cleanupWarn := s.cleanupSupersededScopes(ctx, hash, supersededScopes); cleanupWarn != "" {
+	if cleanupWarn := s.cleanupSupersededScopes(mutCtx, hash, supersededScopes); cleanupWarn != "" {
 		result.Warnings = append(result.Warnings, cleanupWarn)
 	}
 

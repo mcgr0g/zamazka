@@ -72,11 +72,11 @@ func (s *Service) applySync(ctx context.Context, spec *syncApplySpec) (domain.Ap
 
 	res, err := s.executeSyncApply(ctx, spec, &dl)
 	if err != nil {
-		s.logApplyFailed(ctx, spec.contentType, spec.hash, false, err)
+		s.logApplyFailed(context.WithoutCancel(ctx), spec.contentType, spec.hash, false, err)
 		return domain.ApplyResult{}, err
 	}
 
-	s.logApplyCompleted(ctx, spec.contentType, spec.hash, len(res.Operations))
+	s.logApplyCompleted(context.WithoutCancel(ctx), spec.contentType, spec.hash, len(res.Operations))
 	return res, nil
 }
 
@@ -147,14 +147,22 @@ func (s *Service) executeSyncApply(ctx context.Context, spec *syncApplySpec, dl 
 	}
 	fromCategory := strings.TrimSpace(dl.Category)
 
-	actualSavePath, executedSteps, err := s.executeSyncMutations(ctx, spec, dl, sourceSavePath, expectedTargetSavePath, fromCategory, inPlace)
+	// После проверки снимка и категорий не обрываем многошаговую мутацию при закрытии браузера;
+	// выполнение ограничивается контекстом жизненного цикла приложения и таймаутом.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return domain.ApplyResult{}, ctxErr
+	}
+	mutCtx, cancelMut := s.mutationContext()
+	defer cancelMut()
+
+	actualSavePath, executedSteps, err := s.executeSyncMutations(mutCtx, spec, dl, sourceSavePath, expectedTargetSavePath, fromCategory, inPlace)
 	if err != nil {
 		return domain.ApplyResult{}, err
 	}
 
 	resolvedTitle := firstNonEmpty(spec.title, strings.TrimSpace(dl.Name), spec.hash)
 	fact := buildSyncFact(spec, sourceSavePath, actualSavePath, resolvedTitle, executedSteps)
-	historyKey, supersededScopes, err := spec.saveHistory(ctx, sourceSavePath, actualSavePath, resolvedTitle, executedSteps, fact)
+	historyKey, supersededScopes, err := spec.saveHistory(mutCtx, sourceSavePath, actualSavePath, resolvedTitle, executedSteps, fact)
 	if err != nil {
 		return domain.ApplyResult{}, &domain.ApplyPartialError{
 			ContentType:       spec.contentType,
@@ -168,7 +176,7 @@ func (s *Service) executeSyncApply(ctx context.Context, spec *syncApplySpec, dl 
 	}
 
 	var warnings []string
-	if cleanupWarn := s.cleanupSupersededScopes(ctx, spec.hash, supersededScopes); cleanupWarn != "" {
+	if cleanupWarn := s.cleanupSupersededScopes(mutCtx, spec.hash, supersededScopes); cleanupWarn != "" {
 		warnings = append(warnings, cleanupWarn)
 	}
 

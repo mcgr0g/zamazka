@@ -394,8 +394,11 @@ func (h *appHandler) registerRoutes(mux *http.ServeMux) {
 	csrf := http.NewCrossOriginProtection()
 	overviewPath := h.prefix + "/{$}"
 	cssPath := h.prefix + staticBulmaSuffix
+	healthzPath := h.prefix + healthzSuffix
 	mux.HandleFunc("GET "+overviewPath, h.handleOverview)
 	mux.HandleFunc("HEAD "+overviewPath, h.handleOverview)
+	mux.HandleFunc("GET "+healthzPath, h.handleHealthz)
+	mux.HandleFunc("HEAD "+healthzPath, h.handleHealthz)
 	mux.Handle("POST "+h.prefix+externalLookupCheckSuffix, csrf.Handler(http.HandlerFunc(h.handleExternalLookupCheck)))
 	mux.HandleFunc("GET "+cssPath, h.handleCSS)
 	mux.HandleFunc("HEAD "+cssPath, h.handleCSS)

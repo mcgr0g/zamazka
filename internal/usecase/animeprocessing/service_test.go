@@ -4168,3 +4168,132 @@ func TestService_RedownloadFlatRenameAndRemux(t *testing.T) {
 		require.Equal(t, []string{"a-old", "z-new"}, guard.snapshot())
 	})
 }
+
+type hookAnimeTorrentClient struct {
+	*fakeTorrentClient
+	onRename func(ctx context.Context, call int) error
+	calls    int
+}
+
+func (h *hookAnimeTorrentClient) RenameFile(ctx context.Context, hash, oldPath, newPath string) error {
+	h.calls++
+	if h.onRename != nil {
+		if err := h.onRename(ctx, h.calls); err != nil {
+			return err
+		}
+	}
+	return h.fakeTorrentClient.RenameFile(ctx, hash, oldPath, newPath)
+}
+
+type presentScopeCapturer struct{}
+
+func (*presentScopeCapturer) Capture(_ context.Context, scope *domain.HistoryScope) (domain.HistoryPathEvidenceSet, error) {
+	items := make([]domain.HistoryPathEvidence, 0, len(scope.Paths))
+	for i := range scope.Paths {
+		p := scope.Paths[i]
+		items = append(items, domain.HistoryPathEvidence{
+			Path:     p.Path,
+			Kind:     p.Kind,
+			State:    domain.HistoryPathPresent,
+			Identity: domain.FileIdentity{DeviceID: 1, Inode: uint64(i + 1), Size: 0, ModTimeUnixNano: 1},
+		})
+	}
+	return domain.HistoryPathEvidenceSet{Root: scope.Root, Items: items}, nil
+}
+
+func TestService_FlatRenameDetachedFromRequestContext(t *testing.T) {
+	t.Run("canceling request context mid-rename finishes flat_rename and saves history", func(t *testing.T) {
+		rawDir := filepath.Join(t.TempDir(), "ani-raw")
+		baseTC := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: rawDir}},
+			categorySavePath: map[string]string{"ani-ready": rawDir},
+		}
+		history := &fakeHistoryStore{}
+		reqCtx, cancelReq := context.WithCancel(t.Context())
+		defer cancelReq()
+
+		tc := &hookAnimeTorrentClient{
+			fakeTorrentClient: baseTC,
+			onRename: func(ctx context.Context, call int) error {
+				if call == 1 {
+					cancelReq()
+				}
+				return ctx.Err()
+			},
+		}
+		svc := NewService(t.Context(), tc, history, nil, nil, nil, Options{
+			PendingCategory:  "ani-raw",
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc.SetScopeCapturer(&presentScopeCapturer{})
+
+		res, err := svc.ProcessAnime(reqCtx, domain.AnimeProcessRequest{
+			Plan:     sampleFlatPlan(),
+			Strategy: domain.StrategyFlatRename,
+		})
+		require.NoError(t, err)
+		require.Equal(t, domain.AnimeProcessStateCompleted, res.State)
+		require.Len(t, baseTC.categories, 1)
+		require.Len(t, history.savedAnime, 1)
+		_, ignoreErr := os.Stat(filepath.Join(rawDir, "Frieren TV-1", "Fonts", ".ignore"))
+		require.NoError(t, ignoreErr)
+	})
+
+	t.Run("canceling lifecycle context stops remaining flat_rename steps", func(t *testing.T) {
+		rawDir := filepath.Join(t.TempDir(), "ani-raw")
+		baseTC := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: rawDir}},
+			categorySavePath: map[string]string{"ani-ready": rawDir},
+		}
+		history := &fakeHistoryStore{}
+		bgCtx, cancelBG := context.WithCancel(t.Context())
+		defer cancelBG()
+
+		tc := &hookAnimeTorrentClient{
+			fakeTorrentClient: baseTC,
+			onRename: func(ctx context.Context, call int) error {
+				if call == 1 {
+					cancelBG()
+					return nil
+				}
+				return ctx.Err()
+			},
+		}
+		svc := NewService(bgCtx, tc, history, nil, nil, nil, Options{
+			PendingCategory:  "ani-raw",
+			EnrichedCategory: "ani-ready",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+		_, err := svc.ProcessAnime(t.Context(), domain.AnimeProcessRequest{
+			Plan:     sampleFlatPlan(),
+			Strategy: domain.StrategyFlatRename,
+		})
+		require.ErrorIs(t, err, domain.ErrApplyPartialExecution)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, baseTC.categories)
+		require.Empty(t, history.savedAnime)
+	})
+
+	t.Run("already canceled request context aborts before any rename", func(t *testing.T) {
+		rawDir := filepath.Join(t.TempDir(), "ani-raw")
+		baseTC := &fakeTorrentClient{
+			downloads:        []TorrentDownload{{Hash: "h-frieren", Category: "ani-raw", SavePath: rawDir}},
+			categorySavePath: map[string]string{"ani-ready": rawDir},
+		}
+		history := &fakeHistoryStore{}
+		reqCtx, cancelReq := context.WithCancel(t.Context())
+		cancelReq()
+
+		svc := newTestService(baseTC, history, Options{
+			PendingCategory:  "ani-raw",
+			EnrichedCategory: "ani-ready",
+		})
+		_, err := svc.ProcessAnime(reqCtx, domain.AnimeProcessRequest{
+			Plan:     sampleFlatPlan(),
+			Strategy: domain.StrategyFlatRename,
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, baseTC.renames)
+		require.Empty(t, history.savedAnime)
+	})
+}

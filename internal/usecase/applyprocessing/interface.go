@@ -77,7 +77,7 @@ type MutationGuard interface {
 	Lock(ctx context.Context, hash string) (release func(), err error)
 }
 
-// Options задаёт настройки категорий и ожидания переноса файлов при применении.
+// Options задаёт настройки категорий, ожидания переноса файлов и таймаута мутации при применении.
 type Options struct {
 	MoviePendingCategory   string
 	MovieEnrichedCategory  string
@@ -85,4 +85,5 @@ type Options struct {
 	SeriesEnrichedCategory string
 	MoveWaitTimeout        time.Duration
 	MovePollInterval       time.Duration
+	MutationTimeout        time.Duration
 }

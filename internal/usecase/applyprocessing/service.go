@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	defaultMoveWaitTimeout  = 30 * time.Second
-	defaultMovePollInterval = 200 * time.Millisecond
+	defaultMoveWaitTimeout     = 30 * time.Second
+	defaultMovePollInterval    = 200 * time.Millisecond
+	defaultSyncMutationTimeout = 2 * time.Minute
 
 	logMsgApplyBlueprint = "apply processing blueprint"
 	logMsgApplyCompleted = "apply processing completed"
@@ -24,13 +25,14 @@ const (
 
 // Service координирует проверку снимка входа, применение подтверждённых планов и шлюз обработки аниме.
 type Service struct {
-	torrents TorrentClient
-	history  HistoryStore
-	anime    AnimeProcessor
-	guard    MutationGuard
-	cleaner  ScopeCleaner
-	opts     Options
-	log      *slog.Logger
+	lifecycleCtx context.Context
+	torrents     TorrentClient
+	history      HistoryStore
+	anime        AnimeProcessor
+	guard        MutationGuard
+	cleaner      ScopeCleaner
+	opts         Options
+	log          *slog.Logger
 }
 
 // NewService создаёт прикладной сервис применения подтверждённых планов обогащения.
@@ -47,17 +49,41 @@ func NewService(torrents TorrentClient, history HistoryStore, anime AnimeProcess
 	if opts.MovePollInterval <= 0 {
 		opts.MovePollInterval = defaultMovePollInterval
 	}
+	if opts.MutationTimeout <= 0 {
+		opts.MutationTimeout = defaultSyncMutationTimeout
+	}
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 
 	return &Service{
-		torrents: torrents,
-		history:  history,
-		anime:    anime,
-		opts:     opts,
-		log:      log,
+		lifecycleCtx: context.Background(),
+		torrents:     torrents,
+		history:      history,
+		anime:        anime,
+		opts:         opts,
+		log:          log,
 	}
+}
+
+// SetLifecycleContext задаёт контекст жизненного цикла процесса для отвязанных от HTTP-запроса мутаций.
+func (s *Service) SetLifecycleContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.lifecycleCtx = ctx
+}
+
+func (s *Service) mutationContext() (context.Context, context.CancelFunc) {
+	base := s.lifecycleCtx
+	if base == nil {
+		base = context.Background()
+	}
+	timeout := s.opts.MutationTimeout
+	if timeout <= 0 {
+		timeout = defaultSyncMutationTimeout
+	}
+	return context.WithTimeout(base, timeout)
 }
 
 // SetMutationGuard подключает координацию взаимного исключения мутаций по хешу загрузки.

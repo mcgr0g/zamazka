@@ -49,6 +49,7 @@ flowchart LR
 | `internal/domain/web_base_path.go` | Общая валидация и нормализация `web.base_path` (`NormalizeWebBasePath`), используемая `config.Load` и `internal/web`. |
 | `internal/usecase/environment/info.go` | Неизменяемая модель снимка `Info` (передаётся по значению, без указателя на `Config`). |
 | `internal/web/handler.go` | Единый HTTP-обработчик `NewHandler(basePath string, deps Dependencies)`, единый реестр маршрутов `scenarioRoutes`, режим `OverviewOnly`, `CategoryPathsReader`, заголовки безопасности/CSP и `Cache-Control: no-store` для HTML. |
+| `internal/web/healthz.go`, `internal/web/healthz_test.go` | Read-only эндпоинт `<base>/healthz` (`GET`/`HEAD`): возвращает JSON `200 OK` в подключённом режиме и `503 Service Unavailable` со статическим кодом `reason` в режиме «Только Обзор» без обращений к qBittorrent, OpenSERP и БД и без раскрытия деталей ошибок. |
 | `internal/web/welcome.go`, `internal/web/welcome_test.go`, `internal/web/overview_only_test.go` | Формирование модели представления обзора (`HasAnimeCategoryOverlap`, диагностика путей категорий, `strings.TrimSpace` в `nonEmptyOr`), тесты вывода и паритета маршрутов `OverviewOnly`. |
 | `internal/web/assets.go`, `internal/web/assets_test.go` | Встроенный `bulma.min.css`, вычисляемый один раз `ETag`, поддержка `If-None-Match` (`304 Not Modified`) и `Cache-Control`. |
 | `internal/web/templates/welcome.html` | Семантический HTML: диагностика, общие настройки, назначения и пути категорий, настройки аниме, перезагрузки и внешнего поиска. |
@@ -109,6 +110,7 @@ type CategoryPathsReader interface {
 | Метод | Путь | Результат |
 |---|---|---|
 | `GET`, `HEAD` | `<base>/` | HTML-обзор с заголовками безопасности (`Content-Security-Policy`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`); `HEAD` без тела и без неточного `Content-Length` |
+| `GET`, `HEAD` | `<base>/healthz` | Лёгкая JSON-проверка готовности без вызовов внешних систем и БД (`Content-Type: application/json; charset=utf-8`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`): `200 OK` (`{"status":"ok","mode":"connected","version":"..."}`) в подключённом режиме или `503 Service Unavailable` (`{"status":"degraded","mode":"overview_only","reason":"qbittorrent_failed|restricted","version":"..."}`) в режиме «Только Обзор» без детальных текстов отказа и адресов; `HEAD` возвращает те же заголовки и `Content-Length` без тела |
 | `GET`, `HEAD` | `<base>` при непустом префиксе | Перенаправление (`302 Found`) на `<base>/` |
 | `GET`, `HEAD` | `<base>/static/bulma.min.css` | Локальный CSS с типом `text/css; charset=utf-8`, `X-Content-Type-Options: nosniff`, `ETag` (`304 Not Modified` при совпадении `If-None-Match`) и `Cache-Control: public, max-age=86400` |
 

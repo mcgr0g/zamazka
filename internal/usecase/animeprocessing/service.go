@@ -19,27 +19,29 @@ import (
 )
 
 const (
-	defaultRemuxTag         = "zamazano"
-	defaultMoveWaitTimeout  = 30 * time.Second
-	defaultMovePollInterval = 200 * time.Millisecond
+	defaultRemuxTag            = "zamazano"
+	defaultMoveWaitTimeout     = 30 * time.Second
+	defaultMovePollInterval    = 200 * time.Millisecond
+	defaultSyncMutationTimeout = 2 * time.Minute
 )
 
 // Service координирует обработку сложных аниме-загрузок по стратегиям flat_rename и remux.
 type Service struct {
-	bgCtx            context.Context //nolint:containedctx // хранит жизненный контекст приложения для фоновых задач remux
-	torrents         TorrentClient
-	history          HistoryStore
-	remuxer          RemuxRunner
-	checker          RemuxArtifactChecker
-	disk             DiskSpaceChecker
-	capturer         ScopeCapturer
-	cleaner          ScopeCleaner
-	stageChecker     RemuxStageChecker
-	guard            MutationGuard
-	opts             Options
-	log              *slog.Logger
-	moveWaitTimeout  time.Duration
-	movePollInterval time.Duration
+	bgCtx               context.Context //nolint:containedctx // хранит жизненный контекст приложения для фоновых задач remux
+	torrents            TorrentClient
+	history             HistoryStore
+	remuxer             RemuxRunner
+	checker             RemuxArtifactChecker
+	disk                DiskSpaceChecker
+	capturer            ScopeCapturer
+	cleaner             ScopeCleaner
+	stageChecker        RemuxStageChecker
+	guard               MutationGuard
+	opts                Options
+	log                 *slog.Logger
+	moveWaitTimeout     time.Duration
+	movePollInterval    time.Duration
+	syncMutationTimeout time.Duration
 
 	mu            sync.Mutex
 	active        map[string]context.CancelFunc
@@ -74,20 +76,38 @@ func NewService(
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 
-	return &Service{
-		bgCtx:            bgCtx,
-		torrents:         torrents,
-		history:          history,
-		remuxer:          remuxer,
-		checker:          checker,
-		disk:             disk,
-		opts:             opts,
-		log:              log,
-		moveWaitTimeout:  defaultMoveWaitTimeout,
-		movePollInterval: defaultMovePollInterval,
-		active:           make(map[string]context.CancelFunc),
-		reservedPaths:    make(map[string]string),
+	syncTimeout := opts.SyncMutationTimeout
+	if syncTimeout <= 0 {
+		syncTimeout = defaultSyncMutationTimeout
 	}
+
+	return &Service{
+		bgCtx:               bgCtx,
+		torrents:            torrents,
+		history:             history,
+		remuxer:             remuxer,
+		checker:             checker,
+		disk:                disk,
+		opts:                opts,
+		log:                 log,
+		moveWaitTimeout:     defaultMoveWaitTimeout,
+		movePollInterval:    defaultMovePollInterval,
+		syncMutationTimeout: syncTimeout,
+		active:              make(map[string]context.CancelFunc),
+		reservedPaths:       make(map[string]string),
+	}
+}
+
+func (s *Service) syncMutationContext() (context.Context, context.CancelFunc) {
+	base := s.bgCtx
+	if base == nil {
+		base = context.Background()
+	}
+	timeout := s.syncMutationTimeout
+	if timeout <= 0 {
+		timeout = defaultSyncMutationTimeout
+	}
+	return context.WithTimeout(base, timeout)
 }
 
 // SetScopeCapturer подключает адаптер фиксации идентичности созданных внешних файлов.

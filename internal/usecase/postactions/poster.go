@@ -41,15 +41,22 @@ func (s *Service) SavePoster(ctx context.Context, req *domain.PostActionPosterRe
 		return nil, err
 	}
 
-	existedBefore, _ := s.files.PathExists(ctx, root, targetPath)
-	identity, err := s.files.WriteFileAtomic(ctx, root, targetPath, downloaded.Content)
+	if err = ctx.Err(); err != nil {
+		s.logAction(context.WithoutCancel(ctx), req.Key, actionPoster, "pre_execute", err)
+		return nil, err
+	}
+	mutCtx, cancelMut := s.mutationContext()
+	defer cancelMut()
+
+	existedBefore, _ := s.files.PathExists(mutCtx, root, targetPath)
+	identity, err := s.files.WriteFileAtomic(mutCtx, root, targetPath, downloaded.Content)
 	if err != nil {
 		wrapped := fmt.Errorf("%w: %w", domain.ErrPostActionFilesystemFailed, err)
-		s.logAction(ctx, req.Key, actionPoster, "write", wrapped)
+		s.logAction(mutCtx, req.Key, actionPoster, "write", wrapped)
 		return nil, wrapped
 	}
 
-	return s.commitPosterUpdate(ctx, req, rec, rawURL, root, targetPath, identity, existedBefore)
+	return s.commitPosterUpdate(mutCtx, req, rec, rawURL, root, targetPath, identity, existedBefore)
 }
 
 func (s *Service) validatePosterRequest(req *domain.PostActionPosterRequest) (string, error) {

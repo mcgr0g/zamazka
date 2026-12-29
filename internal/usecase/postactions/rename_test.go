@@ -618,3 +618,139 @@ func TestRename_AnimeRemuxRepeatedRenamePreservesReparsedEpisodeAndHandlesTitleW
 	updated, _ := repo.GetCompletedForPostActions(ctx, key)
 	assertRemuxEpisodeUpdated(t, updated, newDir, finalEp, origVideo)
 }
+
+type hookPostActionTorrents struct {
+	*fakeTorrents
+	onRename func(ctx context.Context, call int) error
+	calls    int
+}
+
+func (h *hookPostActionTorrents) RenameFile(ctx context.Context, hash, oldPath, newPath string) error {
+	h.calls++
+	if h.onRename != nil {
+		if err := h.onRename(ctx, h.calls); err != nil {
+			return err
+		}
+	}
+	return h.fakeTorrents.RenameFile(ctx, hash, oldPath, newPath)
+}
+
+func newDetachRenameFixture(t *testing.T) (domain.HistoryKey, *fakeRepo, *fakeTorrents, *fakeFiles, *fakeGuard) {
+	t.Helper()
+	savePath := filepath.Join(t.TempDir(), "series")
+	key := domain.HistoryKey{ContentType: domain.CategorySerial, ID: "s-detach"}
+	renames := []domain.HistoryRename{
+		{SourceName: "Show.S01E01.mkv", TargetName: "Show - S01E01.mkv"},
+		{SourceName: "Show.S01E02.mkv", TargetName: "Show - S01E02.mkv"},
+	}
+	changes := []domain.SeriesRenameChange{
+		{SourcePath: "Show.S01E01.mkv", TargetPath: "Show - S01E01.mkv", EpisodeNumber: 1},
+		{SourcePath: "Show.S01E02.mkv", TargetPath: "Show - S01E02.mkv", EpisodeNumber: 2},
+	}
+	rec := makeSerialRecord("s-detach", "h-s", savePath, renames, changes)
+	repo := newFakeRepo()
+	repo.seed(rec)
+	torrents := newFakeTorrents()
+	torrents.views["h-s"] = domain.PostActionTorrentView{
+		Hash:     "h-s",
+		Present:  true,
+		SavePath: savePath,
+		Files: []domain.InputSnapshotFile{
+			{Path: "Show - S01E01.mkv", Size: 100},
+			{Path: "Show - S01E02.mkv", Size: 100},
+		},
+	}
+	return key, repo, torrents, newFakeFiles(), newFakeGuard()
+}
+
+func makeDetachRenameService(lifeCtx context.Context, repo *fakeRepo, torrents TorrentOperations, files *fakeFiles, guard *fakeGuard) *Service {
+	mp, sp, ap := newTestParsers()
+	svc, err := NewService(&Dependencies{
+		Repo:         repo,
+		Torrents:     torrents,
+		Files:        files,
+		Guard:        guard,
+		MovieParser:  mp,
+		SeriesParser: sp,
+		AnimeParser:  ap,
+		LifecycleCtx: lifeCtx,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return svc
+}
+
+func TestRename_DetachedFromRequestContext(t *testing.T) {
+	t.Run("canceling request context mid-rename finishes all renames and updates history", func(t *testing.T) {
+		key, repo, baseTorrents, files, guard := newDetachRenameFixture(t)
+		reqCtx, cancelReq := context.WithCancel(t.Context())
+		defer cancelReq()
+
+		torrents := &hookPostActionTorrents{
+			fakeTorrents: baseTorrents,
+			onRename: func(ctx context.Context, call int) error {
+				if call == 1 {
+					cancelReq()
+				}
+				return ctx.Err()
+			},
+		}
+		svc := makeDetachRenameService(t.Context(), repo, torrents, files, guard)
+
+		out, err := svc.ApplyRename(reqCtx, &domain.PostActionRenameRequest{
+			Key: key, Revision: "rev-1", Title: "New Show", Season: "S01",
+		})
+		if err != nil || !out.Completed || !out.HistoryUpdated {
+			t.Fatalf("expected detached rename completion, got %+v / %v", out, err)
+		}
+		if len(baseTorrents.renames) != 2 || len(repo.updateCalls) != 1 {
+			t.Fatalf("expected 2 renames and 1 history update, got %d / %d", len(baseTorrents.renames), len(repo.updateCalls))
+		}
+	})
+
+	t.Run("canceling lifecycle context stops remaining renames", func(t *testing.T) {
+		key, repo, baseTorrents, files, guard := newDetachRenameFixture(t)
+		lifeCtx, cancelLife := context.WithCancel(t.Context())
+		defer cancelLife()
+
+		torrents := &hookPostActionTorrents{
+			fakeTorrents: baseTorrents,
+			onRename: func(ctx context.Context, call int) error {
+				if call == 1 {
+					cancelLife()
+					return nil
+				}
+				return ctx.Err()
+			},
+		}
+		svc := makeDetachRenameService(lifeCtx, repo, torrents, files, guard)
+
+		_, err := svc.ApplyRename(t.Context(), &domain.PostActionRenameRequest{
+			Key: key, Revision: "rev-1", Title: "New Show", Season: "S01",
+		})
+		if !errors.Is(err, domain.ErrPostActionPartialFailure) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected partial failure wrapping context.Canceled, got %v", err)
+		}
+		if len(baseTorrents.renames) != 1 || len(repo.updateCalls) != 0 {
+			t.Fatalf("expected 1 rename and 0 history updates, got %d / %d", len(baseTorrents.renames), len(repo.updateCalls))
+		}
+	})
+
+	t.Run("already canceled request context aborts before any rename", func(t *testing.T) {
+		key, repo, baseTorrents, files, guard := newDetachRenameFixture(t)
+		reqCtx, cancelReq := context.WithCancel(t.Context())
+		cancelReq()
+
+		svc := makeDetachRenameService(t.Context(), repo, baseTorrents, files, guard)
+		_, err := svc.ApplyRename(reqCtx, &domain.PostActionRenameRequest{
+			Key: key, Revision: "rev-1", Title: "New Show", Season: "S01",
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if len(baseTorrents.renames) != 0 || len(repo.updateCalls) != 0 {
+			t.Fatalf("expected zero mutations, got renames=%d updates=%d", len(baseTorrents.renames), len(repo.updateCalls))
+		}
+	})
+}

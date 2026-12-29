@@ -2,6 +2,7 @@ package animeprocessing
 
 import (
 	"context"
+	"time"
 
 	"zamazka/internal/domain"
 )
@@ -126,8 +127,9 @@ type MutationGuard interface {
 
 // Options задаёт настройки прикладного сервиса обработки аниме.
 type Options struct {
-	PendingCategory  string
-	EnrichedCategory string
-	DefaultStrategy  domain.AnimeStrategy
-	RemuxTag         string
+	PendingCategory     string
+	EnrichedCategory    string
+	DefaultStrategy     domain.AnimeStrategy
+	RemuxTag            string
+	SyncMutationTimeout time.Duration
 }

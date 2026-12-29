@@ -209,6 +209,40 @@ func fetchHTTPText(t *testing.T, targetURL string) (status int, headers http.Hea
 	return resp.StatusCode, resp.Header.Clone(), string(rawBody)
 }
 
+func assertHealthzProbe(t *testing.T, targetURL string, connected bool) {
+	t.Helper()
+	status, headers, body := fetchHTTPText(t, targetURL)
+	require.Equal(t, "application/json; charset=utf-8", headers.Get("Content-Type"))
+	require.Equal(t, "no-store", headers.Get("Cache-Control"))
+	require.Equal(t, "nosniff", headers.Get("X-Content-Type-Options"))
+
+	var payload map[string]string
+	require.NoError(t, json.Unmarshal([]byte(body), &payload))
+	require.Equal(t, defaultAppVersion, payload["version"])
+	if connected {
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, "ok", payload["status"])
+		require.Equal(t, "connected", payload["mode"])
+		_, hasReason := payload["reason"]
+		require.False(t, hasReason)
+	} else {
+		require.Equal(t, http.StatusServiceUnavailable, status)
+		require.Equal(t, "degraded", payload["status"])
+		require.Equal(t, "overview_only", payload["mode"])
+		require.Equal(t, "qbittorrent_failed", payload["reason"])
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodHead, targetURL, http.NoBody)
+	require.NoError(t, err)
+	resp, err := (&http.Client{Timeout: testReadyTimeout}).Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	headBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, status, resp.StatusCode)
+	require.Empty(t, headBody)
+}
+
 func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -268,6 +302,8 @@ func TestRunServesWelcomeOverviewAcrossLoginOutcomesWithoutReconnecting(t *testi
 			require.Equal(t, http.StatusOK, cssStatus)
 			require.True(t, strings.HasPrefix(cssHeaders.Get("Content-Type"), "text/css"))
 			require.NotEmpty(t, cssBody)
+
+			assertHealthzProbe(t, baseURL+"/healthz", tc.authenticated)
 
 			// Re-opening the overview must reuse the startup snapshot without another qBittorrent login.
 			secondStatus, _, _ := fetchHTTPText(t, baseURL+"/")
