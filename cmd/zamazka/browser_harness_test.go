@@ -27,6 +27,11 @@ const (
 
 	browserTestTimeout = 20 * time.Second
 	browserStopTimeout = 5 * time.Second
+
+	webListenHost              = "127.0.0.1"
+	testReadyTimeout           = 2 * time.Second
+	testTorrentsFilesPath      = "/api/v2/torrents/files"
+	testTorrentsCategoriesPath = "/api/v2/torrents/categories"
 )
 
 type domSnapshot struct {
@@ -219,4 +224,40 @@ func startTempLoopbackServer(t *testing.T, handler http.Handler) string {
 		require.NoError(t, <-done)
 	})
 	return "http://" + listener.Addr().String()
+}
+
+func reserveLoopbackPort(t *testing.T) int {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	port := addr.Port
+	require.NoError(t, ln.Close())
+	return port
+}
+
+func fetchHTTPText(t *testing.T, targetURL string) (status int, headers http.Header, body string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, targetURL, http.NoBody)
+	require.NoError(t, err)
+	resp, err := (&http.Client{Timeout: testReadyTimeout}).Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	rawBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, resp.Header.Clone(), string(rawBody)
+}
+
+func assertCLINoSecrets(t *testing.T, stdout string, err error, secrets ...string) {
+	t.Helper()
+	message := stdout
+	if err != nil {
+		message += err.Error()
+	}
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(message, secret) {
+			t.Fatal("command disclosed a secret or invalid environment value; output intentionally omitted")
+		}
+	}
 }

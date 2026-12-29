@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"zamazka/internal/app"
 	"zamazka/internal/infra/config"
 	"zamazka/internal/mediaparse"
 )
@@ -157,9 +158,9 @@ func loadEmbeddedConfigForSnapshotTest(t *testing.T) *config.Config {
 func runLocalSnapshotSuite(t *testing.T, localRoot string, cfg *config.Config) {
 	t.Helper()
 
-	animeParser := newAnimeParserFromConfig(cfg)
-	seriesParser := newSeriesParserFromConfig(cfg)
-	movieParser := newMovieParserFromConfig(cfg)
+	animeParser := app.NewAnimeParser(cfg)
+	seriesParser := app.NewSeriesParser(cfg)
+	movieParser := app.NewMovieParser(cfg)
 
 	for _, kind := range []string{"anime", "series", "movie"} {
 		dir := filepath.Join(localRoot, kind)

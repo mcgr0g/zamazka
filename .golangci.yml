@@ -40,6 +40,53 @@ linters:
   settings:
     depguard:
       rules:
+        cmd-layer:
+          list-mode: lax
+          files:
+            - "**/cmd/**/*.go"
+            - "!$test"
+          deny:
+            - pkg: "zamazka/internal/domain"
+              desc: "cmd must delegate to internal/app"
+            - pkg: "zamazka/internal/infra"
+              desc: "cmd must delegate to internal/app"
+            - pkg: "zamazka/internal/usecase"
+              desc: "cmd must delegate to internal/app"
+            - pkg: "zamazka/internal/web"
+              desc: "cmd must delegate to internal/app"
+            - pkg: "zamazka/internal/mediaparse"
+              desc: "cmd must delegate to internal/app"
+            - pkg: "zamazka/internal/logger"
+              desc: "cmd must delegate to internal/app"
+            - pkg: "zamazka/internal/syncguard"
+              desc: "cmd must delegate to internal/app"
+        syncguard-layer:
+          list-mode: lax
+          files:
+            - "**/internal/syncguard/*.go"
+            - "**/internal/syncguard/**/*.go"
+          deny:
+            - pkg: "zamazka/internal"
+              desc: "syncguard must not import other internal packages"
+        qbadapter-layer:
+          list-mode: lax
+          files:
+            - "**/internal/app/qbadapter/*.go"
+            - "**/internal/app/qbadapter/**/*.go"
+            - "!$test"
+          deny:
+            - pkg: "zamazka/internal/web"
+              desc: "qbadapter must not import web"
+            - pkg: "zamazka/internal/logger"
+              desc: "qbadapter must not import logger"
+            - pkg: "zamazka/internal/infra/config"
+              desc: "qbadapter must not import infra/config"
+            - pkg: "zamazka/internal/infra/db"
+              desc: "qbadapter must not import infra/db"
+            - pkg: "zamazka/internal/mediaparse"
+              desc: "qbadapter must not import mediaparse"
+            - pkg: "zamazka/internal/syncguard"
+              desc: "qbadapter must not import syncguard"
         domain-layer:
           list-mode: lax
           files:
@@ -56,6 +103,10 @@ linters:
               desc: "domain must not import mediaparse"
             - pkg: "zamazka/internal/logger"
               desc: "domain must not import logger"
+            - pkg: "zamazka/internal/app"
+              desc: "domain must not import app"
+            - pkg: "zamazka/internal/syncguard"
+              desc: "domain must not import syncguard"
         mediaparse-layer:
           list-mode: lax
           files:
@@ -70,6 +121,10 @@ linters:
               desc: "mediaparse must not import web"
             - pkg: "zamazka/internal/logger"
               desc: "mediaparse must not import logger"
+            - pkg: "zamazka/internal/app"
+              desc: "mediaparse must not import app"
+            - pkg: "zamazka/internal/syncguard"
+              desc: "mediaparse must not import syncguard"
         usecase-layer:
           list-mode: lax
           files:
@@ -82,6 +137,10 @@ linters:
               desc: "usecase must not import web"
             - pkg: "zamazka/internal/logger"
               desc: "usecase must not import logger"
+            - pkg: "zamazka/internal/app"
+              desc: "usecase must not import app"
+            - pkg: "zamazka/internal/syncguard"
+              desc: "usecase must not import syncguard"
         web-layer:
           list-mode: lax
           files:
@@ -94,6 +153,10 @@ linters:
               desc: "web must not import mediaparse"
             - pkg: "zamazka/internal/logger"
               desc: "web must not import logger"
+            - pkg: "zamazka/internal/app"
+              desc: "web must not import app"
+            - pkg: "zamazka/internal/syncguard"
+              desc: "web must not import syncguard"
         infra-layer:
           list-mode: lax
           files:
@@ -106,6 +169,10 @@ linters:
               desc: "infra must not import web"
             - pkg: "zamazka/internal/mediaparse"
               desc: "infra must not import mediaparse"
+            - pkg: "zamazka/internal/app"
+              desc: "infra must not import app"
+            - pkg: "zamazka/internal/syncguard"
+              desc: "infra must not import syncguard"
     goconst:
       min-len: 2
       min-occurrences: 3

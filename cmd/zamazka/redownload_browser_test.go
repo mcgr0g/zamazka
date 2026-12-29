@@ -20,12 +20,14 @@ import (
 	"github.com/chromedp/chromedp"
 	"github.com/stretchr/testify/require"
 
+	"zamazka/internal/app/qbadapter"
 	"zamazka/internal/domain"
 	"zamazka/internal/infra/db"
 	"zamazka/internal/infra/historyfs"
 	qbtypes "zamazka/internal/infra/qbittorrent/types"
 	"zamazka/internal/infra/remuxer"
 	"zamazka/internal/mediaparse"
+	"zamazka/internal/syncguard"
 	"zamazka/internal/usecase/animeprocessing"
 	"zamazka/internal/usecase/applyprocessing"
 	"zamazka/internal/usecase/downloads"
@@ -188,13 +190,23 @@ func (s *rdE2EQBStub) SetCategory(_ context.Context, hash, category string) erro
 
 func (*rdE2EQBStub) CreateTags(context.Context, []string) error { return nil }
 
+func splitRDE2ETags(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func (s *rdE2EQBStub) AddTags(_ context.Context, hash string, tags []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tagCalls = append(s.tagCalls, hash+":"+strings.Join(tags, ","))
 	for i := range s.downloads {
 		if s.downloads[i].Hash == hash {
-			existing := parseQBTags(s.downloads[i].Tags)
+			existing := splitRDE2ETags(s.downloads[i].Tags)
 			existing = append(existing, tags...)
 			s.downloads[i].Tags = strings.Join(existing, ", ")
 		}
@@ -283,7 +295,7 @@ func newRDE2EHarness(t *testing.T, strategy domain.RedownloadStrategy, dirs map[
 		rdE2EAnimeEnriched:  {Name: rdE2EAnimeEnriched, SavePath: dirs[rdE2EAnimeEnriched]},
 	}
 	qb := newRDE2EQBStub(cats)
-	guard := newTorrentMutationGuard()
+	guard := syncguard.New()
 	cleaner := historyfs.New()
 	mkvChecker := remuxer.NewMKVChecker()
 	runner := &rdE2ERemuxRunner{}
@@ -305,7 +317,7 @@ func newRDE2EHarness(t *testing.T, strategy domain.RedownloadStrategy, dirs map[
 
 	animeProcSvc := animeprocessing.NewService(
 		t.Context(),
-		newQBAnimeProcessingAdapter(qb),
+		qbadapter.NewAnimeProcessing(qb),
 		repo,
 		runner,
 		mkvChecker,
@@ -320,12 +332,12 @@ func newRDE2EHarness(t *testing.T, strategy domain.RedownloadStrategy, dirs map[
 	)
 	animeProcSvc.SetScopeCapturer(cleaner)
 	animeProcSvc.SetScopeCleaner(cleaner)
-	animeProcSvc.SetRemuxStageChecker(newRemuxStageCheckerAdapter(cleaner, mkvChecker))
+	animeProcSvc.SetRemuxStageChecker(qbadapter.NewRemuxStageChecker(cleaner, mkvChecker))
 	animeProcSvc.SetMutationGuard(guard)
 	t.Cleanup(animeProcSvc.Wait)
 
 	applySvc := applyprocessing.NewService(
-		newQBApplyAdapter(qb),
+		qbadapter.NewApply(qb),
 		repo,
 		animeProcSvc,
 		applyprocessing.Options{
@@ -342,7 +354,7 @@ func newRDE2EHarness(t *testing.T, strategy domain.RedownloadStrategy, dirs map[
 	applySvc.SetScopeCleaner(cleaner)
 
 	downloadsSvc := downloads.NewService(
-		newQBDownloadsAdapter(qb),
+		qbadapter.NewDownloads(qb),
 		repo,
 		downloads.Options{
 			Categories: downloads.Categories{
@@ -360,9 +372,9 @@ func newRDE2EHarness(t *testing.T, strategy domain.RedownloadStrategy, dirs map[
 	downloadsSvc.SetScopeCleaner(cleaner)
 
 	redownloadSvc := redownload.NewService(
-		newQBRedownloadAdapter(qb),
+		qbadapter.NewRedownload(qb),
 		repo,
-		newApplyRedownloadAdapter(applySvc),
+		qbadapter.NewApplyRedownload(applySvc),
 		mkvChecker,
 		redownload.Parsers{
 			Movie:  movieParser,

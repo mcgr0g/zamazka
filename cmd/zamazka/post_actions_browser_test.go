@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -77,6 +81,15 @@ func newPABrowserQBStub(t *testing.T, seriesDir string) *paBrowserQBStub {
 	}))
 	t.Cleanup(stub.server.Close)
 	return stub
+}
+
+func makePAJPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 200, G: 50, B: 20, A: 255})
+	var buf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&buf, img, nil))
+	return buf.Bytes()
 }
 
 func (s *paBrowserQBStub) handleGet(t *testing.T, w http.ResponseWriter, r *http.Request) {

@@ -13,16 +13,25 @@
 ```mermaid
 flowchart TD
     root["cmd/zamazka"]
+    apppkg["internal/app"]
+    qba["internal/app/qbadapter"]
+    guard["internal/syncguard"]
     web["internal/web"]
     app["internal/usecase"]
     infra["internal/infra"]
     parser["internal/mediaparse"]
     domain["internal/domain"]
 
-    root --> web
-    root --> app
-    root --> infra
-    root --> parser
+    root --> apppkg
+    apppkg --> qba
+    apppkg --> guard
+    apppkg --> web
+    apppkg --> app
+    apppkg --> infra
+    apppkg --> parser
+    qba --> app
+    qba --> infra
+    qba --> domain
     web --> app
     web --> domain
     app --> domain
@@ -35,7 +44,8 @@ flowchart TD
 - **Веб-слой:** `internal/web` формирует серверный HTML-интерфейс через `html/template` и раздаёт встроенный ресурс `static/bulma.min.css`. Веб-слой зависит от прикладных сервисов (`internal/usecase/environment`, `internal/usecase/downloads`), `internal/domain` и стандартной библиотеки; он не импортирует инфраструктурные пакеты (`config`, `db`, `qbittorrent`, `remuxer`).
 - **Прикладной слой:** `usecase` координирует сценарии, использует доменные данные и объявляет необходимые интерфейсы на стороне потребителя. Он не импортирует конкретные адаптеры, инфраструктурную конфигурацию или транспортные типы из `infra`.
 - **Инфраструктурный слой:** адаптеры реализуют операции внешних систем и хранения. Внутри слоя допустимы зависимости на инфраструктурную конфигурацию и общие транспортные типы. Реализация удовлетворяет потребительскому интерфейсу неявно, без импорта прикладного пакета ради объявления соответствия.
-- **Сборка приложения:** `cmd/zamazka` связывает реализации с прикладными интерфейсами и передаёт необходимые настройки. Здесь же создаются логгеры; прикладной код получает готовый `slog.Logger`, а не настраивает инфраструктуру логирования.
+- **Синхронизация мутаций:** `internal/syncguard` предоставляет чистую внутрипроцессную блокировку по хешу (`Guard`) без зависимостей на другие пакеты `internal/*`.
+- **Сборка приложения и адаптеры:** `cmd/zamazka` содержит только `appVersion` (для `-ldflags`), перехват сигналов и делегирование в `internal/app.Run`. Composition Root находится в `internal/app` (создание логгеров, подключение реализаций, стартовое восстановление, запуск HTTP-сервера и graceful shutdown); прикладные мосты и единый классификатор ошибок qBittorrent поверх `*qbtypes.APIStatusError` вынесены в `internal/app/qbadapter`.
 
 Обратные зависимости и циклические импорты не допускаются, в том числе между пакетами одного слоя. Обмен данными через интерфейс не должен скрывать зависимость прикладного слоя от инфраструктурных DTO.
 
@@ -43,7 +53,10 @@ flowchart TD
 
 | Расположение | Ответственность |
 |---|---|
-| `cmd/zamazka/` | Точка запуска: при неудачном стартовом входе в qBittorrent — запуск только «Обзора» в режиме «Только Обзор» без фоновой обработки и восстановления (с подключённым `externallookup.Service` для кнопки «Проверить» на «Обзоре»); при успешном входе — сборка зависимостей (адаптеры qBittorrent для `downloads`, анализа включая поиск в целевой категории для незарегистрированных хешей, `animeprocessing`, `applyprocessing`, `redownload`, `processinghistory`, `postactions`, `revision` и `externallookup`, адаптеры `applyRedownloadAdapter` и `postactions`, клиент OpenSERP `search.NewOpenSERPClient`, внутрипроцессная блокировка мутаций по хешу `torrent_mutation_guard.go`, составной проверщик стадии `remux`, адаптер `MKVMergeRunner`, общие экземпляры парсеров `mediaparse`, `historyfs.Cleaner` включая `applyProcessingSvc.SetScopeCleaner`, `posterfetch.Fetcher`, `postfs.FS`, репозиторий истории, `remuxer.MKVChecker`, `remuxer.DiskChecker` и прикладные сервисы), восстановление зависших задач и подготовленных финализаций (`RecoverStaleProcessing`, `RecoverRemuxFinalizations`), запуск фонового сканера потеряшек (при `data.orphan_scan_min > 0`) и фонового сканера перезагрузок (при `redownload.strategy = "auto"` и `redownload.scan_min > 0`), запуск HTTP-сервера Web UI на loopback и ограниченное ожидание завершения фоновых задач (`waitAnimeProcessing`, `waitOrphanScanner`, `waitRedownloadScanner`) при остановке до закрытия БД. |
+| `cmd/zamazka/` | Тонкая точка входа бинарника: хранит `appVersion` (для `-ldflags`), перехватывает сигналы завершения и вызывает `internal/app.Run`; здесь же находятся самодостаточные E2E/браузерные тесты (`chromedp`), проверка изолированного запуска и `TestLocalSnapshots`. |
+| `internal/app/` | Composition Root и lifecycle приложения: CLI-аргументы, при неудачном стартовом входе в qBittorrent — запуск «Обзора» в режиме «Только Обзор» без фоновой обработки и восстановления (с подключённым `externallookup.Service`); при успешном входе — сборка прикладных сервисов и инфраструктурных зависимостей через `internal/app/qbadapter` и `internal/syncguard`, восстановление зависших задач и подготовленных финализаций (`RecoverStaleProcessing`, `RecoverRemuxFinalizations`), запуск фоновых сканеров потеряшек и перезагрузок, запуск HTTP-сервера Web UI и ограниченное ожидание завершения фоновых задач (`waitAnimeProcessing`, `waitOrphanScanner`, `waitRedownloadScanner`) до закрытия БД. |
+| `internal/app/qbadapter/` | Антикоррупционные адаптеры между `internal/infra/{qbittorrent,remuxer}` и потребительскими интерфейсами `internal/usecase/*` (включая `NewDownloads`, `NewMovieAnalysis`/`NewSeriesAnalysis`/`NewAnimeAnalysis`, `NewAnimeProcessing`, `NewRemuxRunner`, `NewRemuxStageChecker`, `NewApply`, `NewRedownload`, `NewApplyRedownload`, `NewHistory`, `NewPostActions`, `NewOrphanRevision`, `NewExternalLookup`, `NewPostActionLookup`, `NewCategoryPaths`), единый классификатор ошибок qBittorrent поверх `*qbtypes.APIStatusError` и безопасная обёртка `safeQBError`. |
+| `internal/syncguard/` | Чистая внутрипроцессная блокировка мутаций по хешу (`Guard`, `New`, `Lock`) со счётчиком ссылок и учётом отмены контекста, без зависимостей на другие пакеты `internal/*`. |
 | `internal/web/` | Серверный Web UI: маршрутизация под настроенным подпутём, режим «Только Обзор» (скрытие переходов и `503` на прямые запросы остальных сценариев до вызова сервисов при неудачном стартовом входе; проверка внешнего поиска `POST /external-lookup/check` остаётся доступной на «Обзоре»), 4-пунктовое нижнее меню («Обзор», «Загрузки», «История», «Потеряшки»), шаблоны «Обзора» (интервал проверки перезагрузок при `auto`, три статуса, язык и проверка внешнего поиска), «Загрузок» (хронология «новые сверху», слияние с целевыми перезагрузками, адаптивный фильтр `Все · Перезагрузки · Обычные` без JS, подпись `Скачано:`, скрытие `Файлов:` при `0` и не самообновляемый счётчик `Переупаковывается: X из Y` для активной переупаковки), «Подтверждения удаления» (`HTTP 409` для завершённых хешей, скрытие `Файлов:` при `0`), «Перезагрузки» (`redownload.html`), «Анализа фильма», «Анализа сериала», «Анализа аниме», «Внешнего поиска» (`external_lookup.html`), «Результата применения» (`apply_result.html`), «Результата обработки аниме» (`anime_result.html`), «Истории», «Сводки обогащения» (со встроенными формами постера и `nfo-файла`), «Подтверждения действия истории», «Правки названия» (`post_action_edit.html`), «Результата пост-действия» (`post_action_result.html`), «Потеряшек» (`orphans_list.html`) и «Подтверждения / исхода очистки потеряшки» (`orphan_confirm.html`), подключённые `GET /redownload`, `POST /redownload/apply`, `POST /external-lookup/check`, `POST /analysis/lookup`, `POST /analysis/apply`, `POST /anime/retry`, маршруты `/history` (с выгрузкой JSON-отчёта), `/history/{type}/{id}/{edit,edit/lookup,edit/apply,poster,nfo,nfo/delete}` и `/orphans` (`GET /orphans`, `POST /orphans/scan`, `GET /orphans/{type}/{id}/confirm`, `POST /orphans/{type}/{id}/delete`) с защитой мутирующих `POST` через `net/http.CrossOriginProtection` и раздача встроенного `bulma.min.css`. |
 | `internal/domain/` | Общие сущности (`Serial`, `Kino`, `Anime` включая `PosterURL`, `ExternalArtifact`), категории, режимы, версионированный снимок входа `InputSnapshot` и расчёт отпечатка/дайджеста плана, типы выбора загрузки, DTO анализа, применения (включая `ReplaceHistory`), истории обогащений (`HistoryKey`, `HistoryRevision`, `EnrichmentFact` включая `MovieVersion`, `HistoryReport`, `RemuxCompletion`, `FileIdentity`), пост-действий (`post_actions.go`), ревизии потеряшек (`orphan_revision.go`), внешнего поиска (`external_lookup.go`) и перезагрузок (`redownload.go`, `redownload_match.go`, `redownload_remux.go`), чистые функции сборки областей очистки (`BuildHistoryCleanupScopes`, `BuildRemuxCleanupScope`), общие sentinel-ошибки (включая `*domain.ApplyPartialError`, ошибки истории, пост-действий, ревизии потеряшек, внешнего поиска и перезагрузок). |
 | `internal/usecase/environment/` | Модель снимка состояния и действующих настроек (`Info` включая `RedownloadScanMin` и статус/причину/язык внешнего поиска, `CategoryPair`, `ConnectionStatus`) для обзора. |
@@ -75,7 +88,7 @@ flowchart TD
 
 Импорты внутренних пакетов используют путь модуля `zamazka/internal/...`.
 
-Направления зависимостей между слоями (`domain`, `mediaparse`, `usecase`, `web`, `infra`) соблюдаются без legacy-исключений и автоматически контролируются линтером `depguard` в `.golangci.yml` при запуске `golangci-lint` и `mise run check`. Реализации репозиториев, файловых операций и адаптеров удовлетворяют минимальным потребительским интерфейсам прикладного слоя неявно, без импорта пакетов `internal/usecase/*`.
+Направления зависимостей между слоями (`cmd`, `internal/app`, `internal/app/qbadapter`, `internal/syncguard`, `domain`, `mediaparse`, `usecase`, `web`, `infra`) соблюдаются без legacy-исключений и автоматически контролируются линтером `depguard` в `.golangci.yml` при запуске `golangci-lint` и `mise run check` (боевой код `cmd/**` может импортировать только `internal/app`, `internal/syncguard` не импортирует другие пакеты `internal/*`, а `internal/app/qbadapter` изолирован от `web`, `logger`, `infra/config`, `infra/db`, `mediaparse` и `syncguard`). Реализации репозиториев, файловых операций и адаптеров удовлетворяют минимальным потребительским интерфейсам прикладного слоя неявно, без импорта пакетов `internal/usecase/*`.
 
 ## Ошибки между слоями
 
@@ -83,7 +96,7 @@ flowchart TD
 
 - Внутренние сообщения ошибок инфраструктуры и прикладного слоя пишутся на английском языке, в нижнем регистре, без точки в конце.
 - При добавлении контекста исходная ошибка сохраняется через `fmt.Errorf` с `%w`, чтобы вызывающий код мог распознать её причину.
-- В адаптерах внешних клиентов (например, `cmd/zamazka/*_adapter.go`) ошибки всех вызовов клиента — включая операции сопутствующих шагов вроде назначения или снятия тегов — должны проходить через единый классификатор ошибок адаптера с сохранением как доменной причины, так и ошибки шага через `%w`, без раскрытия сырых ответов внешнего API.
+- В адаптерах внешних клиентов (например, `internal/app/qbadapter`) ошибки всех вызовов клиента — включая операции сопутствующих шагов вроде назначения или снятия тегов — должны проходить через единый классификатор ошибок адаптера с сохранением как доменной причины, так и ошибки шага через `%w`, без раскрытия сырых ответов внешнего API.
 - Ожидаемые ошибки сценариев объявляются как sentinel-ошибки; проверка выполняется через `errors.Is`, а не сравнением текста сообщения. Если потребительскому слою (`internal/web`) нужно различать ошибки прикладного сервиса без импорта его пакета, общие sentinel-ошибки и структурированные типы ошибок выносятся в `internal/domain`.
 - **Отпечаток снимка без зависимости от парсера:** при проверках неизменности между фазами анализа и применения канонический отпечаток рассчитывается только по нормализованным путям, размерам и метаданным загрузки без результатов классификации `internal/mediaparse`, чтобы прикладной сервис применения проверял актуальность по данным qBittorrent без кросс-импорта парсера.
 - **Единые детерминированные расчёты между прикладными пакетами:** любой отпечаток сборки, расчёт целевого пути или критерий совместимости и переиспользования артефактов, от совпадения которого зависят два пакета `internal/usecase/*` (например, анализ и исполнение или история и повтор), размещается как чистая функция в `internal/domain` или `internal/mediaparse` без дублирования формул в прикладных сервисах.

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -298,6 +300,26 @@ func assertApplyPageBaseDOM(t *testing.T, dom *applyBrowserDOM, expectedCSS, exp
 	require.Positive(t, dom.StylesheetRuleLen)
 	require.NotEqual(t, "0px", dom.BoxPaddingTop)
 	require.Equal(t, expectedBackHref, dom.BackHref)
+}
+
+func countSQLiteRows(t *testing.T, historyDir, table, hash string) int {
+	t.Helper()
+	uri := url.URL{Scheme: "file", Path: filepath.Join(historyDir, "zamazka.db"), RawQuery: "mode=ro&_pragma=busy_timeout(2000)"}
+	conn, err := sql.Open("sqlite", uri.String())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	var query string
+	switch table {
+	case "kino":
+		query = `SELECT COUNT(*) FROM kino WHERE torrent_hash = ?`
+	case "serial":
+		query = `SELECT COUNT(*) FROM serial WHERE torrent_hash = ?`
+	default:
+		t.Fatalf("unsupported table %q", table)
+	}
+	var count int
+	require.NoError(t, conn.QueryRowContext(t.Context(), query, hash).Scan(&count))
+	return count
 }
 
 func assertApplyBrowserNetworkRequests(t *testing.T, port int, basePath string, requests []string) {
