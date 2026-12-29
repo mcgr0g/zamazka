@@ -901,3 +901,175 @@ func TestCollectPreservedFormFields(t *testing.T) {
 	}, got)
 	require.Nil(t, collectPreservedFormFields(nil))
 }
+
+func TestExternalLookup_UnrecognizedInitialPatternOnReturn(t *testing.T) {
+	const (
+		defaultPat = "[%*]%t S%s ep.%e%*"
+		editedPat  = "[%*] %t %e [%*]"
+	)
+
+	t.Run("movie", func(t *testing.T) {
+		var gotReq domain.MovieAnalysisRequest
+		h, err := NewHandler("/zamazka", Dependencies{
+			MovieAnalysis: &fakeMovieAnalysisService{
+				analyzeFn: func(_ context.Context, req domain.MovieAnalysisRequest) (domain.MovieAnalysisResult, error) {
+					gotReq = req
+					return domain.MovieAnalysisResult{
+						State:           domain.MovieAnalysisStateUnrecognized,
+						TorrentHash:     req.TorrentHash,
+						EditablePattern: defaultPat,
+					}, nil
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		for _, tc := range []struct {
+			name       string
+			pattern    string
+			lookupRet  string
+			wantManual bool
+		}{
+			{name: "unchanged initial pattern on lookup return stays auto", pattern: defaultPat, lookupRet: "1", wantManual: false},
+			{name: "edited pattern on lookup return becomes manual", pattern: editedPat, lookupRet: "1", wantManual: true},
+			{name: "regular post without lookup return stays manual", pattern: defaultPat, lookupRet: "", wantManual: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				vals := url.Values{
+					"type":            {"kino"},
+					"hash":            {"mov-init"},
+					"manual":          {"0"},
+					"matched_pattern": {""},
+					"initial_pattern": {defaultPat},
+					"pattern":         {tc.pattern},
+					"title":           {"Picked Movie"},
+				}
+				if tc.lookupRet != "" {
+					vals.Set("lookup_return", tc.lookupRet)
+				}
+				rec := doPostForm(t, h, "/zamazka/analysis", vals)
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Equal(t, tc.wantManual, gotReq.ManualSubmitted)
+				if tc.lookupRet == "1" {
+					doc := parseDoc(t, rec.Body.String())
+					titleVal, _ := doc.Find(`input[name="title"]`).Attr("value")
+					initVal, _ := doc.Find(`input[name="initial_pattern"]`).Attr("value")
+					require.Equal(t, "Picked Movie", titleVal)
+					require.Equal(t, defaultPat, initVal)
+				}
+			})
+		}
+	})
+
+	t.Run("series", func(t *testing.T) {
+		var gotReq domain.SeriesAnalysisRequest
+		h, err := NewHandler("/zamazka", Dependencies{
+			SeriesAnalysis: &fakeSeriesAnalysisService{
+				analyzeFn: func(_ context.Context, req domain.SeriesAnalysisRequest) (domain.SeriesAnalysisResult, error) {
+					gotReq = req
+					return domain.SeriesAnalysisResult{
+						State:           domain.SeriesAnalysisStateUnrecognized,
+						TorrentHash:     req.TorrentHash,
+						EditablePattern: defaultPat,
+					}, nil
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		for _, tc := range []struct {
+			name       string
+			pattern    string
+			lookupRet  string
+			wantManual bool
+		}{
+			{name: "unchanged initial pattern on lookup return stays auto", pattern: defaultPat, lookupRet: "1", wantManual: false},
+			{name: "edited pattern on lookup return becomes manual", pattern: editedPat, lookupRet: "1", wantManual: true},
+			{name: "regular post without lookup return stays manual", pattern: defaultPat, lookupRet: "", wantManual: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				vals := url.Values{
+					"type":            {"serial"},
+					"hash":            {"ser-init"},
+					"manual":          {"0"},
+					"matched_pattern": {""},
+					"initial_pattern": {defaultPat},
+					"pattern":         {tc.pattern},
+					"title":           {"Picked Series"},
+					"season":          {"2"},
+				}
+				if tc.lookupRet != "" {
+					vals.Set("lookup_return", tc.lookupRet)
+				}
+				rec := doPostForm(t, h, "/zamazka/analysis", vals)
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Equal(t, tc.wantManual, gotReq.ManualSubmitted)
+				if tc.lookupRet == "1" {
+					doc := parseDoc(t, rec.Body.String())
+					titleVal, _ := doc.Find(`input[name="title"]`).Attr("value")
+					seasonVal, _ := doc.Find(`input[name="season"]`).Attr("value")
+					initVal, _ := doc.Find(`input[name="initial_pattern"]`).Attr("value")
+					require.Equal(t, "Picked Series", titleVal)
+					require.Equal(t, "2", seasonVal)
+					require.Equal(t, defaultPat, initVal)
+				}
+			})
+		}
+	})
+
+	t.Run("anime", func(t *testing.T) {
+		var gotReq domain.AnimeAnalysisRequest
+		h, err := NewHandler("/zamazka", Dependencies{
+			AnimeAnalysis: &fakeAnimeAnalysisService{
+				analyzeFn: func(_ context.Context, req domain.AnimeAnalysisRequest) (domain.AnimeAnalysisResult, error) {
+					gotReq = req
+					return domain.AnimeAnalysisResult{
+						State:           domain.AnimeAnalysisStateUnrecognized,
+						TorrentHash:     req.TorrentHash,
+						EditablePattern: defaultPat,
+					}, nil
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		for _, tc := range []struct {
+			name       string
+			pattern    string
+			lookupRet  string
+			wantManual bool
+		}{
+			{name: "unchanged initial pattern on lookup return stays auto", pattern: defaultPat, lookupRet: "1", wantManual: false},
+			{name: "edited pattern on lookup return becomes manual", pattern: editedPat, lookupRet: "1", wantManual: true},
+			{name: "regular post without lookup return stays manual", pattern: defaultPat, lookupRet: "", wantManual: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				vals := url.Values{
+					"type":            {"anime"},
+					"hash":            {"ani-init"},
+					"manual":          {"0"},
+					"matched_pattern": {""},
+					"initial_pattern": {defaultPat},
+					"pattern":         {tc.pattern},
+					"title":           {"Picked Anime"},
+					"season":          {"1"},
+				}
+				if tc.lookupRet != "" {
+					vals.Set("lookup_return", tc.lookupRet)
+				}
+				rec := doPostForm(t, h, "/zamazka/analysis", vals)
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Equal(t, tc.wantManual, gotReq.ManualSubmitted)
+				if tc.lookupRet == "1" {
+					doc := parseDoc(t, rec.Body.String())
+					titleVal, _ := doc.Find(`input[name="title"]`).Attr("value")
+					seasonVal, _ := doc.Find(`input[name="season"]`).Attr("value")
+					initVal, _ := doc.Find(`input[name="initial_pattern"]`).Attr("value")
+					require.Equal(t, "Picked Anime", titleVal)
+					require.Equal(t, "1", seasonVal)
+					require.Equal(t, defaultPat, initVal)
+				}
+			})
+		}
+	})
+}

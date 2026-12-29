@@ -216,6 +216,7 @@
         <input type="hidden" name="hash" value="{{.TorrentHash}}">
         <input type="hidden" name="manual" value="{{if .ManualSubmitted}}1{{else}}0{{end}}">
         <input type="hidden" name="matched_pattern" value="{{.MatchedPattern}}">
+        <input type="hidden" name="initial_pattern" value="{{.EditablePattern}}">
 
         {{- if .HasConflictsSection}}
         <section class="box mb-4">

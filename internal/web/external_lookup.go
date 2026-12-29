@@ -115,6 +115,32 @@ func isLookupReturnPost(r *http.Request) bool {
 	return strings.TrimSpace(r.PostForm.Get(lookupReturnFormField)) == "1"
 }
 
+func resolveAnalysisPostManualSubmitted(r *http.Request) bool {
+	submittedPattern := strings.TrimSpace(r.PostForm.Get("pattern"))
+	if isLookupReturnPost(r) {
+		if submittedPattern == "" {
+			return false
+		}
+		if strings.TrimSpace(r.PostForm.Get("manual")) == "0" &&
+			strings.TrimSpace(r.PostForm.Get("matched_pattern")) == "" &&
+			r.PostForm.Has("initial_pattern") &&
+			submittedPattern == strings.TrimSpace(r.PostForm.Get("initial_pattern")) {
+			return false
+		}
+	}
+	if !r.PostForm.Has("manual") {
+		return true
+	}
+	if strings.TrimSpace(r.PostForm.Get("manual")) == "1" {
+		return true
+	}
+	matchedPattern := strings.TrimSpace(r.PostForm.Get("matched_pattern"))
+	if matchedPattern == "" {
+		return true
+	}
+	return submittedPattern != matchedPattern
+}
+
 func collectPreservedFormFields(form url.Values, exclude ...string) []preservedFormField {
 	if len(form) == 0 {
 		return nil

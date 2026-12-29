@@ -125,7 +125,7 @@ func (h *appHandler) handleSeriesAnalysisPost(w http.ResponseWriter, r *http.Req
 	}
 
 	lookupReturn := isLookupReturnPost(r)
-	req := buildSeriesAnalysisRequestFromPost(r, hash, resolveSeriesPostManualSubmitted(r))
+	req := buildSeriesAnalysisRequestFromPost(r, hash, resolveAnalysisPostManualSubmitted(r))
 	res, err := h.seriesAnalysis.AnalyzeSeries(r.Context(), req)
 	if err != nil {
 		if validationMsg := seriesValidationMessage(err); validationMsg != "" {
@@ -533,24 +533,6 @@ func buildSeriesSnapshotRequest(r *http.Request, hash string) domain.SeriesAnaly
 		})
 	}
 	return req
-}
-
-func resolveSeriesPostManualSubmitted(r *http.Request) bool {
-	if isLookupReturnPost(r) && strings.TrimSpace(r.PostForm.Get("pattern")) == "" {
-		return false
-	}
-	if !r.PostForm.Has("manual") {
-		return true
-	}
-	if strings.TrimSpace(r.PostForm.Get("manual")) == "1" {
-		return true
-	}
-	matchedPattern := strings.TrimSpace(r.PostForm.Get("matched_pattern"))
-	if matchedPattern == "" {
-		return true
-	}
-	submittedPattern := strings.TrimSpace(r.PostForm.Get("pattern"))
-	return submittedPattern != matchedPattern
 }
 
 func buildSeriesAnalysisRequestFromPost(r *http.Request, hash string, manualSubmitted bool) domain.SeriesAnalysisRequest {

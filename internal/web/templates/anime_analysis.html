@@ -321,6 +321,7 @@
         <input type="hidden" name="hash" value="{{.TorrentHash}}">
         <input type="hidden" name="manual" value="{{if .ManualSubmitted}}1{{else}}0{{end}}">
         <input type="hidden" name="matched_pattern" value="{{.MatchedPattern}}">
+        <input type="hidden" name="initial_pattern" value="{{.EditablePattern}}">
         <input type="hidden" name="selected_strategy" value="{{.SelectedStrategy}}">
 
         {{- if or .VoiceGroups .SubtitleGroups}}

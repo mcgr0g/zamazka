@@ -103,7 +103,7 @@ func (h *appHandler) handleMovieAnalysisPost(w http.ResponseWriter, r *http.Requ
 	}
 
 	lookupReturn := isLookupReturnPost(r)
-	req := buildMovieAnalysisRequestFromPost(r, hash, resolveMoviePostManualSubmitted(r))
+	req := buildMovieAnalysisRequestFromPost(r, hash, resolveAnalysisPostManualSubmitted(r))
 	res, err := h.movieAnalysis.AnalyzeMovie(r.Context(), req)
 	if err != nil {
 		if validationMsg := movieValidationMessage(err); validationMsg != "" {
@@ -509,24 +509,6 @@ func buildMovieSnapshotRequest(r *http.Request, hash string) domain.MovieAnalysi
 		req.Pattern = q.Get("pattern")
 	}
 	return req
-}
-
-func resolveMoviePostManualSubmitted(r *http.Request) bool {
-	if isLookupReturnPost(r) && strings.TrimSpace(r.PostForm.Get("pattern")) == "" {
-		return false
-	}
-	if !r.PostForm.Has("manual") {
-		return true
-	}
-	if strings.TrimSpace(r.PostForm.Get("manual")) == "1" {
-		return true
-	}
-	matchedPattern := strings.TrimSpace(r.PostForm.Get("matched_pattern"))
-	if matchedPattern == "" {
-		return true
-	}
-	submittedPattern := strings.TrimSpace(r.PostForm.Get("pattern"))
-	return submittedPattern != matchedPattern
 }
 
 func resolveMoviePostMetadataSubmitted(r *http.Request) bool {

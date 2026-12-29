@@ -165,7 +165,7 @@ func (h *appHandler) handleAnimeAnalysisPost(w http.ResponseWriter, r *http.Requ
 	}
 
 	lookupReturn := isLookupReturnPost(r)
-	req := parseAnimeAnalysisRequest(r, hash, resolveAnimePostManualSubmitted(r))
+	req := parseAnimeAnalysisRequest(r, hash, resolveAnalysisPostManualSubmitted(r))
 	res, err := h.animeAnalysis.AnalyzeAnime(r.Context(), req)
 	if err != nil {
 		if validationMsg := animeValidationMessage(err); validationMsg != "" {
@@ -890,24 +890,6 @@ func parseAnimeEpisodeSelectionsFromQuery(raw []string) []domain.AnimeEpisodeSel
 		})
 	}
 	return out
-}
-
-func resolveAnimePostManualSubmitted(r *http.Request) bool {
-	if isLookupReturnPost(r) && strings.TrimSpace(r.PostForm.Get("pattern")) == "" {
-		return false
-	}
-	if !r.PostForm.Has("manual") {
-		return true
-	}
-	if strings.TrimSpace(r.PostForm.Get("manual")) == "1" {
-		return true
-	}
-	matchedPattern := strings.TrimSpace(r.PostForm.Get("matched_pattern"))
-	if matchedPattern == "" {
-		return true
-	}
-	submittedPattern := strings.TrimSpace(r.PostForm.Get("pattern"))
-	return submittedPattern != matchedPattern
 }
 
 func parseAnimeAnalysisRequest(r *http.Request, hash string, manualSubmitted bool) domain.AnimeAnalysisRequest {
